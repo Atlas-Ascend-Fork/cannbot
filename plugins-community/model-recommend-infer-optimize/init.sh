@@ -98,8 +98,8 @@ detect_trae_variant() {
 BRAND="cannbot"
 VERSION="1.0.0"
 
-# 14 个原子 skill（来自 cannbot-skills 的 community/model，安装时装配到 skills/）
-INCLUDED_SKILLS="model-recommend-adaptation model-recommend-ascend-env-baseline model-recommend-analysis model-recommend-baseline-run model-recommend-core-limit-stress model-recommend-fusion-pass-dev model-recommend-ge-graph-optimization model-recommend-memory-access-optimize model-recommend-optimization-loop model-recommend-custom-op-dev model-recommend-plugin-dev model-recommend-precision-comparison model-recommend-regression-baseline-mgmt model-recommend-runtime-debug"
+# 16 个原子 skill（来自 cannbot-skills 的 community/model，安装时装配到 skills/）
+INCLUDED_SKILLS="model-recommend-adaptation model-recommend-ascend-env-baseline model-recommend-analysis model-recommend-baseline-run model-recommend-core-limit-stress model-recommend-delegate-convert model-recommend-delegate-graph-surgery model-recommend-fusion-pass-dev model-recommend-ge-graph-optimization model-recommend-memory-access-optimize model-recommend-optimization-loop model-recommend-custom-op-dev model-recommend-plugin-dev model-recommend-precision-comparison model-recommend-regression-baseline-mgmt model-recommend-runtime-debug"
 INCLUDED_AGENT_PATTERN="model-recommend-infer-*"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -576,26 +576,30 @@ PYEOF
 }
 
 install_framework() {
-    local src="$PLUGIN_ROOT/framework/GE_SESSION_DEMO"
-    local dst
-    if [ ! -d "$src" ]; then
-        warn "bundled framework missing: $src"
-        return 0
-    fi
-    if [ "$LEVEL" = "global" ]; then
-        info "global install: framework not copied; copy it into each project root:"
-        info "  cp -r $src <project>/GE_SESSION_DEMO && cd <project>/GE_SESSION_DEMO && bash compile.sh"
-        return 0
-    fi
-    dst="$CONFIG_ROOT_BASE/GE_SESSION_DEMO"
-    FRAMEWORK_DIR="$dst"
-    if [ -d "$dst" ]; then
-        ok "GE_SESSION_DEMO (existing kept): $dst"
-        return 0
-    fi
-    mkdir -p "$dst" 2>/dev/null || { warn "cannot create $dst"; FRAMEWORK_DIR=""; return 0; }
-    cp -R "$src/." "$dst/" 2>/dev/null || { warn "copy failed: $src -> $dst"; FRAMEWORK_DIR=""; return 0; }
-    ok "GE_SESSION_DEMO: $dst"
+    # 内置执行框架逐个复制到工程根：GE_SESSION_DEMO（onnx 路径）/ delegate_deploy_demo（pytorch 部署路径）
+    local fw
+    for fw in GE_SESSION_DEMO delegate_deploy_demo; do
+        local src="$PLUGIN_ROOT/framework/$fw"
+        local dst
+        if [ ! -d "$src" ]; then
+            warn "bundled framework missing: $src"
+            continue
+        fi
+        if [ "$LEVEL" = "global" ]; then
+            info "global install: $fw not copied; copy it into each project root:"
+            info "  cp -r $src <project>/$fw && cd <project>/$fw && bash compile.sh"
+            continue
+        fi
+        dst="$CONFIG_ROOT_BASE/$fw"
+        [ "$fw" = "GE_SESSION_DEMO" ] && FRAMEWORK_DIR="$dst"
+        if [ -d "$dst" ]; then
+            ok "$fw (existing kept): $dst"
+            continue
+        fi
+        mkdir -p "$dst" 2>/dev/null || { warn "cannot create $dst"; continue; }
+        cp -R "$src/." "$dst/" 2>/dev/null || { warn "copy failed: $src -> $dst"; continue; }
+        ok "$fw: $dst"
+    done
 }
 
 write_manifest() {
@@ -657,7 +661,7 @@ step "[3/6] Installing hooks..."
 install_hooks
 echo ""
 
-step "[4/6] Installing framework (bundled GE_SESSION_DEMO)..."
+step "[4/6] Installing framework (bundled GE_SESSION_DEMO / delegate_deploy_demo)..."
 install_framework
 echo ""
 
@@ -688,6 +692,11 @@ fi
 if [ "$LEVEL" = "project" ] && [ ! -d "$CONFIG_ROOT_BASE/GE_SESSION_DEMO" ]; then
     warn "GE_SESSION_DEMO not found at $CONFIG_ROOT_BASE; copy it from $PLUGIN_ROOT/framework/GE_SESSION_DEMO"
     warn "  then: cd GE_SESSION_DEMO && bash compile.sh"
+fi
+# delegate_deploy_demo 是 pytorch 部署路径的执行入口（pt2 → epair → C++ 推理），project 级自动复制
+if [ "$LEVEL" = "project" ] && [ ! -d "$CONFIG_ROOT_BASE/delegate_deploy_demo" ]; then
+    warn "delegate_deploy_demo not found at $CONFIG_ROOT_BASE; copy it from $PLUGIN_ROOT/framework/delegate_deploy_demo"
+    warn "  then: cd delegate_deploy_demo && bash compile.sh"
 fi
 
 if [ "$health_ok" = true ]; then

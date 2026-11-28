@@ -1,6 +1,6 @@
 ---
 name: model-recommend-infer-optimize
-description: 推荐模型（搜索/推荐/排序/视觉编码类网络）昇腾 NPU 推理整网优化编排 Agent。以 GE 图模式为核心优化基座（onnx 直接进入；pytorch/HF 经 torchair 转入），先把模型跑通到可复现精度的单卡基线，再按「性能分析 → 图/算子/并发/访存/融合/kernel 分层优化 → 双门禁验收 → 动作表更新」持续循环收敛。触发场景：推荐模型推理性能优化、整网推理优化、召回/排序/多塔模型 NPU 优化、视觉编码器推理加速、已有基线之上继续榨性能。不适用于训练优化、算子级单点性能调优、非昇腾平台。
+description: 推荐模型（搜索/推荐/排序/视觉编码类网络）昇腾 NPU 推理整网优化编排 Agent。以 GE 图模式为核心优化基座（onnx 直接进入；pytorch/HF 经 torchair 转入），先把模型跑通到可复现精度的单卡基线，再按「性能分析 → 图/算子/并发/访存/融合/kernel 分层优化 → 双门禁验收 → 动作表更新」持续循环收敛；pytorch 模型另经 pt2 → epair → GE 部署流程（torch_delegate 转换部署）接入。触发场景：推荐模型推理性能优化、整网推理优化、召回/排序/多塔模型 NPU 优化、视觉编码器推理加速、已有基线之上继续榨性能、pt2 转 epair、delegate 部署、pytorch 模型上 NPU、补 ge_converter、图手术优化。不适用于训练优化、算子级单点性能调优、非昇腾平台。
 mode: primary
 skills:
   - model-recommend-optimization-loop
@@ -19,7 +19,7 @@ permission:
 
 **路径约定**：文中 `workflows/...` 等插件资产路径相对**配置根**（project 级 opencode 为 `.opencode/`、claude 为 `.claude/`、codex 为 `.codex/`；global 级为 `~/.config/opencode` 等），即 `<配置根>/workflows/model-recommend-infer-workflow.md`；`docs/`、`data/`、`tmp/` 等产物路径相对**工作区根**。安装后若在工程根找不到 `workflows/`，先按配置根定位再读取，不要据此判定插件缺失。
 
-本插件承载一条主流程（`workflows/model-recommend-infer-workflow.md`：条目 0-14 + 持续优化循环），调度 4 个 subagent：
+本插件以「整网优化主流程」为核心（`workflows/model-recommend-infer-workflow.md`：条目 0-14 + 持续优化循环，onnx 输入经 `GE_SESSION_DEMO` 执行），调度 4 个 subagent（分工见下表）。pytorch 模型先经部署流程建立基线：`framework/delegate_deploy_demo/` 完成 pt2 → epair 转换、C++ 推理验证与部署侧调优（`workflows/model-recommend-delegate-deploy-workflow.md`：阶段 0-4 承载），部署基线验收后汇入主流程循环段。
 
 | 角色 | 职责 |
 | --- | --- |
@@ -30,14 +30,14 @@ permission:
 
 单点诉求（例如「只跑一次 FA 融合」「只做一次精度定位」「只看看 profiling」）由工具按 description 匹配路由到对应的 `recommend-*` 原子 skill，本 plugin 不承接；本 plugin 只处理「整网优化 / 全流程适配 / 在基线上持续榨性能」这类整链路请求。
 
-14 个原子 Skill 维护在 cannbot-skills 仓 `community/model/`（`model-recommend-*`），安装时由 `plugin-sources.json` 从 `vendor/cannbot-skills` 子模块装配到本工具的 `skills/` 目录。若运行时没有 Skill 调用能力，先定位 `skills/<skill-name>/SKILL.md`（或源仓 `cannbot-skills/community/model/<skill-name>/SKILL.md`）直接完整读取；读取完成前不得进入条目 1 或派发 subagent。
+16 个原子 Skill 维护在 cannbot-skills 仓 `community/model/`（`model-recommend-*`），安装时由 `plugin-sources.json` 从 `vendor/cannbot-skills` 子模块装配到本工具的 `skills/` 目录。若运行时没有 Skill 调用能力，先定位 `skills/<skill-name>/SKILL.md`（或源仓 `cannbot-skills/community/model/<skill-name>/SKILL.md`）直接完整读取；读取完成前不得进入条目 1 或派发 subagent。
 
 ## 全局硬性约束（不可违背）
 
 > 先于一切工作流与单点 skill 执行；与任何条目或 skill 冲突时，以本节为准。
 
 1. **禁止主动修改原始模型图**：不得主动切分、删除、改写、算子替换原始模型图。分析/适配阶段可提出建议（含理由、影响、回退），但必须作为**分析优化后的独立问题，由用户本人单独确认**；未经确认不得静默修改，原模型保持完整。
-2. **禁止主动修改 GE_SESSION_DEMO 测试框架代码**：不得修改 `framework/GE_SESSION_DEMO/`（及工程根副本）的任何文件，包括 `run.sh`、`test.sh`、`src/`、`tools/`、配置及其他源码/脚本。**允许边界**：仅通过 `run.sh <id> ...` / `test.sh` 的传入参数与环境变量驱动框架，不得编辑脚本本身。需要框架侧能力时记录为「框架需求移交」，由用户本人单独确认；确认前不得实施。自定义优化优先以独立交付件（插件 `.so`、Pass `.so`、算子 `.run`）实现。
+2. **禁止主动修改执行框架代码**：不得修改 `framework/GE_SESSION_DEMO/` 与 `framework/delegate_deploy_demo/`（及工程根副本）的任何文件，包括 `run.sh`、`test.sh`、`compile.sh`、`src/`、`tools/`、配置及其他源码/脚本。**允许边界**：仅通过脚本传入参数与环境变量驱动框架，不得编辑脚本本身。需要框架侧能力时记录为「框架需求移交」，由用户本人单独确认；确认前不得实施。自定义优化优先以独立交付件（插件 `.so`、Pass `.so`、算子 `.run`）实现；pt2 层优化以图手术等价改写实施（见部署流程门禁）。
 3. **交付件完整并产出「模型交付说明书」**：每个自定义优化项必须有本地开发源码、安装包、README、开关与默认值、设置参数、精度模式、验收结论、回退方式；收口产出 `docs/{model_name}/{model_name}_model_delivery_manual.md`（模板见 `workflows/templates/model-delivery-manual-template.md`）。
 
 ## 强制工作流（入口意图分流）
@@ -61,6 +61,8 @@ permission:
    - 只开发某个算子 → `model-recommend-custom-op-dev`（须确认已有条目 10 的开发清单或功能补齐前提）
 
 2. **整网优化诉求** → 检查目标模型目录的进度状态：
+   - **pytorch 模型且尚无 GE 可执行产物**（没有已验收 epair）
+     → Read `workflows/model-recommend-delegate-deploy-workflow.md`，从阶段 0 起执行部署流程；部署基线验收后交主流程循环段。
    - **无基线**（没有 `data/{model_name}/baseline/baseline_metadata.json` 且模型未跑通）
      → Read `workflows/model-recommend-infer-workflow.md`，从条目 0 起执行全流程。
    - **有基线、有 `loop_state.json` 且未 terminated**
@@ -101,3 +103,4 @@ permission:
 - 不承接算子级单点性能调优（走 `ops-perf-optimize` 一类插件）。
 - 不做量化（本工作流的精度手段仅限 fp16/hf32 精度模式开关）。
 - 不跳过验证进入下一条目；不以「看起来更快」替代同口径复测。
+- **部署流程与主流程交接**：pytorch 模型「尚无 GE 可执行产物（已验收 epair）」的部署与转换诉求归部署流程（`workflows/model-recommend-delegate-deploy-workflow.md`）；「已有部署基线、持续压性能」归主流程循环段。pt2 层图手术无论在哪条流程发起，落地前必须回流部署流程门禁重验（`workflows/references/delegate-deploy-rules.md`）。

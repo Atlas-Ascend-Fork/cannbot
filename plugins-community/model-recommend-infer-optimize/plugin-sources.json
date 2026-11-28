@@ -7,6 +7,8 @@
     "community/model/model-recommend-analysis",
     "community/model/model-recommend-baseline-run",
     "community/model/model-recommend-core-limit-stress",
+    "community/model/model-recommend-delegate-convert",
+    "community/model/model-recommend-delegate-graph-surgery",
     "community/model/model-recommend-fusion-pass-dev",
     "community/model/model-recommend-ge-graph-optimization",
     "community/model/model-recommend-memory-access-optimize",

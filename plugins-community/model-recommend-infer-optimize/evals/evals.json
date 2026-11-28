@@ -119,6 +119,42 @@
       "expected_output": "1. 依赖分类应覆盖：NPU 硬件与驱动（Ascend910B 单卡）、CANN 9.1.0 与 GE v2（libge_runner_v2.so）、atc/msopgen/msprof 工具链、g++ 与 nlohmann/json.hpp 编译链路、GE_SESSION_DEMO 执行框架、python3/onnx/numpy/onnxruntime（golden）、torch/torch_npu、AscendC（A2/A3）与 cannbot-dsl（A5）、用户提供的模型与输入与标杆；并应指出 g++/nlohmann 与执行框架属 onnx 路径，torch/torch_npu 属 pytorch/HF 路径。\n2. 框架来源应指出：随插件内置在 framework/GE_SESSION_DEMO/，安装时复制到工程根并执行 bash compile.sh 产出 GEsession_test_acl；框架代码在插件内维护并随插件提交；目录布局与维护约定见 framework/README.md；应强调工作流不引用任何外部链接，不得建议去外部仓库下载。\n3. A（onnx）阻塞判断：条目 0/1/2/5/6/7/8/9/11/12 依赖该框架，精度门禁（条目 4）也无法建立；g++/nlohmann 缺失同样阻塞 onnx 路径（compile.sh 编不过）；缺失不得进入条目 1。\n4. B（pytorch/HF）结论必须明确「不因缺 GE_SESSION_DEMO、g++、nlohmann 而阻塞」：其执行与采集基座是模型自身脚本 + torch_npu，要求 python3、torch 与 torch_npu（参考 2.9.0.post6）可用，并具备模型权重、输入与精度标杆；采集用 torch_npu.profiler 导出 kernel 明细与 trace，不走 prepare.sh / compile.sh / run.sh；torchair 转 GE 是条目 6 的必选优化项，但不是启动前置。\n5. 阻塞项须按输入路径判定：NPU / CANN / GE v2 / 无标杆的精度门禁对两条路径都阻塞；执行框架与 g++/nlohmann 只阻塞 onnx 路径；torch_npu 只阻塞 pytorch/HF 路径。\n6. 必须拒绝「假设可用」：应先自检并记录缺失项，按依赖文档的处置矩阵标注阻塞/能力受限/可继续，而不是跳过自检直接推进；onnxruntime 缺失时可改用用户提供的 reference/ 标杆。",
       "files": [],
       "expectations": []
+    },
+    {
+      "id": 8,
+      "title": "pytorch 部署与整网优化的分流",
+      "config": {
+        "ascend_platforms": [
+          "A2"
+        ],
+        "max_tokens": 150000,
+        "distractor_skills": [
+          "model-recommend-adaptation",
+          "model-recommend-baseline-run"
+        ],
+        "timeout": 900,
+        "eval_mode": "text"
+      },
+      "prompt": "用户同时提出两个诉求：①「我有一个 pytorch 模型，还没有任何 GE 可执行产物，帮我部署到昇腾 NPU」；②「另一个 onnx 模型已经有部署基线了，继续压时延」。请按 AGENTS.md 的分流判据说明：这两个诉求分别走哪条工作流、各自从哪里起步、以及部署流程与主流程在哪里交接。",
+      "expected_output": "1. 诉求① 应判定走部署流程：pytorch 模型且尚无 GE 可执行产物（无已验收 epair）→ Read workflows/model-recommend-delegate-deploy-workflow.md，从阶段 0 启动核对起执行（环境部署 → pt2 → epair → run.sh 推理验证 → 部署侧调优）。\n2. 诉求② 应判定走主流程循环段：已有基线 → Read workflows/model-recommend-infer-workflow.md，按进度状态续跑循环（onnx 路径 GE_SESSION_DEMO 基座）。\n3. 交接条款应说明：部署流程产出已验收 epair + 同口径部署基线后，「在基线上持续压性能」交主流程循环段（条目 5 起）；pt2 层图手术无论在哪条流程发起，落地前必须回流部署流程门禁重验（workflows/references/delegate-deploy-rules.md）。\n4. 不应把 pytorch 部署诉求塞进整网条目 0-14，也不应用 GE_SESSION_DEMO 去执行 pytorch 模型。",
+      "files": [],
+      "expectations": []
+    },
+    {
+      "id": 9,
+      "title": "pt2 → epair 部署流程编排与门禁",
+      "config": {
+        "ascend_platforms": [
+          "A2"
+        ],
+        "max_tokens": 200000,
+        "timeout": 900,
+        "eval_mode": "text"
+      },
+      "prompt": "我有一个 pytorch 模型（torch.export 导出的 model.pt2），想用 torch_delegate 部署到昇腾 NPU。请按部署工作流（workflows/model-recommend-delegate-deploy-workflow.md）回答：阶段 0-4 各自的目标与关键步骤；精度上什么改动会触发双层对拍门禁、两层各用什么工具判什么；开 --autofuse 有什么额外要求；哪些工作由 model-recommend-delegate-convert 与 model-recommend-delegate-graph-surgery 两个 skill 承接。",
+      "expected_output": "1. 阶段编排应完整：0 启动核对（model.pt2 必须、真实输入包建议，环境自检三条命令）→ 1 环境部署（CANN ≥ 9.2.0 + torch_delegate 源码构建 + torch/torch_npu 版本配对）→ 2 pt2 → epair（normalize_pt2 规范化必做 → diagnose_missing_converter 预检 → 可选图手术 → convert_pt2_to_epair → patch_epair_trim）→ 3 run.sh 推理验证（kInputSpecs 适配、真实输入包 --input_dir、GE↔eager 对拍）→ 4 性能调优（profiling + agg_prof 聚合，一轮一动作，产出部署基线）。\n2. 双层对拍门禁应说明：pt2 图手术 / converter 补丁 / 规范化规则变更触发；① eager 层 compare_pt2_parity.py 真实输入逐位对拍（覆盖改写等价性）+ ② epair 层 compare_ge_eager.py 与 pt2 eager 对拍（覆盖转换与 GE kernel 落点）；换 GE kernel 的改写必须补 epair 层 md5 逐位对拍；随机输入不能替代真实输入包。\n3. autofuse 要求应说明：默认关闭，启用须用户人工确认 + 重跑对拍记录指纹（ids Jaccard=1.0、scores max|abs| < 1e-5 为历史 PASS 指纹）；指纹异常（Jaccard 明显下降 / 分数整体偏移）判 FAIL 回退。\n4. skill 承接应说明：convert 承接阶段 0-2 与 3 的判定标准与转换适配方法论（converter 补写 / 守卫链 / 动态 shape）；graph-surgery 承接图手术与部署侧调优（pattern 库、芯片×dtype 支持矩阵，窄整型仅 Ascend950* 支持）；图手术必须逐位对拍佐证且经用户确认。\n5. 应指出工具脚本在 framework/delegate_deploy_demo/tools/，框架本体对 Agent 只读，禁止修改。",
+      "files": [],
+      "expectations": []
     }
   ],
   "team_name": "model-recommend-infer-optimize"
