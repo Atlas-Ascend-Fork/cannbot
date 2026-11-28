@@ -1290,10 +1290,12 @@ nodes:
     verifier: general-verifier
     title: Migrate and verify the deliverables
     goal:
+      - "Read $USER_PROMPT (user_prompt.md) first and skip this task without loading the skill or writing migration artifacts unless the user explicitly requests migration to an ops-* repository."
       - "Select the migration target, complete delivery with the ops-repo-migration skill, and write $WORK_DIR/migration/MIGRATION-REPORT.md."
     approach:
       - "Load the ops-repo-migration skill and follow its workflow invocation contract. Inputs: this run's absolute $WORK_DIR, the original request file path $USER_PROMPT, and $WORK_DIR/spec/spec.yaml. For RUN, reuse this run's verified $WORK_DIR/op, CANN/TTK environment, and frozen suites."
     acceptance:
+      - "For a non-empty user_prompt.md without an explicit ops-* migration request, verify the skill was skipped and no migration artifacts were written, then pass immediately."
       - "$WORK_DIR/.workflow/migrate-decision.json passes the skill's schema and target-selection evidence checks against this run's original request and spec. If the original request is unavailable, the node fails without substituting defaults or a previous decision."
       - "SKIP: report the decision, reason, and evidence without accessing or modifying the target repository."
       - "RUN: satisfy all of the skill's completion criteria. The report includes evidence of isolated packaging, regression against the original frozen suites, and actual loading of the new package. Create exactly one local migration commit for the target operator tree. Failed or unverified checks fail the node while preserving the original development artifacts."
