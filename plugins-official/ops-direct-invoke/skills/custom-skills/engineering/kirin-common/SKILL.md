@@ -1,23 +1,15 @@
 ---
 name: ops-direct-invoke-engineering
-description: 提供 Kirin AscendC 标准直调工程及 Simulator 测试框架接入；不使用 CANN Bench 评测入口。
+description: 复用通用 Kirin AscendC 直调工程模板，完成目标仓的构建、启动和测试接入。
 metadata:
   required_skills:
     - ascendc-direct-invoke-template
-    - ops-kirin-simulator
 ---
 
 # Kirin 通用直调工程
 
-本 Skill 服务 `ops-direct-invoke` 工作流（Kirin <<<>>> 直调），覆盖黑盒测试设计、测试工程开发、白盒测试设计三个阶段的测试层。代码骨架（CMakeLists/main.cpp/kernel/tiling/data_utils.h/cmake）复用 `ascendc-direct-invoke-template`；以下资料只负责测试方法论与测试脚本框架，不重复定义代码骨架。
+输入为已确认目标仓、源码目录、芯片/工具链、实现路线及授权范围。读取已有工程；兼容时增量接入，缺少工程时使用已安装 `ascendc-direct-invoke-template` 的目标路线模板，记录真实 Skill 路径与版本，不从省略示例拼造 CMake。
 
-| 工作 | 参考 |
-|------|------|
-| 工程布局、cases.yaml 格式、执行入口与证据 | [测试框架](references/test-framework.md) |
-| 按规格设计黑盒覆盖与补充用例 | [黑盒设计](references/blackbox-design.md) |
-| 将源码分支用例写入现有用例集 | [白盒设计](references/whitebox-design.md) |
-| 精度校验口径、阈值纪律 | [精度口径](references/precision.md) |
+保留模板的 kernel、Host 与构建边界，按规格替换算子名、Tiling与输入输出。实际编译/运行命令取自所选模板 README，记录所选 Python、mobile-station CANN、SoC、源码和加载产物。不要因默认 Add 能运行而扩大目标算子的支持范围。
 
-参考实现：已加载的 `ascendc-direct-invoke-template` Skill 根目录下的 `references/kirin_add_template/scripts/{gen_data.py,verify_result.py}`（add 样例，按目标算子改造）。
-
-任务决定执行代表用例还是全量回归；局部验证通过不能代替正式全量交付。golden、阈值、校验器与已生成用例保持只读，禁止篡改 golden、放宽阈值或删测掩盖算子错误。
+测试接入沿用目标仓指南及模板已有数据生成、独立 Golden 和校验入口；补齐目标算子用例后才可声明功能通过。源码、构建产物和实际运行版本须对应，记录全量发现数、执行数及原始结果。正式性能结论由安排的性能工作流产生。

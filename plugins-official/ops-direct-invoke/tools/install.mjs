@@ -202,7 +202,8 @@ export async function initialize({ options, pluginDir, sourceRepositoryRoot, sou
     ...questionnaireSummary(config),
   ];
   // The questionnaire has closed its screen; report coarse install progress next.
-  const steps = 6 + (dshWanted ? 1 : 0);
+  const perfWanted = config.platform !== "kirin";
+  const steps = (perfWanted ? 6 : 4) + (dshWanted ? 1 : 0);
   let step = 0;
   const green = isTTY ? (line) => `\x1b[32m${line}\x1b[0m` : (line) => line;
   // Keep the questionnaire's green answer text when the pages redraw it.
@@ -265,36 +266,41 @@ export async function initialize({ options, pluginDir, sourceRepositoryRoot, sou
   }
 
   // The performance plugin keeps its own installation and runtime; only its target is private.
-  report("安装性能优化插件 ops-perf-optimize");
-  const performance = await install({ ...options, pluginId: "ops-perf-optimize", pluginDir: undefined,
-    overrideSkills: undefined, target: config.performance_root, registerNative: false, summary: false,
-    skills: shared?.root ?? options.skills });
-  report("准备性能插件资源与 OpModel 运行时");
-  const { findPluginDirectory } = await import(pathToFileURL(join(installerRoot, "lib/plugin-bundle.js")).href);
-  const repository = sourceRepositoryRoot ?? installerRoot;
-  const perfPlugin = ["plugins-official", "plugins-community", "dist/plugins"]
-    .map((parent) => findPluginDirectory(repository, parent, "ops-perf-optimize"))
-    .find((path) => path !== null);
-  if (!perfPlugin) throw new Error("performance plugin source is unavailable");
-  const perfDefinitionPath = join(perfPlugin, "plugin-install.json");
-  const perfDependencyNames = new Set((existsSync(perfDefinitionPath)
-    ? (readJson(perfDefinitionPath).dependencies ?? []) : []).map((entry) => entry.name));
-  const perfAssets = join(config.performance_root, ".cannbot/plugins/ops-perf-optimize");
-  copy(join(perfPlugin, "AGENTS.md"), join(perfAssets, "AGENTS.md"));
-  for (const path of performance.skills) {
-    const entry = skill(join(config.performance_root, path));
-    const destination = join(perfAssets, "skills", entry.name);
-    rmSync(destination, { recursive: true, force: true });
-    copy(realpathSync(entry.source), destination, performance.skillInstallMode === "symlink");
-  }
-  // pip maps PIP_NO_WARN_CONFLICTS to --no-warn-conflicts (a store_false option),
-  // so 0 skips its post-install scan. That scan reports CANN packages leaked via
-  // PYTHONPATH as broken; the wheel itself is unaffected.
-  const runtime = runCaptured("bash", [join(perfPlugin, "installer/install-opmodel.sh"), options.tool, config.performance_root],
-    { cwd: config.performance_root, env: { ...process.env, PIP_NO_WARN_CONFLICTS: "0" } });
-  if (runtime.error || runtime.status !== 0) {
-    console.warn("cannbot: OpModel setup unavailable; plugin installation will continue");
-    if (process.env.CANNBOT_OPMODEL_STRICT === "1") throw new Error("OpModel setup failed in strict mode");
+  // Kirin runs performance analysis on the kirin Skills, so the plugin is never installed there.
+  let performance = null;
+  let perfDependencyNames = new Set();
+  if (perfWanted) {
+    report("安装性能优化插件 ops-perf-optimize");
+    performance = await install({ ...options, pluginId: "ops-perf-optimize", pluginDir: undefined,
+      overrideSkills: undefined, target: config.performance_root, registerNative: false, summary: false,
+      skills: shared?.root ?? options.skills });
+    report("准备性能插件资源与 OpModel 运行时");
+    const { findPluginDirectory } = await import(pathToFileURL(join(installerRoot, "lib/plugin-bundle.js")).href);
+    const repository = sourceRepositoryRoot ?? installerRoot;
+    const perfPlugin = ["plugins-official", "plugins-community", "dist/plugins"]
+      .map((parent) => findPluginDirectory(repository, parent, "ops-perf-optimize"))
+      .find((path) => path !== null);
+    if (!perfPlugin) throw new Error("performance plugin source is unavailable");
+    const perfDefinitionPath = join(perfPlugin, "plugin-install.json");
+    perfDependencyNames = new Set((existsSync(perfDefinitionPath)
+      ? (readJson(perfDefinitionPath).dependencies ?? []) : []).map((entry) => entry.name));
+    const perfAssets = join(config.performance_root, ".cannbot/plugins/ops-perf-optimize");
+    copy(join(perfPlugin, "AGENTS.md"), join(perfAssets, "AGENTS.md"));
+    for (const path of performance.skills) {
+      const entry = skill(join(config.performance_root, path));
+      const destination = join(perfAssets, "skills", entry.name);
+      rmSync(destination, { recursive: true, force: true });
+      copy(realpathSync(entry.source), destination, performance.skillInstallMode === "symlink");
+    }
+    // pip maps PIP_NO_WARN_CONFLICTS to --no-warn-conflicts (a store_false option),
+    // so 0 skips its post-install scan. That scan reports CANN packages leaked via
+    // PYTHONPATH as broken; the wheel itself is unaffected.
+    const runtime = runCaptured("bash", [join(perfPlugin, "installer/install-opmodel.sh"), options.tool, config.performance_root],
+      { cwd: config.performance_root, env: { ...process.env, PIP_NO_WARN_CONFLICTS: "0" } });
+    if (runtime.error || runtime.status !== 0) {
+      console.warn("cannbot: OpModel setup unavailable; plugin installation will continue");
+      if (process.env.CANNBOT_OPMODEL_STRICT === "1") throw new Error("OpModel setup failed in strict mode");
+    }
   }
 
   // Feed a selected main-session Skills to the shared installer, then publish private resources.
@@ -320,9 +326,12 @@ export async function initialize({ options, pluginDir, sourceRepositoryRoot, sou
       if (existsSync(source)) copy(source, join(temporary, name));
       else if (fallback && existsSync(fallback)) copy(fallback, join(temporary, name));
     }
-    linkSharedDependencies(join(config.performance_root, ".cannbot/dependencies", performance.plugin),
-      join(options.target, ".cannbot/dependencies", NAME),
-      dependencies.filter((entry) => perfDependencyNames.has(entry.name)));
+    if (performance) {
+      // Reuse repositories the performance plugin already prepared instead of cloning them twice.
+      linkSharedDependencies(join(config.performance_root, ".cannbot/dependencies", performance.plugin),
+        join(options.target, ".cannbot/dependencies", NAME),
+        dependencies.filter((entry) => perfDependencyNames.has(entry.name)));
+    }
     const record = await install({ ...options, pluginDir: temporary, skills: undefined,
       overrideSkills: undefined, registerNative: false, summary: false });
     const linked = sourceDefinition?.skillInstallMode === "symlink";
@@ -366,7 +375,9 @@ export async function initialize({ options, pluginDir, sourceRepositoryRoot, sou
     writeJson(registryPath, registry);
     const devkit = record.dependencies.find((path) => basename(path) === "asc-devkit");
     if (devkit) config.asc_devkit_dir = resolve(options.target, devkit);
-    config.performance_registry = join(pathsFor(config.performance_root, options.tool).configDir, "cannbot-plugin.json");
+    if (performance) {
+      config.performance_registry = join(pathsFor(config.performance_root, options.tool).configDir, "cannbot-plugin.json");
+    }
     writeJson(join(options.target, ".cannbot/ops-direct-invoke.json"), config);
     if (dshWanted) {
       report("安装 CANNBot DSH 插件");

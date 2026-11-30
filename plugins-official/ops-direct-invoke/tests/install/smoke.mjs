@@ -23,7 +23,7 @@ export function smokeDirectInvoke({ sandbox, target, consumer, executable, run }
     ...mainSkills.map((name) => join(target, ".claude/skills", name, "SKILL.md")),
     join(config.asset_root, "tools/generate_workflow_guide.py"),
     join(config.asset_root, "tools/assemble_workflow.py"),
-    join(config.asset_root, "orchestrations/workflows/ascendc/basic.yaml"),
+    join(config.asset_root, "orchestrations/workflows/ascend/ascendc/basic.yaml"),
     join(config.asset_root, "skills/custom-skills/requirement/kirin/SKILL.md"),
     join(config.asset_root, "agents/ops-direct-invoke-verifier.md"),
     join(config.external_skills_root, "workflow-orchestrator/scripts/orchestrator.py"),
@@ -40,8 +40,8 @@ export function smokeDirectInvoke({ sandbox, target, consumer, executable, run }
   const guide = join(sandbox, "workflow-guide.csv");
   run("python3", [join(config.asset_root, "tools/generate_workflow_guide.py"), "--output", guide], consumer);
   for (const template of ["basic", "perf-optimize", "op-dev-with-perf"]) {
-    if (!readFileSync(guide, "utf8").includes(`ascendc/${template}.yaml`)) throw new Error(`${template} workflow missing from guide`);
-    run("python3", [join(config.asset_root, "tools/run_workflow.py"), "--template", `ascendc/${template}.yaml`,
+    if (!readFileSync(guide, "utf8").includes(`ascend/ascendc/${template}.yaml`)) throw new Error(`${template} workflow missing from guide`);
+    run("python3", [join(config.asset_root, "tools/run_workflow.py"), "--template", `ascend/ascendc/${template}.yaml`,
       "--work-dir", join(sandbox, "workflow-run", template), "--provider", "claude", "--prompt", "package workflow smoke test",
       "--harness-skill", join(config.external_skills_root, "workflow-orchestrator"), "--foreground", "--dry-run"], consumer);
   }

@@ -59,9 +59,15 @@ def main():
         help="template root; defaults to the plugin orchestrations/workflows directory",
     )
     parser.add_argument(
+        "--platform",
+        choices=("ascend", "kirin"),
+        help="development platform; scans only workflows/<platform>",
+    )
+    parser.add_argument(
         "--language",
-        choices=("ascendc", "cannbot-dsl"),
-        help="development language; scans only workflows/<language>",
+        choices=("ascendc", "dsl"),
+        help="development language; requires --platform and scans only "
+        "workflows/<platform>/<language>",
     )
     parser.add_argument(
         "--output",
@@ -77,9 +83,10 @@ def main():
             raise ValueError(
                 "write the guide in the work directory, outside the shared workflow templates"
             )
-        entries = workflow_entries(
-            root / args.language if args.language else root, labels=root
-        )
+        if (args.platform is None) != (args.language is None):
+            raise ValueError("--platform and --language must be specified together")
+        scope = root / args.platform / args.language if args.platform else root
+        entries = workflow_entries(scope, labels=root)
         output.parent.mkdir(parents=True, exist_ok=True)
         with output.open("w", encoding="utf-8", newline="") as stream:
             writer = csv.DictWriter(stream, fieldnames=["file", "use_when"])

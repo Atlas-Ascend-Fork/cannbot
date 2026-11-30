@@ -68,7 +68,7 @@ def _assert_flash_skill_binding(testcase, node, bindings, context):
 
 
 def _run_flash_front_tasks_bind_skills(testcase):
-    template = testcase.source / "orchestrations/workflows/cannbot-dsl/op-dev-flash.yaml"
+    template = testcase.source / "orchestrations/workflows/ascend/cannbot-dsl/op-dev-flash.yaml"
     reference = yaml.safe_load(template.read_text(encoding="utf-8"))
     front_tasks = {"工作区与环境准备", "需求与规格", "性能用例准备", "方案设计"}
     external = testcase.root / "external"
@@ -239,7 +239,7 @@ class WorkspaceTests(unittest.TestCase):
                 write_json(self.config, {**original, "platform": platform, "chip": platform})
                 self.work = self.root / platform / "workflow1"
                 context = self.freeze(engineering=engineering)
-                task = self.source / "orchestrations/tasks/ascendc/黑盒测试设计.yaml"
+                task = self.source / "orchestrations/tasks/ascend/ascendc/黑盒测试设计.yaml"
                 graph = assemble([task], [], [0])
                 workflow = self.work / "workflow.yaml"
                 publish_workflow(graph, workflow)
@@ -386,7 +386,7 @@ class WorkspaceTests(unittest.TestCase):
             self.freeze(engineering="common")
         config["repo"] = "cannbench"
         write_json(self.config, config)
-        with self.assertRaisesRegex(ValueError, "common repository guide for Kirin"):
+        with self.assertRaisesRegex(ValueError, "kirin-common repository guide"):
             self.freeze(engineering="kirin-common")
         self.assertFalse(self.work.exists())
         config["repo"] = "common"
@@ -406,6 +406,28 @@ class WorkspaceTests(unittest.TestCase):
                                      context["selection"]), ["ops-kirin-simulator"])
         with self.assertRaisesRegex(ValueError, "does not support platform"):
             phase_skills({"skills": [], "skills_by_platform": {"ascend": []}}, context["selection"])
+
+    def test_kirin_preparation_skips_performance_plugin(self):
+        config = json.loads(self.config.read_text())
+        config.update(platform="kirin", chip="kirin")
+        for key in ["performance_root", "performance_registry"]:
+            del config[key]
+        write_json(self.config, config)
+        self.work = self.root / "kirin" / "workflow1"
+        context = self.freeze(engineering="kirin-common")
+        self.assertEqual(context["selection"]["platform"], "kirin")
+        self.assertNotIn("performance_root", context)
+        self.assertNotIn("performance_skills", context)
+        self.assertNotIn("performance", context["sources"])
+        self.assertNotIn("performance", context["digests"])
+        self.assertFalse((Path(context["plugin_root"]).parent / "performance").exists())
+        self.assertNotIn("ops-perf-optimize-workflow", context["skills"])
+        self.bind(names=["ops-kirin-simulator"], verify=["fixture-verifier"])
+        result = prepare_phase(self.entry(), self.work)
+        self.assertEqual(Path(result["identity"]).read_bytes(),
+                         (self.source / "agents" / "ops-direct-invoke-developer.md").read_bytes())
+        with self.assertRaisesRegex(ValueError, "ops-perf-optimize-workflow"):
+            self.bind(names=["ops-perf-optimize-workflow"])
 
     def test_performance_mount_preserves_original_skills_and_dependencies(self):
         context = self.freeze()

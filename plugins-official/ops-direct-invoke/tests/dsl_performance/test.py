@@ -338,7 +338,7 @@ class InventoryTests(unittest.TestCase):
                 sys.executable,
                 str(script),
                 "--template",
-                str(WORKFLOWS / "cannbot-dsl/stable/performance.yaml"),
+                str(WORKFLOWS / "ascend/cannbot-dsl/stable/performance.yaml"),
                 "--output",
                 str(output),
             ],

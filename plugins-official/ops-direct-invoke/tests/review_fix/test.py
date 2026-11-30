@@ -351,7 +351,7 @@ class ReviewFixTests(unittest.TestCase):
         self.assertEqual(inventory(self.work), before)
 
     def test_subgraph_is_frozen_for_assembly_and_never_overwritten(self):
-        source = WORKFLOWS / "cannbot-dsl/op-dev.yaml"
+        source = WORKFLOWS / "ascend/cannbot-dsl/op-dev.yaml"
         children = {}
         definition = assemble_template(source, children)
         output = self.work / "workflow.yaml"
@@ -369,7 +369,7 @@ class ReviewFixTests(unittest.TestCase):
         self.assertEqual(child.read_bytes(), before)
 
     def test_child_uses_standard_assembly_interface(self):
-        child = assemble_template(WORKFLOWS / "cannbot-dsl/stable/review-fix.yaml")
+        child = assemble_template(WORKFLOWS / "ascend/cannbot-dsl/stable/review-fix.yaml")
         self.assertNotIn("use_when", child)
         self.assertTrue(
             all("yaml" not in node and node["goal"] for node in child["nodes"])
@@ -396,7 +396,7 @@ class ReviewFixTests(unittest.TestCase):
         }
         children = {
             Path("review-fix/workflow.yaml"): {
-                "nodes": assemble_template(WORKFLOWS / "cannbot-dsl/stable/review-fix.yaml")[
+                "nodes": assemble_template(WORKFLOWS / "ascend/cannbot-dsl/stable/review-fix.yaml")[
                     "nodes"
                 ]
             }
@@ -431,7 +431,7 @@ class ReviewFixTests(unittest.TestCase):
 
     def test_main_publish_failure_can_resume_without_overwriting_child(self):
         children = {}
-        definition = assemble_template(WORKFLOWS / "cannbot-dsl/op-dev.yaml", children)
+        definition = assemble_template(WORKFLOWS / "ascend/cannbot-dsl/op-dev.yaml", children)
         output = self.work / "workflow.yaml"
         import os
 
@@ -458,7 +458,7 @@ class ReviewFixTests(unittest.TestCase):
 
     def test_conflicting_child_is_preserved_and_blocks_main(self):
         children = {}
-        definition = assemble_template(WORKFLOWS / "cannbot-dsl/op-dev.yaml", children)
+        definition = assemble_template(WORKFLOWS / "ascend/cannbot-dsl/op-dev.yaml", children)
         child = self.work / "review-fix/workflow.yaml"
         child.parent.mkdir()
         child.write_text("nodes: []\n")

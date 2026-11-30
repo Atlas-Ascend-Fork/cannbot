@@ -236,7 +236,7 @@ test('harness source init initializes performance first and installs each plugin
   const config = configuration(box);
   assert.ok(existsSync(join(config.performance_root, '.agents/skills/ops-perf-optimize-workflow/SKILL.md')));
   assert.ok(existsSync(join(config.performance_root, '.codex/agents/perf-optimize.toml')));
-  assert.ok(existsSync(join(config.asset_root, 'orchestrations/tasks/ascendc/知识搜集.yaml')));
+  assert.ok(existsSync(join(config.asset_root, 'orchestrations/tasks/ascend/ascendc/知识搜集.yaml')));
 });
 
 function prepare(box, skills, input = 'template') {
@@ -244,7 +244,7 @@ function prepare(box, skills, input = 'template') {
   const config = configuration(box);
   const root = config.asset_root;
   const guide = workflowGuide(root, box.root);
-  const selected = guide.find((template) => template.file === 'ascendc/basic.yaml');
+  const selected = guide.find((template) => template.file === 'ascend/ascendc/basic.yaml');
   assert.ok(selected);
   const template = join(root, 'orchestrations/workflows', selected.file);
   const complete = join(box.root, 'assembled.yaml');
@@ -376,7 +376,7 @@ function workflowGuide(root, directory) {
 }
 
 function taskFixture(box, name) {
-  const task = yamlValue(join(entryScripts, '../orchestrations/tasks/ascendc/知识搜集.yaml'));
+  const task = yamlValue(join(entryScripts, '../orchestrations/tasks/ascend/ascendc/知识搜集.yaml'));
   for (const field of ['goal', 'approach', 'procedure', 'acceptance', 'out_of_scope']) {
     for (const [key, value] of Object.entries(task.variables ?? {})) {
       task[field] = task[field].map((item) => item.replaceAll(`{{var:${key}}}`, value));
@@ -576,9 +576,9 @@ test('launcher requires one workflow input and rejects unavailable or escaped te
   const box = sandbox(t);
   for (const [args, error] of [
     [[], /required/],
-    [['--yaml', 'custom.yaml', '--template', 'ascendc/basic.yaml'], /not allowed/],
+    [['--yaml', 'custom.yaml', '--template', 'ascend/ascendc/basic.yaml'], /not allowed/],
     [['--template', 'missing.yaml'], /No such file/],
-    [['--template', '../tasks/ascendc/知识搜集.yaml'], /must stay inside/],
+    [['--template', '../tasks/ascend/ascendc/知识搜集.yaml'], /must stay inside/],
     [['--template', '.'], /must be a file/],
   ]) {
     const result = spawnSync('python3', [join(entryScripts, 'run_workflow.py'), ...args,

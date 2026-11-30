@@ -2,14 +2,19 @@
 
 ## 新特性
 
+### 【2026-11-26】
+
+- 新增 [kirin_basic](orchestrations/workflows/kirin/ascendc/kirin_basic.yaml) 入口：Kirin 平台 Ascend C 直调开发含性能分析与门禁迭代，门禁不通过时回滚方案重设计节点重做，按 `max_rollbacks` 限次；配套新增文档模板（方案设计、方案重设计、性能分析报告、性能门禁报告），性能基线与诊断由插件内置 Skill `ops-direct-invoke-kirin-perf-baseline-evaluate`、`ops-direct-invoke-kirin-perf-analysis` 承担。
+- Kirin 工程与仓库指南变体更名为 [engineering/kirin-common](skills/custom-skills/engineering/kirin-common/SKILL.md) 与 [repo-guide/kirin-common](skills/custom-skills/repo-guide/kirin-common/SKILL.md)，Kirin 平台安装与工作区准备仍固定链接该变体。
+
 ### 【2026-11-13】Flash 前段任务
 
 - 填充 Flash 主图的工作区与环境、需求与规格、性能 Case 和方案设计任务。产物、验收及显式范式降级契约见 [前段说明](../../note/flash-front-stages/README.md)。
 
 ### 【2026-10-31】
 
-- 新增 [perf-optimize](orchestrations/workflows/ascendc/perf-optimize.yaml) 入口，用于已有 Ascend C 算子的性能优化。
-- 新增 [op-dev-with-perf](orchestrations/workflows/ascendc/op-dev-with-perf.yaml) 入口，用于对算子开发有较高性能要求的任务。
+- 新增 [perf-optimize](orchestrations/workflows/ascend/ascendc/perf-optimize.yaml) 入口，用于已有 Ascend C 算子的性能优化。
+- 新增 [op-dev-with-perf](orchestrations/workflows/ascend/ascendc/op-dev-with-perf.yaml) 入口，用于对算子开发有较高性能要求的任务。
 
 ### 【2026-10-29】DSL Git 检查点
 
@@ -27,7 +32,7 @@
 
 ### 【2026-10-14】
 
-- DSL 全量精度验证后新增 [review-fix 子图](orchestrations/workflows/cannbot-dsl/stable/review-fix.yaml)：由 Agent 通过统一 code_versions 管理 Git 基线、候选提交与恢复，review_fix 脚本只读核对基线提交及冻结资产，检视一次，通过检视报告与修复报告逐项记录置信度 ≥80 的有效意见，由验收者核对实际改动，并按实际改动及有效结果复用规则完成必要的全量回归；验收未通过时由 harness 按节点预算重试。本轮功能失败先恢复已验证基线；有预算时返回失败重试，最后一轮可在恢复提交全量复验后验收基线托底，并在交付中明确整改未通过。组装中断可安全重试；回归中断由 Agent 保持候选源码不变并补齐验证，不计作完整功能失败。
+- DSL 全量精度验证后新增 [review-fix 子图](orchestrations/workflows/ascend/cannbot-dsl/stable/review-fix.yaml)：由 Agent 通过统一 code_versions 管理 Git 基线、候选提交与恢复，review_fix 脚本只读核对基线提交及冻结资产，检视一次，通过检视报告与修复报告逐项记录置信度 ≥80 的有效意见，由验收者核对实际改动，并按实际改动及有效结果复用规则完成必要的全量回归；验收未通过时由 harness 按节点预算重试。本轮功能失败先恢复已验证基线；有预算时返回失败重试，最后一轮可在恢复提交全量复验后验收基线托底，并在交付中明确整改未通过。组装中断可安全重试；回归中断由 Agent 保持候选源码不变并补齐验证，不计作完整功能失败。
 - 固定子图随主图组装到本轮目录；性能优化与回集成、文档和交付统一使用修复后通过的版本或恢复的基线。安装、启动与恢复命令不变。
 
 ### 【2026-10-13】
@@ -92,7 +97,7 @@ node script/bin/cannbot.js install ops-direct-invoke \
 
 客户端配置目录的 `cannbot-plugin.json`（例如 `.codex/cannbot-plugin.json`）记录 `source.revisions`：主仓 SHA、公共仓实际完整 SHA、选择方式、请求值、dirty 状态及本地来源路径。默认模式记录 `selection: "latest-branch"`，`requested` 为实际选中的分支名（回退时为 `master`）。同一插件重装会更新记录。公共字段定义和跨工作流适用范围见 [统一安装指南](../../script/docs/cannbot-workflows.md#安装方式)。
 
-安装器先在独立依赖目录完整初始化性能插件，再初始化直调，各自保留安装清单。性能插件的角色、入口和知识环境按其自身声明安装，直调不重复维护内部 Skill 清单。
+安装器先在独立依赖目录完整初始化性能插件，再初始化直调，各自保留安装清单。性能插件的角色、入口和知识环境按其自身声明安装，直调不重复维护内部 Skill 清单。Kirin 平台不安装性能插件：性能分析由 kirin 系列 Skill完成，初始化配置与工作流上下文中也不含 `performance_root` / `performance_registry` 等性能插件字段。
 
 源码安装使用软链接，指定 SHA 也只固定本次选择；以后修改或更新共享工作树，会影响之前安装的项目。版本记录不是内容快照，dirty 内容不能仅由 SHA 复现。需要多个项目使用不同版本时，用独立 checkout 并分别指定 `--skills <path>`。更新 vendor 后，主仓可能显示子模块 HEAD 与 gitlink 不一致。
 
@@ -245,8 +250,8 @@ ops-direct-invoke/
 ├── agents/                         # 原有 architect / developer / perf-coordinator / verifier
 ├── docs/                           # 运行协议
 ├── orchestrations/
-│   ├── tasks/                      # task，按开发语言组织
-│   └── workflows/                  # 编排模板及 use_when
+│   ├── tasks/                      # task，先按平台、再按语言组织
+│   └── workflows/                  # 编排模板及 use_when，先按平台、再按语言组织
 ├── skills/
 │   ├── orchestrator/               # 主会话 PM 入口
 │   ├── maintain/                   # 维护入口、reference 与 golden
@@ -266,6 +271,6 @@ ops-direct-invoke/
 
 默认 DSL 流程保留同会话建模与单文件设计、单节点逐 Unit TDD、Golden/白盒/TDD 三路并行及独立测试集成。关闭后续实测调优仍保留面向性能的初始设计目标；启动前按需求能力确认是否接入后续优化。精度、设计与测试交接沿用冻结契约，恢复保留原快照和原生重试。
 
-DSL 开发提供两个独立主图：[Stable](orchestrations/workflows/cannbot-dsl/op-dev.yaml) 与 [Flash](orchestrations/workflows/cannbot-dsl/op-dev-flash.yaml)。子图及任务分别按 `stable/`、`flash/` 组织。
+DSL 开发提供两个独立主图：[Stable](orchestrations/workflows/ascend/cannbot-dsl/op-dev.yaml) 与 [Flash](orchestrations/workflows/ascend/cannbot-dsl/op-dev-flash.yaml)。子图及任务分别按 `stable/`、`flash/` 组织。
 
 Flash 包含工作区与环境、需求与规格、性能 case、黑盒、方案、Golden 与白盒、测试集成、实现与自检；可选性能子图包含冻结对照和探索选优。实际运行仍须满足任务声明的环境、工具及验证条件。

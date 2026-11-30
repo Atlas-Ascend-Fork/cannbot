@@ -244,7 +244,7 @@ export async function prepareDirectInvokeConfig(options, io = {}) {
   if (!Array.isArray(reviewPoints) || !reviewPoints.every(nonempty)) throw new Error("invalid initialization value: review_points");
   origins.autonomy = "interaction";
   const assetRoot = resolve(options.target, ".cannbot/plugins/ops-direct-invoke");
-  return {
+  const config = {
     schema_version: 1,
     repo: values.repo,
     platform: values.platform,
@@ -254,15 +254,19 @@ export async function prepareDirectInvokeConfig(options, io = {}) {
     sources: origins,
     asset_root: assetRoot,
     external_skills_root: join(assetRoot, "external-skills"),
-    performance_root: resolve(options.target, ".cannbot/dependencies/ops-direct-invoke/performance"),
     tool: options.tool,
   };
+  // Kirin runs performance analysis on the kirin Skill set instead of the performance plugin.
+  if (values.platform !== "kirin") {
+    config.performance_root = resolve(options.target, ".cannbot/dependencies/ops-direct-invoke/performance");
+  }
+  return config;
 }
 
 export function directInvokeSkillPaths(config) {
   const paths = ["skills/maintain", "skills/orchestrator",
     `skills/custom-skills/requirement/${config.platform}`,
-    `skills/custom-skills/repo-guide/${config.repo}`];
+    `skills/custom-skills/repo-guide/${config.platform === "kirin" ? "kirin-common" : config.repo}`];
   if (config.language && config.language !== "unspecified") paths.push(`skills/custom-skills/env-check/${config.platform}/${config.language}`);
   return paths;
 }

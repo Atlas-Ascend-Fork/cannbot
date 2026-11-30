@@ -173,7 +173,8 @@ function fixture(t) {
   const plugin = join(source, "plugins-official/ops-direct-invoke");
   const entries = { maintain: "maintain", orchestrator: "orchestrator",
     "custom-skills/requirement/ascend": "requirement", "custom-skills/requirement/kirin": "requirement",
-    "custom-skills/repo-guide/common": "repo-guide", "custom-skills/repo-guide/cannbench": "repo-guide" };
+    "custom-skills/repo-guide/common": "repo-guide", "custom-skills/repo-guide/cannbench": "repo-guide",
+    "custom-skills/repo-guide/kirin-common": "repo-guide" };
   for (const [path, name] of Object.entries(entries)) {
     write(join(plugin, "skills", path, "SKILL.md"), `---\nname: ${name === "orchestrator" ? "ops-direct-invoke" : `ops-direct-invoke-${name}`}\ndescription: ${path}\ndisable-model-invocation: true\n---\n${path}\n`);
   }
@@ -261,6 +262,39 @@ for (const packaged of [false, true]) {
     });
   }
 }
+
+test("kirin initialization installs the direct plugin without the performance plugin", (t) => {
+  const f = fixture(t);
+  const kirin = join(f.box, "kirin-answers.json");
+  write(kirin, { ...answers, platform: "kirin", chip: "kirin9030" });
+  const result = f.install(f.source, "codex", kirin);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.doesNotMatch(result.stdout, /安装性能优化插件|准备性能插件资源/);
+  const config = JSON.parse(readFileSync(join(f.target, ".cannbot/ops-direct-invoke.json")));
+  assert.equal(config.platform, "kirin");
+  assert.equal(config.performance_root, undefined);
+  assert.equal(config.performance_registry, undefined);
+  assert.equal(existsSync(join(f.target, ".cannbot/dependencies/ops-direct-invoke/performance")), false);
+  assert.deepEqual(readdirSync(join(f.target, ".agents/skills")).sort(), selected);
+  assert.equal(realpathSync(join(f.target, ".agents/skills/ops-direct-invoke-requirement")),
+    realpathSync(join(config.asset_root, "skills/custom-skills/requirement/kirin")));
+  assert.equal(realpathSync(join(f.target, ".agents/skills/ops-direct-invoke-repo-guide")),
+    realpathSync(join(config.asset_root, "skills/custom-skills/repo-guide/kirin-common")));
+  assert.ok(existsSync(join(config.external_skills_root, "public-dependency/scripts/run.py")));
+  const record = JSON.parse(readFileSync(join(f.target, ".codex/cannbot-plugin.json")));
+  assert.deepEqual(record.plugins.map((entry) => entry.plugin), ["ops-direct-invoke"]);
+  // Switching an existing installation between platforms rewrites the performance references.
+  const ascend = f.install(f.source, "codex", f.input);
+  assert.equal(ascend.status, 0, ascend.stdout + ascend.stderr);
+  const withPerf = JSON.parse(readFileSync(join(f.target, ".cannbot/ops-direct-invoke.json")));
+  assert.equal(typeof withPerf.performance_root, "string");
+  const switched = f.install(f.source, "codex", kirin);
+  assert.equal(switched.status, 0, switched.stdout + switched.stderr);
+  const withoutPerf = JSON.parse(readFileSync(join(f.target, ".cannbot/ops-direct-invoke.json")));
+  assert.equal(withoutPerf.platform, "kirin");
+  assert.equal(withoutPerf.performance_root, undefined);
+  assert.equal(withoutPerf.performance_registry, undefined);
+});
 
 test("unchanged performance source init invokes its OpModel initializer exactly once", (t) => {
   const f = fixture(t);

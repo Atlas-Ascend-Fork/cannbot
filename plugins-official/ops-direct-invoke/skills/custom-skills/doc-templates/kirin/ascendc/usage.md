@@ -11,6 +11,10 @@
 | 资料与实现草稿 | [知识搜集](templates/知识搜集.md) |
 | 规格覆盖 | [黑盒测试设计](templates/黑盒测试设计.md) |
 | 源码覆盖与用例接入 | [白盒测试设计](templates/白盒测试设计.md) |
+| 首轮开发方案（架构、Tiling/Buffer、API） | [方案设计](templates/方案设计.md) |
+| 性能门禁 FAIL 回滚轮修订设计 | [方案重设计](templates/方案重设计.md) |
+| 逐 case 性能实测、瓶颈与 PASS/FAIL 分析 | [性能分析报告](templates/性能分析报告.md) |
+| 性能门禁判定与可机检结论行 | [性能门禁报告](templates/性能门禁报告.md) |
 | 命令、结果与证据复用 | [测试执行记录](templates/测试执行记录.md) |
 | 代码与适用规则检视 | [代码检视报告](templates/代码检视报告.md) |
 | 节点裁决依据 | [验收报告](templates/验收报告.md) |

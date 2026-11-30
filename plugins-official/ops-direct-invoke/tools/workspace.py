@@ -159,7 +159,7 @@ def select_custom(root, config, language, engineering):
     if platform not in {"ascend", "kirin"} or repo not in {"cannbench", "common"}:
         raise ValueError("unsupported repository or platform")
     if repo == "cannbench" and platform != "ascend":
-        raise ValueError("cannbench supports Ascend only; use the common repository guide for Kirin")
+        raise ValueError("cannbench supports Ascend only; Kirin uses the kirin-common repository guide")
     languages = read_json(root / "env-check" / platform / "platform.json")["languages"]
     if language not in languages:
         raise ValueError(f"{platform} does not support language {language}")
@@ -169,10 +169,15 @@ def select_custom(root, config, language, engineering):
     if platform not in support["platforms"] or language not in support["languages"]:
         raise ValueError(f"engineering {engineering} does not support {platform}/{language}")
     selected = {"requirement": root / "requirement" / platform,
-                "repo-guide": root / "repo-guide" / repo,
+                "repo-guide": root / "repo-guide" / ("kirin-common" if platform == "kirin" else repo),
                 "env-check": root / "env-check" / platform / language,
                 "doc-templates": root / "doc-templates" / platform / language,
                 "engineering": root / "engineering" / engineering}
+    if platform == "kirin":
+        # Kirin runs performance analysis on the built-in perf Skills instead of
+        # the performance plugin; baseline is collected before analysis.
+        selected["kirin-perf-baseline-evaluate"] = root / "kirin-perf-baseline-evaluate"
+        selected["kirin-perf-analysis"] = root / "kirin-perf-analysis"
     for name, source in selected.items():
         if metadata(source)["name"] != PREFIX + name:
             raise ValueError(f"Skill name mismatch: {source}")
@@ -262,6 +267,23 @@ def register_performance_skills(stage, final, registry):
     return perf_skills
 
 
+def mount_performance_snapshot(config, stage, final, performance, available):
+    """Freeze the installed performance plugin snapshot and mount its selectable Skills."""
+    copy_performance(performance, stage / "performance", final / "performance")
+    relocate_text(stage / "performance", str(performance), str(final / "performance"))
+    registry = Path(config["performance_registry"]).relative_to(performance)
+    perf_skills = register_performance_skills(stage, final, registry)
+    # Only the public entry is selectable by an outer task. Its complete
+    # installation is mounted when that task executes the delegated workflow.
+    available["ops-perf-optimize-workflow"] = perf_skills["ops-perf-optimize-workflow"]
+    if "ops-theoretical-performance-estimation" in perf_skills:
+        available.setdefault(
+            "ops-theoretical-performance-estimation",
+            perf_skills["ops-theoretical-performance-estimation"],
+        )
+    return perf_skills
+
+
 def validate_preparation(config, work, task, provider):
     if config.get("schema_version") != 1:
         raise ValueError("unsupported initialization configuration; run init first")
@@ -296,7 +318,9 @@ def prepare(config_path, work, language, task, engineering, code_dir, provider=N
     source = Path(config["asset_root"]).resolve(strict=True)
     selected = select_custom(source, config, language, engineering)
     external = Path(config["external_skills_root"]).resolve(strict=True)
-    performance = Path(config["performance_root"]).resolve(strict=True)
+    # Kirin initialization installs no performance plugin, so its config has no root.
+    performance = (Path(config["performance_root"]).resolve(strict=True)
+                   if config.get("performance_root") else None)
     work.mkdir(parents=True, exist_ok=True)
     final = work / ".context"
     with tempfile.TemporaryDirectory(prefix=".prepare-", dir=work) as temporary:
@@ -305,20 +329,15 @@ def prepare(config_path, work, language, task, engineering, code_dir, provider=N
         for relative in ["agents", "docs", "orchestrations", "tools", "skills/custom-skills"]:
             copy_resources(source / relative, plugin / relative)
         copy_resources(external, stage / "external-skills")
-        copy_performance(performance, stage / "performance", final / "performance")
-        relocate_text(stage / "performance", str(performance), str(final / "performance"))
         overrides = config.get("skill_overrides", {})
         available = register_snapshot_skills(stage, final, source, selected, overrides)
-        registry = Path(config["performance_registry"]).relative_to(performance)
-        perf_skills = register_performance_skills(stage, final, registry)
-        # Only the public entry is selectable by an outer task. Its complete
-        # installation is mounted when that task executes the delegated workflow.
-        available["ops-perf-optimize-workflow"] = perf_skills["ops-perf-optimize-workflow"]
-        estimation = "ops-theoretical-performance-estimation"
-        if estimation in perf_skills:
-            available.setdefault(estimation, perf_skills[estimation])
+        perf_skills = {}
+        if performance is not None:
+            perf_skills = mount_performance_snapshot(config, stage, final, performance, available)
         bind_pm_skills(stage, final, available, selected)
-        snapshot_names = ["plugin", "external-skills", "performance", "pm-skills"]
+        snapshot_names = ["plugin", "external-skills", "pm-skills"]
+        if performance is not None:
+            snapshot_names.append("performance")
         if overrides:
             snapshot_names.append("overrides")
         context = {"schema_version": 1, "plugin": "ops-direct-invoke", "work_dir": str(work), "provider": provider,
@@ -326,11 +345,13 @@ def prepare(config_path, work, language, task, engineering, code_dir, provider=N
                    "code_dir": str(Path(code_dir).resolve()),
                    "project_root": str(Path(config_path).resolve().parent.parent),
                    "plugin_root": str(final / "plugin"), "pm_skills_root": str(final / "pm-skills"),
-                   "performance_root": str(final / "performance"),
-                   "performance_skills": perf_skills, "skills": available,
-                   "sources": {"plugin": str(source), "external-skills": str(external),
-                               "performance": str(performance)},
+                   "skills": available,
+                   "sources": {"plugin": str(source), "external-skills": str(external)},
                    "digests": {name: digest(stage / name) for name in snapshot_names}}
+        if performance is not None:
+            context["performance_root"] = str(final / "performance")
+            context["performance_skills"] = perf_skills
+            context["sources"]["performance"] = str(performance)
         devkit = config.get("asc_devkit_dir") or os.environ.get("ASC_DEVKIT_DIR")
         if devkit and (Path(devkit) / "docs/zh/api").is_dir():
             context["asc_devkit_dir"] = str(Path(devkit).resolve(strict=True))
