@@ -1199,21 +1199,11 @@ def _new_state(manifest: dict, manifest_id: dict, version: str) -> dict:
         "manifest": manifest_id,
         "backend": manifest["configuration"].get("backend", "ascendc"),
         "dsl": manifest["configuration"].get("dsl"),
-        **(
-            {"schedule_policy": manifest["configuration"]["schedule_policy"]}
-            if "schedule_policy" in manifest["configuration"]
-            else {}
-        ),
-        **(
-            {"search_policy": manifest["configuration"]["search_policy"]}
-            if "search_policy" in manifest["configuration"]
-            else {}
-        ),
-        **(
-            {"experience_policy": manifest["configuration"]["experience_policy"]}
-            if "experience_policy" in manifest["configuration"]
-            else {}
-        ),
+        **{
+            key: manifest["configuration"][key]
+            for key in ("schedule_policy", "search_policy", "experience_policy", "code_review_skill")
+            if key in manifest["configuration"]
+        },
         **(
             {
                 "performance_effect_policy": policy(
@@ -1275,6 +1265,8 @@ def command_start(args: argparse.Namespace) -> int:
 
 
 def validate_frozen_effect_policy(state, manifest):
+    if state.get("code_review_skill") != manifest["configuration"].get("code_review_skill"):
+        raise ValueError("code review skill changed; start a new run")
     if state.get("experience_policy") != manifest["configuration"].get("experience_policy"):
         raise ValueError("experience policy changed; start a new run")
     if state.get("search_policy") != manifest["configuration"].get("search_policy"):
@@ -1742,6 +1734,14 @@ def _dsl_phase_artifacts(phase, files, manifest, manifest_path):
     return extra
 
 
+def check_code_review_report(config: dict, files: dict, manifest_path: Path) -> None:
+    if "code_review_skill" not in config:
+        return
+    report = manifest_path.parent.resolve() / "integration" / "code-review.md"
+    if files.get(report.name) != report or not report.is_file() or not report.read_text(encoding="utf-8").strip():
+        raise ValueError(f"code review requires a non-empty registered report: {report}")
+
+
 def check_phase_artifacts(
     phase: str,
     paths: list[str],
@@ -1802,6 +1802,7 @@ def check_phase_artifacts(
     if phase == "baseline":
         extra.extend(_baseline_artifacts(files, manifest_path))
     if phase == "integration":
+        check_code_review_report(manifest["configuration"], files, manifest_path)
         extra.extend(_integration_artifacts(files, manifest_path))
         from experience_reflux import integration_artifacts as experience_artifacts
         extra.extend(experience_artifacts(files, manifest_path))
@@ -2395,6 +2396,7 @@ def _verify_stage_evidence(
             recorded_performance(record)
         if name == "phase.integration" and (
             "schedule_policy" in state
+            or "code_review_skill" in state
             or "experience_policy" in read_manifest(Path(state["manifest"]["path"]))["configuration"]
             or policy(state.get("performance_effect_policy"))["id"]
             == "confidence_effect_v1"
@@ -2590,13 +2592,12 @@ def _check_phase_completion(state: dict, args: argparse.Namespace) -> None:
                 raise ValueError(f"phase artifact changed: {artifact['path']}")
         if phase == "integration":
             from experience_reflux import integration_artifacts as experience_artifacts
-            experience_files = {}
+            files = {}
             for artifact in record.get("artifacts", []):
-                experience_files.setdefault(Path(artifact["path"]).name, Path(artifact["path"]))
-            experience_artifacts(
-                experience_files,
-                manifest_path,
-            )
+                path = Path(artifact["path"])
+                files.setdefault(path.name, path)
+            check_code_review_report(manifest["configuration"], files, manifest_path)
+            experience_artifacts(files, manifest_path)
 
 
 def _finish_case_ledger(

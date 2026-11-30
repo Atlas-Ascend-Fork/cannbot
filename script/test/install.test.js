@@ -506,7 +506,18 @@ for (const source of sources) {
     // Query is installed by the knowledge repository's consumer installer,
     // preserving its Contract dependencies and prepared index.
     assert.equal(existsSync(join(skillRoot(target, "opencode"), "knowledge-query")), false);
-    assert.equal(readPluginRecord(target, "opencode", "ops-perf-optimize").skills.length, 24);
+    const installedSkills = skillRoot(target, "opencode");
+    for (const [skill, reference] of [
+      ["ascendc-code-review", "workflows/file-review.md"],
+      ["ascendc-api-best-practices", "SKILL.md"],
+      ["gitcode-toolkit", "scripts/preflight.sh"],
+      ["cannbot-dsl-code-reviewer", "steps/report-write.md"],
+      ["cann-error-code-standard", "references/documented-error-codes.json"],
+    ]) {
+      assertSkillInstallation(join(installedSkills, skill), source, "ops-perf-optimize", skill);
+      assert.ok(existsSync(join(installedSkills, skill, "SKILL.md")), skill);
+      assert.ok(existsSync(join(installedSkills, skill, reference)), reference);
+    }
     assert.ok(existsSync(join(skillRoot(target, "opencode"), "ops-profiling-report", "profilers.json")));
     const pluginRoot = join(target, ".cannbot", "plugins", "ops-perf-optimize");
     const workflowRoot = join(skillRoot(target, "opencode"), "ops-perf-optimize-workflow");

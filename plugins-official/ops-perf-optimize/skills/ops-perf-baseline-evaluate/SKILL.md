@@ -20,7 +20,7 @@ description: 用于已接收的算子性能任务：检查环境/NPU、定稿基
 
 ## AscendC 执行与交付（两次派发结构）
 
-**派发 1（定稿）**：确认 REQUEST 已存在且已获用户确认；读取 [input-freezing.md](references/input-freezing.md) 执行依赖预检、freeze 和集合接入。确认意图由主 Agent 完成，本阶段不重复询问已有信息。随后按 harness-git 协议（`$WORKFLOW_ROOT/workflows/references/harness-git.md`）定稿基线 commit：**基线 = 原工程已提交状态（HEAD，或用户显式选择的 upstream 状态），未提交/暂存区改动不进基线**；非 git 目录按 request 冻结的 `GIT_INIT` 处置（同意 → `git_workspace.py init` 原地初始化并以首 commit 作基线；拒绝 → 终止）；脏改动按 `DIRTY_POLICY` 处置（默认 (b) 留在用户工作树；可选 (d) 存 patch 丢弃 / (c) 终止）。定稿产物返回主 Agent 后，主 Agent 机械调用 `git_workspace.py worktree-add` 建立 run worktree（登记进事件流与 `workspace-manifest.json`），再派发派发 2。
+**派发 1（定稿）**：确认主 Agent 已按本次启动方式定稿 REQUEST；读取 [input-freezing.md](references/input-freezing.md) 执行依赖预检、freeze 和集合接入。确认意图由主 Agent 完成，本阶段不重复询问已有信息。随后按 harness-git 协议（`$WORKFLOW_ROOT/workflows/references/harness-git.md`）定稿基线 commit：**基线 = 原工程已提交状态（HEAD，或用户显式选择的 upstream 状态），未提交/暂存区改动不进基线**；非 git 目录按 request 冻结的 `GIT_INIT` 处置（同意 → `git_workspace.py init` 原地初始化并以首 commit 作基线；拒绝 → 终止）；脏改动按 `DIRTY_POLICY` 处置（默认 (b) 留在用户工作树；可选 (d) 存 patch 丢弃 / (c) 终止）。定稿产物返回主 Agent 后，主 Agent 机械调用 `git_workspace.py worktree-add` 建立 run worktree（登记进事件流与 `workspace-manifest.json`），再派发派发 2。
 
 **派发 2（工作区构建、功能基线与采集）**：
 1. 读取 [baseline-evaluation.md](references/baseline-evaluation.md) 完成环境报告与逐 case 目标；按 [harness.md](references/harness.md) 在 worktree 基线 commit 上就绪构建入口与 runner，构建原实现。

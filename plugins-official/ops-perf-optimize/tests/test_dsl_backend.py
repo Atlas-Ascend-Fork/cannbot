@@ -114,7 +114,7 @@ def test_create_and_freeze_dsl_request_preserve_original_inventory(tmp_path, eff
     create_request(request, code, cases, extra=(
         "--backend", "cannbot_dsl", "--dsl-repo-root", str(tmp_path),
         "--dsl-entrypoint", "op:run", "--dsl-execution-mode", "jit",
-        *override,
+        "--code-review", *override,
     ))
     expected_policy = effect_policy or "median_v1"
     assert load(request)["performance_effect_policy"]["id"] == expected_policy
@@ -127,6 +127,13 @@ def test_create_and_freeze_dsl_request_preserve_original_inventory(tmp_path, eff
     manifest = load(tmp_path / "run/run-manifest.json")
     assert manifest["configuration"]["backend"] == "cannbot_dsl"
     assert manifest["configuration"]["performance_effect_policy"]["id"] == expected_policy
+    assert (
+        load(request)["code_review_skill"]
+        == manifest["configuration"]["code_review_skill"]
+        == "cannbot-dsl-code-reviewer"
+    )
+    with pytest.raises(ValueError, match="code_review_skill"):
+        validate_backend({**manifest["configuration"], "code_review_skill": "ascendc-code-review"})
     assert manifest["configuration"]["dsl"]["entrypoint"] == "op:run"
     assert manifest["configuration"]["tuning_mode"] == "standard"
     assert manifest["collections"]["performance_full"]["count"] == 3

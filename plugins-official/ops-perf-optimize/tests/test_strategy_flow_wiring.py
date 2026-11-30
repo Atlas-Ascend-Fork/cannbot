@@ -81,20 +81,20 @@ def test_mc2_step2_evidence_is_collected_upstream_and_consumed_read_only() -> No
     assert "tileCnt=1 隔离测试证据（T_comm/T_compute/R 值）" in contract
     assert "登记进采集 manifest" in contract
     assert "缺失时退回采集阶段补采" in contract
-    # The read-only analysis role only consumes registered evidence.
     assert "只消费基线采集阶段已登记的 TilingData 与隔离测试证据" in analysis
     assert "不得修改源码自行补采" in analysis
 
 
-def test_strategy_flow_does_not_widen_analysis_boundaries() -> None:
+def test_analysis_probes_use_a_copy_of_the_frozen_baseline() -> None:
     skill = ANALYSIS.read_text(encoding="utf-8")
     analysis = read(ANALYSIS.parent / "references/analysis-execution.md")
     contract = read(CONTRACT)
+    prompt = read(CONTRACT.parents[1] / "workflows/prompts/analysis.md")
     # The strategy flow supplements domain method; the contract stays the single
     # source of truth for stages, routing and acceptance.
     assert "角色文件只补充领域执行方法" in contract or "唯一工作流真源" in contract
     assert "](references/analysis-execution.md)" in skill
     assert "准备性能基线" in skill and "复用或采集当前基线" in skill
-    assert "只读边界约束采集完成后的分析推导" in analysis
-    assert "不得重选 case、重采性能、编译 demo 或修改源码" in analysis
+    assert "补齐流水图" in prompt and "专用副本" in prompt
+    assert "在专用副本上用冻结集合中的代表 case" in analysis
     assert "冻结基线不变" in analysis

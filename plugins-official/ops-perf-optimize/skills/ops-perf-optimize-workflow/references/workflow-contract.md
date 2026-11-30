@@ -47,11 +47,7 @@ DSL 分析生成实施契约前必须执行本阶段 [方案净收益评估](../
 原短程序可整体重排合法计算流，scope 按真实依赖和公开接口确定；不要求虚构 C++ 模板。性能收益以上板完整调用及同协议证据判定，编译/初始化成本单列。修改同文件 Python wrapper 时逐项审阅其公开契约。
 先识别现有目标设备的 `NpuArch` 和具体型号，在可用设备上完成验证；`TARGET_SOCS` 和原始证据记录实际测试型号。优化适用范围按 `NpuArch` 族确定，同族代码须泛化，未测型号不得记为已验证。
 
-已有 request：`$WORKFLOW_SCRIPTS/prepare_case_sets.py validate-request` 校验后复用。缺少或失效时按 [request-intake.md](request-intake.md) 收集代码、精确 TARGET_SOCS、模式、用例、对标来源、停止目标、优化意图、可选性能锚点、Python/CANN 环境，生成用户已确认的 request。无交互环境必须提供已确认 request，不猜测环境或目标。
-
-`OPTIMIZATION_INTENT`（`safe_incremental` 默认 / `pursue_optimal`）与 `REFERENCE_PERF` 是可选输入身份，写入 request/manifest：前者决定是否把**结构性重写**（融合/数据布局/精度方案/内部格式转换，公开契约仍不变）纳入方案空间并放宽"最小 scope"偏好；后者是同算子/同族更优实现或竞品的 `case_id,ref_total_us`（或参考实现工程路径，由 prepare 采同协议基线），提供后分析以"实测 vs 参考"的差距为绝对参照，缺省则以算子内在最小成本 roofline 为唯一普适锚点。
-
-交给 baseline 执行依赖/NPU 检查与集合冻结。环境有 fail 时禁止 freeze；warn 有理由可继续。`existing/reuse_performance` 使用确定性脚本，生成是可选动作。性能调优子集超过上限的确认提案由 baseline 返回主 Agent，确认后继续，不静默重选。仅性能对标卡不同不自动切换为 generalization。
+主 Agent 按[启动配置表](request-intake.md)定稿请求，交给 baseline 执行依赖/NPU 检查与集合冻结。环境有 fail 时禁止 freeze；warn 有理由可继续。`existing/reuse_performance` 使用确定性脚本，生成是可选动作。性能调优子集超过上限的确认提案由 baseline 返回主 Agent，确认后继续，不静默重选。仅性能对标卡不同不自动切换为 generalization。
 
 baseline 允许在 freeze 前以 REQUEST 派发，此时 RUN_MANIFEST/WORKFLOW_STATE 为 pending；freeze 后初始化状态。后续合法 attach/confirm 必须 sync-manifest；未声明的身份变化为 stale_inputs。主 Agent 串行接入集合更新，不让多个代理并发修改 manifest。
 
@@ -59,9 +55,9 @@ baseline 允许在 freeze 前以 REQUEST 派发，此时 RUN_MANIFEST/WORKFLOW_S
 
 分析阶段读取 `$KB_ROOT/distill/book`（cann-refinery 的 `book/` 只读软链，由独立安装脚本创建）：用 `demand/` 和 `guides/` 找问题与路线，`claims/` 作为知识索引读卡，`obs/` 查证据；只读。
 
-不新增每轮知识文件。回流直接使用既有产物：`analysis.md`、`implementation-contract-<scheme_id>.json`、`selection.json`、effect 摘要、构建/加载身份和原始测试/性能证据。后处理按 cann-refinery README 的「整理原料」整理这些文件。
+不新增每轮知识文件。回流直接使用既有产物：`analysis.md`、`implementation-contract-<scheme_id>.json`、`selection.json`、effect 摘要、构建/加载身份和原始测试/性能证据。选中知识回流时，后处理按 cann-refinery README 的「整理原料」整理这些文件。
 
-新请求默认冻结 `experience_policy={"id":"evidence_lessons_v2","version":2}`。经验质量契约见 [经验提炼与验收](../../ops-perf-postprocess/references/experience-reflux.md)：analysis/selection 保存本轮的条件、具体改法/新增成本、观察与未证实归因、采用/避免/重试规则；integration 从全部完成轮次提炼，不只罗列结果和证据路径。输出 `experience-lessons.json`、确定性生成的 `experience-material.md`、由未参与正文编写的代理完成的 `experience-review.json`。主端按角色模板派独立阅读测试，不提供期望答案；phase.integration 和 finish 重算结构、证据、数值、覆盖与阅读门禁。v2 的公开交付另按 [可移植回流](../../ops-perf-postprocess/references/portable-reflux.md) 验证隐私、完整正文、全部直接来源与脱敏哈希，不继承旧本地评审分数。历史 v1 保留原出口检查。经验门禁不替代或放宽性能/精度终选。历史 request/manifest 缺该字段时保持旧完成语义，可在新目录离线改进经验，不能改写已冻结的旧记录。
+选择知识回流时冻结 `experience_policy={"id":"evidence_lessons_v2","version":2}`。经验质量契约见 [经验提炼与验收](../../ops-perf-postprocess/references/experience-reflux.md)：analysis/selection 保存本轮的条件、具体改法/新增成本、观察与未证实归因、采用/避免/重试规则；integration 从全部完成轮次提炼，不只罗列结果和证据路径。输出 `experience-lessons.json`、确定性生成的 `experience-material.md`、由未参与正文编写的代理完成的 `experience-review.json`。主端按角色模板派独立阅读测试，不提供期望答案；phase.integration 和 finish 重算结构、证据、数值、覆盖与阅读门禁。v2 的公开交付另按 [可移植回流](../../ops-perf-postprocess/references/portable-reflux.md) 验证隐私、完整正文、全部直接来源与脱敏哈希，不继承旧本地评审分数。历史 v1 保留原出口检查。经验门禁不替代或放宽性能/精度终选。历史 request/manifest 缺该字段时保持旧完成语义，可在新目录离线改进经验，不能改写已冻结的旧记录。
 
 `REFINERY_ROOT` 只用于后处理回流，从 `CANNBOT_REFINERY_ROOT`、工程或祖先 `.cannbot/ops-perf-references.env`（由 `install-distill-book.sh` 写入）或同级 `cann-refinery` 检出解析；不进入分析输入。可用时按该仓 README「整理原料」写入原料卡（四区 `yard/rough/`，旧布局 `rough/`）；未安装时写入本地 `$OUTPUT_DIR/integration/knowledge-reflux/`。两条路径都不写 claims/obs/journal、不推送。
 
@@ -74,7 +70,7 @@ baseline 允许在 freeze 前以 REQUEST 派发，此时 RUN_MANIFEST/WORKFLOW_S
 | baseline | 已确认 request、原代码/库存、对标配置 | 派发 1：基线 commit 定稿（HEAD/upstream 已提交状态，GIT_INIT/DIRTY_POLICY 处置）；派发 2：worktree 上原实现构建/加载证据、`functional-acceptance.md`（strict/conditional）、`source-compatibility.md`、`workspace-manifest.json`、`preflight-report.json`、`环境检查报告.md`、冻结集合、`performance-targets.json`、`性能目标.md`；原实现实测另有 `execution-identity.json`；环境无 fail，目标精确覆盖性能全集 × TARGET_SOCS，功能库存就绪，原工程目标分支与用户工作树零改动（git 机械操作除外） |
 | analysis | 当前可信基线、冻结目标/调优集合、已有性能证据、`$KB_ROOT/distill/book` 简报 | 一份 `analysis/roundN/analysis.md`、一个就绪方案的 `implementation-contract-<scheme_id>.json` 和 source-isolation scope；每个 case 覆盖，方案收益与目标差额有证据对应，方案 exact/forbidden，知识卡引用有路径与采用/排除，主 Agent 冻结 scope；无就绪方案时交证据与下一诊断动作 |
 | implementation | 冻结方案/scope、当前与原始基线、用例/目标、`analysis.md` | 每轮 attempt 的探索或验收结果、`selection.json`（含 attempt 记录）、effect 摘要、构建/加载身份和原始测试/性能证据；退出循环时另交最终功能/性能全集报告和最终保留身份（两个后端统一为 final 标签） |
-| integration | 最终保留 commit 与验收证据、workspace-manifest、两个全集、每轮 analysis.md/selection.json | 合并条件判定（fast-forward 等价：`merge-equivalence.json` + 复用清单免重测；并发变更：重新冻结 scope + 全量复测 + 每 SoC `postprocess-performance-<soc>.json`）、安全 gate、回路由复验、回流材料（原料卡或本地 knowledge-reflux 文件夹）、`VERIFY_REPORT.md`；原入口保持、非目标族不变、按冻结性能策略验收 |
+| integration | 最终保留 commit 与验收证据、workspace-manifest、两个全集、每轮 analysis.md/selection.json | 合并条件判定（fast-forward 等价：`merge-equivalence.json` + 复用清单免重测；并发变更：重新冻结 scope + 全量复测 + 每 SoC `postprocess-performance-<soc>.json`）、安全 gate、回路由复验、按勾选项交付的回流材料、代码检视报告、`VERIFY_REPORT.md`；原入口保持、非目标族不变、按冻结性能策略验收 |
 
 理论建模在 analysis 搜索、比较方案时按分析 Skill 的[分析标准](../../ops-perf-analysis/references/analysis-execution.md#分析标准)评估并按需使用。交接复核其使用依据与证据可信度，不以性能预测模型的运行成功或预测精度作为实施放行条件；精度、安全及实测终选规则不变。
 
@@ -94,7 +90,7 @@ baseline 允许在 freeze 前以 REQUEST 派发，此时 RUN_MANIFEST/WORKFLOW_S
 
 standard：基线评估（定稿 + 工作区功能基线与采集）→ 每轮 analysis → implementation → 主 Agent 登记终选 → 下一轮或 integration。每轮分析和实施把策略/效果写入现有 `analysis.md` 与 `selection.json`；下一轮分析读取此前 `analysis.md` 和 `selection.json`，复用已证实机制和失败分类。这些字段不参与候选选择或验收门禁，但缺记录须在报告中如实说明原因。
 
-**逐 case 收敛账本**：工作流维护机器计算的 `case_convergence` 账本（`case_ledger.py`），把"还能不能优化"从主 Agent 判断降级为脚本可判定问题。每个性能保存点完成时按 `performance-targets.json` × 累计实测自动重算：case 状态为 `pending`（未测）/`headroom_open`（已测未达标）/`optimized`（逐 SoC 实测 ≤ 冻结目标）/`converged`（有绑定当前参考实现的逐 case verdict 证据）/`waived`（用户显式豁免）；verdict 绑定实现身份，参考实现晋升即降级 `stale`。下轮分析输入必须携带剩余未达标清单，方案排序以未达标 case 为主键，geomean 只作防退化约束；账本不可用时如实报告，不得据缺席推断收敛。
+**逐 case 收敛账本**：工作流维护机器计算的 `case_convergence` 账本（`case_ledger.py`）。每个性能保存点完成时按 `performance-targets.json` × 累计实测自动重算：case 状态为 `pending`（未测）/`headroom_open`（已测未达标）/`optimized`（逐 SoC 实测 ≤ 冻结目标）/`converged`（有绑定当前参考实现的逐 case verdict 证据）/`waived`（用户显式豁免）；verdict 绑定实现身份，参考实现晋升即降级 `stale`。下轮分析输入必须携带剩余未达标清单；账本不可用时如实报告，不得据缺席推断收敛。
 
 **同轮单派发（默认）**：延续方向（carry code、同方向精化、组合既有组件）的轮次默认按"同轮诊断修订"走**单次实施派发**——实施信封附带本轮方案上下文（上一轮 analysis 摘要、selection 结果、契约与 scope 引用），实施代理在既有"同轮未终选诊断修订"机制内完成方案确认与实施；不为每次延续新开独立分析派发。仅当出现**新方向、search 重规划、候选失败分类或首轮分析**时才派发独立分析。分析独立派发的产物仍是唯一契约真源；单派发不放宽任何门禁。最终保留 commit 上的全集验收由 implementation 完成（两个后端统一为 final 标签）。baseline 也参与选择，无有效收益时保留 baseline；未实测的拼接代码不参与选择。`expected_effect`、历史 `abandon_if` 和整体优化目标不是候选淘汰条件，有有效净收益的候选即使未达目标也可保留并进入下一轮。每轮按同协议逐 case 核对实测净收益与剩余目标差额。
 
@@ -176,7 +172,7 @@ generalization 保留既有规则：
 - 最终保留 commit（final 标签）完成功能/性能全集验收，原工程经条件化合并（fast-forward 等价或全量复验）交付，非目标芯片族与未涉及模板保持原实现。
 - 原工程两个全集在每个目标 SoC 都无新增/恶化精度失败，性能按冻结策略验收（median 比较各全集几何平均）；必要回路由已对最终身份完整复验。no-op 也须有原始身份的全集证据。
 - `性能调优报告.md` 与机器状态一致，逐轮/最终性能、精度异常、是否达标、未决问题和安全恢复点完整。泛化内外层计数和最终 ratio 完整。
-- 后处理已从 `analysis.md` 和 `selection.json` 整理回流材料：有 `REFINERY_ROOT` 时按 cann-refinery README「整理原料」写入原料卡，否则写入本地 `$OUTPUT_DIR/integration/knowledge-reflux/`；两条路径都不推送，也不得把原料卡写成已确立知识。
+- 若启用知识回流，后处理已从 `analysis.md` 和 `selection.json` 整理回流材料：有 `REFINERY_ROOT` 时按 cann-refinery README「整理原料」写入原料卡，否则写入本地 `$OUTPUT_DIR/integration/knowledge-reflux/`；两条路径都不推送，也不得把原料卡写成已确立知识。
 - 启用 experience_policy 时，全部轮次已覆盖到可操作经验，bundle/material/review 的当前字节已通过经验门禁；不得以“原件齐全”替代经验正文，也不得把自评或同一代理改名当独立阅读验证。
 - 正常成功、失败、等待用户或 blocker 返回前更新状态与报告；finish success 需全部四阶段完成且证据 SHA 未变，不能用对话替代落盘结果。
 

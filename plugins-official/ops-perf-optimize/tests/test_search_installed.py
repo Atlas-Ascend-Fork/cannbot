@@ -142,6 +142,19 @@ def test_installed_frontier_document_links_are_available(installed_search):
     assert not broken, broken
 
 
+def test_installed_integration_can_load_selected_review_skill(installed_search):
+    skills = installed_search["skills"]
+    template = (skills / "ops-perf-optimize-workflow/workflows/prompts/integration.md").read_text()
+    assert "CODE_REVIEW_SKILL: <frozen manifest.configuration.code_review_skill" in template
+    assert "when CODE_REVIEW_SKILL is enabled" in template.split("CONDITIONAL_SKILLS:")[1]
+    python(installed_search, """
+from workflow_backend import CODE_REVIEW_SKILLS
+for name in CODE_REVIEW_SKILLS.values():
+    skill = Path(sys.argv[2]) / name / "SKILL.md"
+    assert f"name: {name}" in skill.read_text()
+""", skills)
+
+
 def test_installed_roofline_finds_and_runs_the_installed_engine(installed_search):
     expected = installed_search["skills"] / "ops-theoretical-performance-estimation"
     python(

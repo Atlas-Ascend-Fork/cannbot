@@ -34,7 +34,8 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from workflow_backend import BACKENDS, DSL_EXECUTION_MODES, validate_backend
+from experience_reflux import POLICY as EXPERIENCE_POLICY
+from workflow_backend import BACKENDS, CODE_REVIEW_SKILLS, DSL_EXECUTION_MODES, validate_backend
 from search_policy import (
     POLICY as SEARCH_POLICY,
     validate_policy as validate_search_policy,
@@ -52,6 +53,7 @@ GENERALIZATION_TUNING_LIMIT = 30
 DEFAULT_GENERALIZATION_CASE_COUNT = 1000
 TUNING_MODES = ("standard", "generalization")
 FUNCTIONAL_MODES = ("reuse_performance", "existing", "generate")
+OPTIMIZATION_INTENTS = ("safe_incremental", "pursue_optimal")
 GENERALIZATION_FUNCTIONAL_MODES = ("reuse_performance",)
 COMPETITOR_SOURCES = ("file", "xpu-perf-benchmark")
 PERFORMANCE_REFERENCE_KINDS = (
@@ -769,6 +771,7 @@ def request_summary(request: dict[str, Any]) -> dict[str, Any]:
         "schedule_policy": request.get("schedule_policy"),
         "search_policy": request.get("search_policy"),
         "experience_policy": request.get("experience_policy"),
+        "code_review_skill": request.get("code_review_skill"),
         "python": request["environments"]["python"],
         "cann": request["environments"]["cann"],
         "confirmation": request["confirmation"],
@@ -781,6 +784,8 @@ DIRTY_POLICIES = ("b", "d", "c")
 def _validate_request_policies(request: dict[str, Any]) -> None:
     from performance_effect_evidence import policy
 
+    if request.get("optimization_intent", "safe_incremental") not in OPTIMIZATION_INTENTS:
+        raise ValueError(f"invalid optimization_intent: {request['optimization_intent']!r}")
     dirty_policy = request.get("dirty_policy", "b")
     if dirty_policy not in DIRTY_POLICIES:
         raise ValueError(
@@ -1038,6 +1043,8 @@ def load_request(path: Path, *, validate_live: bool = True) -> dict[str, Any]:
 def _validate_create_inputs(
     args: argparse.Namespace,
 ) -> tuple[Path, Path | None, Path | None, list[str]]:
+    if not args.confirmed_by.strip():
+        raise ValueError("--confirmed-by requires a confirmation source")
     code_dir = args.code_dir.resolve()
     performance_cases = (
         args.performance_cases.resolve() if args.performance_cases else None
@@ -1227,7 +1234,8 @@ def _build_create_request(
             "version": 1,
         },
         "search_policy": dict(SEARCH_POLICY),
-        "experience_policy": {"id": "evidence_lessons_v2", "version": 2},
+        **({"experience_policy": dict(EXPERIENCE_POLICY)} if args.knowledge_reflux else {}),
+        **({"code_review_skill": CODE_REVIEW_SKILLS[args.backend]} if args.code_review else {}),
         **({"schedule_policy": {"id": "schedule_contract_v1", "version": 1}}
            if getattr(args, "schedule_policy", False) else {}),
         "generalization": generalization,
@@ -1496,8 +1504,9 @@ def _freeze_manifest(
         configuration["schedule_policy"] = request["schedule_policy"]
     if "search_policy" in request:
         configuration["search_policy"] = request["search_policy"]
-    if "experience_policy" in request:
-        configuration["experience_policy"] = request["experience_policy"]
+    for option in ("experience_policy", "code_review_skill"):
+        if option in request:
+            configuration[option] = request[option]
     return {
         "schema_version": RUN_SCHEMA_VERSION,
         "created_at": now(),
@@ -1847,6 +1856,7 @@ def _add_create_parser(subparsers: Any) -> None:
         type=Path,
         help="JSON reference kind, target_ratio and source configuration",
     )
+    _add_create_postprocess_arguments(create)
     create.add_argument("--functional-mode", choices=FUNCTIONAL_MODES)
     create.add_argument("--functional-cases", type=Path)
     create.add_argument(
@@ -1864,6 +1874,19 @@ def _add_create_parser(subparsers: Any) -> None:
     )
     _add_create_objective_arguments(create)
     create.set_defaults(func=command_create_request)
+
+
+def _add_create_postprocess_arguments(create: argparse.ArgumentParser) -> None:
+    create.add_argument(
+        "--knowledge-reflux",
+        action="store_true",
+        help="extract and review reusable optimization lessons",
+    )
+    create.add_argument(
+        "--code-review",
+        action="store_true",
+        help="review integrated changes with the backend's review skill",
+    )
 
 
 def _add_create_dsl_arguments(create: argparse.ArgumentParser) -> None:
@@ -1901,7 +1924,11 @@ def _add_create_objective_arguments(create: argparse.ArgumentParser) -> None:
     create.add_argument("--python-executable", default=sys.executable)
     create.add_argument("--python-activation-command")
     create.add_argument("--cann-env-command", required=True)
-    create.add_argument("--confirmed-by", default="user")
+    create.add_argument(
+        "--confirmed-by",
+        required=True,
+        help="who confirmed the inputs or resolved them under explicit user delegation",
+    )
     create.add_argument(
         "--schedule-policy",
         action="store_true",
@@ -1926,8 +1953,8 @@ def _add_create_objective_arguments(create: argparse.ArgumentParser) -> None:
     )
     create.add_argument(
         "--optimization-intent",
-        choices=("safe_incremental", "pursue_optimal"),
-        default="safe_incremental",
+        choices=OPTIMIZATION_INTENTS,
+        default="pursue_optimal",
         help="safe_incremental: isolated increments in the current kernel structure. "
         "pursue_optimal: structural rewrites (fusion / layout / precision scheme) are in scope and "
         "unrealized structural directions block a clean success finish.",

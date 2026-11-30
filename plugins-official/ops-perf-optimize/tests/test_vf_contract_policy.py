@@ -71,6 +71,11 @@ def test_dispatch_templates_cover_every_role_and_mode_specific_interface() -> No
         loaded[role] = read(relative)
         assert f"ROLE: {role}" in loaded.get(role, "")
 
+    baseline = loaded.get("baseline", "")
+    baseline_acceptance = baseline.partition("ACCEPTANCE:")[2].partition("CONDITIONAL_SKILLS:")[0]
+    assert "ops-perf-baseline-evaluate" in baseline_acceptance
+    assert "<" not in baseline_acceptance
+
     assert "performance-full-cases.csv" in read("skills/ops-perf-optimize-workflow/workflows/prompts/generation.md")
     assert "generalization-full-cases.csv" in read("skills/ops-perf-optimize-workflow/workflows/prompts/generation.md")
     assert "performance-tuning-cases.csv" in loaded.get("analysis", "")

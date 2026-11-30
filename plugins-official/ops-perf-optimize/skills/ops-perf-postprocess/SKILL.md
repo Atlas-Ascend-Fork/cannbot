@@ -20,9 +20,13 @@ description: 用于将验收后的性能优化 demo 回集成原工程，保护�
 
 两条路径均执行冻结输入、源码隔离、精度、性能与阶段交接门禁；DSL 按其共享验证契约补齐编译及实际加载证据。语言选择只决定具体工具和执行步骤，不授予跳过验收的权限。客户端若自动预加载声明技能，仍按上述适用范围执行。
 
-## 知识回流（两条路径均执行）
+## 代码检视（选中时）
 
-后处理把本轮既有产物（`analysis.md`、实施契约、`selection.json`、effect 摘要、构建/加载身份、原始测试/性能证据）整理成回流材料。两条路径均不 commit、不 push，不写 claims/obs/journal：
+启用 `CODE_REVIEW_SKILL` 时，按 `CONDITIONAL_SKILLS` 的绝对路径读取并执行该 Skill。AscendC 用本地文件检视模式，DSL 按修改的源码和 diff 检视。以集成前的版本与最终集成版本为准，只检视本次改动。将所用 Skill、版本范围、检视发现或无发现结论写入 `$OUTPUT_DIR/integration/code-review.md`，随阶段产物登记。若最终无代码差异，记录版本范围和空 diff 结论。
+
+## 知识回流（选中时）
+
+仅当启用 `EXPERIENCE_POLICY` 时执行本节。把既有产物（`analysis.md`、实施契约、`selection.json`、effect 摘要、构建/加载身份、原始测试/性能证据）整理成回流材料。两条路径均不 commit、不 push，不写 claims/obs/journal：
 
 先读取 [经验提炼与验收](references/experience-reflux.md)：覆盖所有已完成轮次，逐条写适用条件、具体改法及新增成本、观察与归因、采用/避免/重试条件、复核与证伪步骤。结果表和来源清单不足以完成回流。新请求启用 `experience_policy` 时交付 `experience-lessons.json`、由其生成的 `experience-material.md` 和独立阅读的 `experience-review.json`，主端机械重算后才能完成 integration；不改变算子精度或性能终选标准。历史冻结产物不回写。
 

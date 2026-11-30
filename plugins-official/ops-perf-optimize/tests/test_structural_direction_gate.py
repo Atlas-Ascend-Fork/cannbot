@@ -52,7 +52,7 @@ def _prepared_run(tmp_path: Path, intent: str, *, with_reference: bool = False) 
         ref.write_text("case_id,ref_total_us\n1,50\n2,60\n", encoding="utf-8")
         extra += ["--reference-perf", str(ref)]
     _run(
-        PREP, "create-request", "--request", req, "--operator-name", "mla_prolog",
+        PREP, "create-request", "--confirmed-by", "user", "--request", req, "--operator-name", "mla_prolog",
         "--code-dir", code, "--target-soc", "Ascend950",
         "--performance-cases", cases, "--functional-mode", "reuse_performance",
         "--python-executable", sys.executable, "--cann-env-command", "inherit", *extra,

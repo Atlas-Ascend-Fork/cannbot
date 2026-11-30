@@ -61,7 +61,7 @@ python3 /absolute/workflow/scripts/experience_reflux.py render \
 
 ## 独立阅读验收
 
-新请求默认冻结 `experience_policy={"id":"evidence_lessons_v2","version":2}`。原策略缺省的历史请求可离线采用本检查，不能改写旧 manifest 或追溯否定旧任务。
+新请求勾选知识回流时冻结 `experience_policy={"id":"evidence_lessons_v2","version":2}`。原策略缺省的历史请求可离线采用本检查，不能改写旧 manifest 或追溯否定旧任务。
 
 主 Agent 把实际正文和原件交给**未参与该正文编写的通用 subagent**；不给预期答案、期望分数或作者自评。先只读正文回答至少4道真实决策题，覆盖 apply/reject/retry/uncertainty，所有经验条目都须涉及；之后才沿来源核对事实。这只是文档行为评测，不代表独立设备作证。
 

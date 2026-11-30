@@ -1,4 +1,5 @@
 {
+  "initializer": "installer/initialize.mjs",
   "dependencies": [
     {
       "name": "cannbot-knowledge",

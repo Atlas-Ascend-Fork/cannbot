@@ -678,6 +678,8 @@ def _create_request(tmp_path, *extra):
             sys.executable,
             str(PREP),
             "create-request",
+            "--confirmed-by",
+            "user",
             "--request",
             request,
             "--operator-name",

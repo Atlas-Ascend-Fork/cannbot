@@ -421,19 +421,41 @@ def test_policy_cannot_be_silently_removed_after_state_initialization(case):
         workflow.validate_frozen_effect_policy(state, manifest)
 
 
-def test_request_creation_freezes_policy_and_legacy_omission_is_preserved(tmp_path):
-    from test_schedule_policy import request_fixture
-    from test_prepare_case_sets import run
+@pytest.mark.parametrize("knowledge", [False, True])
+@pytest.mark.parametrize("review", [False, True])
+def test_postprocess_choices_survive_request_freeze_and_state(tmp_path, knowledge, review):
+    from test_prepare_case_sets import create_request, run, write_cases
     from prepare_case_sets import load_request, load_manifest
-    request = request_fixture(tmp_path)
-    assert load_request(request)["experience_policy"] == reflux.POLICY
-    run("freeze", "--request", request, "--output-dir", tmp_path / "new-run")
-    assert load_manifest(tmp_path / "new-run/run-manifest.json")["configuration"]["experience_policy"] == reflux.POLICY
-    body = reflux.load(request)
-    body.pop("experience_policy")
-    save(request, body)
-    run("freeze", "--request", request, "--output-dir", tmp_path / "old-run")
-    assert "experience_policy" not in load_manifest(tmp_path / "old-run/run-manifest.json")["configuration"]
+
+    code = tmp_path / "code"
+    code.mkdir()
+    (code / "kernel.cpp").write_text("// fixture")
+    cases = tmp_path / "cases.csv"
+    write_cases(cases, 2)
+    request = tmp_path / "request.json"
+    flags = []
+    if knowledge:
+        flags.append("--knowledge-reflux")
+    if review:
+        flags.append("--code-review")
+    create_request(request, code, cases, extra=tuple(flags))
+    run("freeze", "--request", request, "--output-dir", tmp_path / "run")
+    path = tmp_path / "run/run-manifest.json"
+    manifest = load_manifest(path)
+    state_path = path.with_name("workflow-state.json")
+    assert workflow.command_start(SimpleNamespace(manifest=path, state=state_path)) == 0
+    state = workflow.read_json(state_path)
+    for record in (load_request(request), manifest["configuration"], state):
+        assert ("experience_policy" in record) == knowledge
+        assert ("code_review_skill" in record) == review
+        if knowledge:
+            assert record["experience_policy"] == reflux.POLICY
+        if review:
+            assert record["code_review_skill"] == "ascendc-code-review"
+    if review:
+        manifest["configuration"].pop("code_review_skill")
+        with pytest.raises(ValueError, match="code review skill changed"):
+            workflow.validate_frozen_effect_policy(state, manifest)
 
 
 def test_cli_cannot_overwrite_evidence(case, monkeypatch):

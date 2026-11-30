@@ -50,7 +50,7 @@ def test_install_declares_knowledge_repo_without_bundling_legacy_query() -> None
     sources = json.loads(read(ROOT / "plugin-sources.json"))["skills"]
     assert not any("cannbot-knowledge" in source for source in sources)
     manifest = json.loads(read(ROOT / ".claude-plugin" / "plugin.json"))
-    assert manifest["dependencies"] == ["ops-perf-optimize-skills"]
+    assert manifest["dependencies"] == ["ops-perf-optimize-skills", "gitcode-toolkit-skill"]
 
 
 def test_marketplace_does_not_reinstall_the_legacy_query_bundle() -> None:
@@ -60,9 +60,10 @@ def test_marketplace_does_not_reinstall_the_legacy_query_bundle() -> None:
     assert "ops-perf-optimize-kb-skills" not in entries
     assert entries["ops-perf-optimize"]["dependencies"] == manifest["dependencies"]
     quickstart = read(ROOT / "quickstart.md")
-    assert "install.sh opencode /path/to/your/tuning-project consumer" in quickstart
     assert ".cannbot/knowledge.env" in quickstart
-    assert "discover --json" in quickstart
+    installer = read(ROOT / "installer" / "install-knowledge.sh")
+    assert '"$TOOL" "$TARGET" consumer' in installer
+    assert "discover --json" in installer
 
 
 def test_dispatch_envelope_carries_kb_root() -> None:

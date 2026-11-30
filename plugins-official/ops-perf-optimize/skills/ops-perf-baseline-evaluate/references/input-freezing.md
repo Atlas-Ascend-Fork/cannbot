@@ -13,7 +13,7 @@ python3 "$WORKFLOW_SCRIPTS/preflight_dependencies.py" --request <optimization-re
 
 `code_dir` 可以是仓库内的算子子目录，不要求本层存在 `build.sh`。预检发现上层构建入口仅代表候选路径，需从真实脚本确认单算子 target、工作目录、参数与环境，并将成功命令记录为后续构建依据；不为满足目录检查扩大已确认源码范围。AscendC 后端的预检同时校验 git 可用性与版本（≥2.20）及 `code_dir` 的 git 仓状态：非 git 目录仅 warn，处置方案（原地 `git init` 或终止）已在 request 确认时记录。
 
-无交互运行必须提供已确认的 request JSON，不得自行猜测功能模式、目标或环境。`validate-request` 校验 schema、确认状态、路径和 Python 版本；CANN 选择 `inherit` 时还校验确认时的环境快照。失效时回到用户确认，不静默替换环境。
+基线阶段接收主 Agent 定稿的 request JSON，包括用户明确委托全自动执行的请求。`validate-request` 校验 schema、确认状态、路径和 Python 版本；CANN 选择 `inherit` 时还校验确认时的环境快照。失效时返回主 Agent，按本次启动方式修复。
 
 使用 `$WORKFLOW_SCRIPTS/prepare_case_sets.py freeze --request <optimization-request.json>` 把 request 复制到运行目录，原子生成 `run-manifest.json`（run 级，根目录）和模式对应集合（写入 `baseline/` 阶段文件夹）。manifest 记录 request 路径/SHA、本次源码与用例身份、目标和环境；源码身份在源码树哈希之外附带 git 事实（`head_commit` 与脏文件清单，非 git 目录为 null），供准备期核对基线 commit。standard 使用以下四类集合：
 
@@ -24,7 +24,7 @@ python3 "$WORKFLOW_SCRIPTS/preflight_dependencies.py" --request <optimization-re
 | 功能全集 | `functional-full-cases.csv` 或 `functional-full/` | 最终功能回归 |
 | 功能验收子集 | `functional-acceptance-cases.csv` | 预处理与候选快速门禁，最多 40 条 L0 |
 
-脚本记录源路径、数量、SHA、选择算法版本、选中 case 及覆盖标签。全集不超过上限时子集等于全集；超过上限时用稳定的 `coverage-v1` 做覆盖优先选择。性能子集超过 50 条时在 manifest 中标记 `confirmation=pending`，主 Agent把提案展示给用户，确认后调用 `confirm-performance`；禁止默认取前 N、随机抽样或后续重选。
+脚本记录源路径、数量、SHA、选择算法版本、选中 case 及覆盖标签。全集不超过上限时子集等于全集；超过上限时用稳定的 `coverage-v1` 做覆盖优先选择。性能全集超过 50 条时，manifest 标记 `confirmation=pending`。主 Agent 展示脚本选出的子集，常规请求等待用户确认后调用 `confirm-performance`。本次明确委托全自动执行且子集满足用户指定范围时，可直接采纳并用 `--by 'Agent（用户授权全自动执行）'` 记录来源。禁止默认取前 N、随机抽样或后续重选。
 
 `reuse_performance` 复用性能全集作为功能全集。`existing` 校验并冻结用户库存；库存是 CSV 时脚本直接生成验收子集，目录库存则必须有可枚举 manifest，不能靠遍历顺序猜 case。`generate` 只先冻结性能集合，基线评估代理生成后用 `attach-functional` 一次性接入完整库存和验收子集。
 

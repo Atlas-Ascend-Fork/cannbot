@@ -31,7 +31,7 @@ STATE="$TEST_ROOT/run/workflow-state.json"
 MANIFEST="$TEST_ROOT/run/run-manifest.json"
 REQUEST="$TEST_ROOT/optimization-request.json"
 
-timeout 60s python3 "$PREPARE" create-request --request "$REQUEST" --operator-name test_op \
+timeout 60s python3 "$PREPARE" create-request --confirmed-by user --request "$REQUEST" --operator-name test_op \
     --target-soc Ascend950 \
     --code-dir "$TEST_ROOT/code" --performance-cases "$TEST_ROOT/cases.csv" \
     --functional-mode reuse_performance --optimization-mode fixed_rounds --rounds 3 \

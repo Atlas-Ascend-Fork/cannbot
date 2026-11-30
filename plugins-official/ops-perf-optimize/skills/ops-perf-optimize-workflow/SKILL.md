@@ -11,9 +11,9 @@ description: AscendC / CANNBot-DSL 算子性能优化的五阶段主编排入口
 
 1. 完整读取 [workflow-contract.md](references/workflow-contract.md)，这是阶段、派发、恢复和报告的唯一工作流真源。主 Agent 只需掌握编排契约，不预载阶段执行参考。
 2. 将当前 Skill 所在目录设为 `SKILL_DIR`，`WORKFLOW_ROOT="$SKILL_DIR"`，`WORKFLOW_SCRIPTS="$WORKFLOW_ROOT/scripts"`；派发入口为 `$WORKFLOW_ROOT/workflows/task-prompts.md`。入口或脚本缺失时返回具体缺口。
-3. 已提供 `optimization-request.json` 时调用 `$WORKFLOW_SCRIPTS/prepare_case_sets.py validate-request` 并复用有效确认。需要创建/修复请求时才读 [request-intake.md](references/request-intake.md)，一次性补齐缺失信息；不重复确认已授权事项。
+3. 用户提供并沿用 `optimization-request.json` 时，执行 `$WORKFLOW_SCRIPTS/prepare_case_sets.py validate-request --request <路径>`，校验通过后展示摘要并复用。创建、修复或修改请求时，读取[启动配置表](references/request-intake.md)，按「必须与用户确认」列完成接入后再派发。
 4. 按编排契约解析一次 `KB_ROOT`（外部 cannbot-knowledge 仓根，包含 `governance/` 与 `knowledge/`）并全程复用；使用知识仓 consumer 安装的 `knowledge-query` 只读检查覆盖，不在调优期间构建索引。分析阶段另读 `$KB_ROOT/distill/book`（cann-refinery book 的只读软链，由独立安装脚本创建）；不可用时在报告标注 `kb_unavailable: true`、`distill_unavailable: true` 与具体原因，不阻塞主线。
-5. 后处理知识回流所需 `REFINERY_ROOT` 只从 `CANNBOT_REFINERY_ROOT`、工程或祖先 `.cannbot/ops-perf-references.env`（由 `install-distill-book.sh` 写入）或已安装的同级 `cann-refinery` 检出中解析，只传给后处理。
+5. 启用知识回流时，`REFINERY_ROOT` 只从 `CANNBOT_REFINERY_ROOT`、工程或祖先 `.cannbot/ops-perf-references.env`（由 `install-distill-book.sh` 写入）或已安装的同级 `cann-refinery` 检出中解析，只传给后处理。
 6. 派发基线评估，接收 `run-manifest.json` 后初始化或恢复 `workflow-state.json`；首次状态操作读取 `$WORKFLOW_ROOT/workflows/references/state-reporting.md`。版本变更时才读取 [migration.md](references/migration.md)。
 
 ## 编排
@@ -35,4 +35,4 @@ description: AscendC / CANNBot-DSL 算子性能优化的五阶段主编排入口
 - `known_baseline_failure` 经证据确认且不恶化时为 `conditional_pass`，不因此终止任务；新失败或恶化只淘汰/修复该候选。未证实的失败不得冒充基线失败。
 - 精度诊断固定持续执行，不设总时长、轮次、Agent turn 或 token 上限；命令防挂死措施不等于诊断预算。
 - `性能调优报告.md` 从状态初始化开始持续更新；缺阶段、过期证据、两个全集未通过冻结性能策略或回路由未验证时，不得宣布完成。
-- 每轮策略、成本、适用边界与验证效果写入现有 `analysis/roundN/analysis.md` 和 `implementation/roundN/selection.json`，不新增每轮知识文件；后处理按 [经验提炼与验收](../ops-perf-postprocess/references/experience-reflux.md) 形成正文和独立评审，再按 cann-refinery README「整理原料」回流。新请求的经验质量门禁不替代或放宽算子性能/精度标准，不得把原料卡写成已确立知识。
+- 每轮策略、成本、适用边界与验证效果写入现有 `analysis/roundN/analysis.md` 和 `implementation/roundN/selection.json`，不新增每轮知识文件；启用知识回流时，后处理按 [经验提炼与验收](../ops-perf-postprocess/references/experience-reflux.md) 形成正文和独立评审，再按 cann-refinery README「整理原料」回流。新请求的经验质量门禁不替代或放宽算子性能/精度标准，不得把原料卡写成已确立知识。

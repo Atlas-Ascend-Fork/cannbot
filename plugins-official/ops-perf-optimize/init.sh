@@ -32,6 +32,9 @@ install_opmodel() {
 if [[ -n "${CANNBOT_INIT_CONTEXT:-}" ]]; then
   INIT_TOOL="${CANNBOT_TOOL:-opencode}"
   INIT_TARGET="${CANNBOT_TARGET_DIR:-${PWD}}"
+  if [[ "$INIT_TOOL" == codex ]]; then
+    "${CANNBOT_PYTHON:-python3}" "${PLUGIN_DIR}/installer/enable_codex_form.py" "${INIT_TARGET}/.codex/config.toml"
+  fi
   bash "${PLUGIN_DIR}/installer/install-knowledge.sh" "$INIT_TOOL" "$INIT_TARGET"
   # Public installers run init.sh before publishing plugin Skills. Reserve the
   # expected Skill path so the wheel can be provisioned in the same transaction.

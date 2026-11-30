@@ -418,12 +418,12 @@
     },
     {
       "name": "ops-perf-optimize-skills",
-      "description": "AscendC 算子性能调优共享 Skills（15 项）。覆盖性能优化与 Blaze 路由、理论性能估算、精度与同步调试、环境检查、NPU 架构知识与注册算子模板，供 ops-perf-optimize 使用。",
+      "description": "AscendC 算子性能调优共享 Skills。覆盖性能优化与 Blaze 路由、理论性能估算、精度与同步调试、环境检查、注册算子模板及 AscendC / DSL 代码检视，供 ops-perf-optimize 使用。",
       "source": {
         "source": "git-subdir",
         "url": "https://gitcode.com/cann/cannbot-skills.git",
         "path": "ops",
-        "sha": "f771534d582d9896483eada2c2a147ab46b32674"
+        "sha": "70e2c52e1c2abe53ccee944c46932a3413af0652"
       },
       "strict": false,
       "version": "4.1.0",
@@ -444,10 +444,32 @@
         "./ascendc-st-design",
         "./ascendc-precision-debug",
         "./ascendc-sync-audit",
+        "./ascendc-code-review",
+        "./ascendc-api-best-practices",
+        "./cann-error-code-standard",
+        "./cannbot-dsl-code-reviewer",
         "./ascendc-mc2-best-practice",
+        "./cannbot-dsl-best-practice",
         "./ops-precision-standard",
         "./ascendc-registry-invoke-template"
       ]
+    },
+    {
+      "name": "gitcode-toolkit-skill",
+      "description": "GitCode 工具，供代码检视使用。",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://gitcode.com/cann/cannbot-skills.git",
+        "path": "infra",
+        "sha": "70e2c52e1c2abe53ccee944c46932a3413af0652"
+      },
+      "strict": false,
+      "version": "1.0.0",
+      "author": {
+        "name": "CANNBot"
+      },
+      "category": "skills",
+      "skills": ["./gitcode-toolkit"]
     },
     {
       "name": "ops-perf-optimize",
@@ -466,7 +488,8 @@
       ],
       "category": "development",
       "dependencies": [
-        "ops-perf-optimize-skills"
+        "ops-perf-optimize-skills",
+        "gitcode-toolkit-skill"
       ]
     },
     {

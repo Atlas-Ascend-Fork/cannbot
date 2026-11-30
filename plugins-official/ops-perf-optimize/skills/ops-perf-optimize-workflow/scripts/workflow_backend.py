@@ -17,6 +17,7 @@ import re
 from typing import Any
 
 BACKENDS = ("ascendc", "cannbot_dsl")
+CODE_REVIEW_SKILLS = {"ascendc": "ascendc-code-review", "cannbot_dsl": "cannbot-dsl-code-reviewer"}
 DSL_EXECUTION_MODES = ("jit", "aot")
 
 
@@ -25,6 +26,8 @@ def validate_backend(request: dict[str, Any], *, validate_live: bool = True) -> 
     backend = request.get("backend", "ascendc")
     if backend not in BACKENDS:
         raise ValueError(f"invalid performance backend: {backend}")
+    if "code_review_skill" in request and request["code_review_skill"] != CODE_REVIEW_SKILLS[backend]:
+        raise ValueError(f"code_review_skill for {backend} must be {CODE_REVIEW_SKILLS[backend]}")
     dsl = request.get("dsl")
     if backend == "ascendc":
         if dsl is not None:

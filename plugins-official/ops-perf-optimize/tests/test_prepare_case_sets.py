@@ -83,10 +83,13 @@ def create_request(
     *,
     functional_mode: str | None = "reuse_performance",
     functional_cases: Path | None = None,
+    confirmed_by: str = "user",
     extra: tuple[str, ...] = (),
 ) -> dict:
     args: list[str | Path] = [
         "create-request",
+        "--confirmed-by",
+        confirmed_by,
         "--request",
         path,
         "--operator-name",
@@ -110,8 +113,9 @@ def create_request(
     return run(*args)
 
 
+@pytest.mark.parametrize("confirmed_by", ["user", "Agent（用户授权全自动执行）"])
 def test_large_performance_selection_is_deterministic_and_confirmed_explicitly(
-    tmp_path: Path,
+    tmp_path: Path, confirmed_by: str,
 ) -> None:
     code = tmp_path / "code"
     code.mkdir()
@@ -119,12 +123,14 @@ def test_large_performance_selection_is_deterministic_and_confirmed_explicitly(
     cases = tmp_path / "performance.csv"
     write_cases(cases, 60)
     request = tmp_path / "optimization-request.json"
-    result = create_request(request, code, cases)
+    result = create_request(request, code, cases, confirmed_by=confirmed_by)
+    assert result["summary"]["confirmation"]["confirmed_by"] == confirmed_by
     assert result["summary"]["optimization_objective"] == {
         "mode": "fixed_rounds",
         "rounds": 5,
     }
     assert result["summary"]["target_socs"] == ["Ascend950"]
+    assert result["summary"]["optimization_intent"] == "pursue_optimal"
     assert "precision_diagnosis_policy" not in result["summary"]
     assert result["summary"]["python"]["executable"] == str(
         Path(sys.executable).resolve()
@@ -157,13 +163,10 @@ def test_large_performance_selection_is_deterministic_and_confirmed_explicitly(
     assert selections[0] == selections[1]
 
     manifest_path = tmp_path / "run-a" / "run-manifest.json"
-    run("confirm-performance", "--manifest", manifest_path, "--by", "user")
-    assert (
-        load(manifest_path)["collections"]["performance_tuning"]["selection"][
-            "confirmation"
-        ]
-        == "confirmed"
-    )
+    run("confirm-performance", "--manifest", manifest_path, "--by", confirmed_by)
+    selection = load(manifest_path)["collections"]["performance_tuning"]["selection"]
+    assert selection["confirmation"] == "confirmed"
+    assert selection["confirmed_by"] == confirmed_by
 
 
 def test_existing_inventory_freezes_full_set_and_selects_only_l0(
@@ -395,6 +398,13 @@ def test_unconfirmed_request_is_rejected(tmp_path: Path) -> None:
     request = tmp_path / "request.json"
     create_request(request, code, performance)
     payload = load(request)
+    payload["optimization_intent"] = "unknown"
+    request.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValueError, match="optimization_intent"):
+        load_request(request, validate_live=False)
+    del payload["optimization_intent"]
+    request.write_text(json.dumps(payload), encoding="utf-8")
+    assert run("validate-request", "--request", request)["summary"]["optimization_intent"] == "safe_incremental"
     payload["confirmation"]["status"] = "pending"
     request.write_text(json.dumps(payload), encoding="utf-8")
 
@@ -567,7 +577,7 @@ def test_generalization_generated_cases_and_external_competitor_are_attached(
 
 
 def run_create_request(
-    tmp_path: Path, extra: tuple[str, ...]
+    tmp_path: Path, extra: tuple[str, ...], *, confirmed: bool = True
 ) -> subprocess.CompletedProcess:
     code = tmp_path / "code"
     code.mkdir()
@@ -578,6 +588,7 @@ def run_create_request(
             sys.executable,
             str(TOOL),
             "create-request",
+            *(("--confirmed-by", "user") if confirmed else ()),
             "--request",
             str(tmp_path / "request.json"),
             "--code-dir",
@@ -590,6 +601,16 @@ def run_create_request(
         text=True,
         capture_output=True,
     )
+
+
+def test_create_request_requires_explicit_confirmation(tmp_path: Path) -> None:
+    result = run_create_request(tmp_path, (
+        "--target-soc", "Ascend950", "--functional-mode", "reuse_performance",
+        "--cann-env-command", "inherit",
+    ), confirmed=False)
+    assert result.returncode == 2
+    assert "--confirmed-by" in result.stderr
+    assert not (tmp_path / "request.json").exists()
 
 
 def test_generalization_rejects_non_reuse_functional_mode(tmp_path: Path) -> None:

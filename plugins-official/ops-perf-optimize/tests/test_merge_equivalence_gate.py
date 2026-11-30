@@ -84,6 +84,23 @@ def test_ff_equivalence_replaces_full_remeasurement(tmp_path: Path) -> None:
     assert any("smoke-report.json" in item for item in extra)
 
 
+def test_selected_code_review_requires_registered_integration_report(tmp_path: Path) -> None:
+    manifest_path = manifest(tmp_path)
+    payload = json.loads(manifest_path.read_text())
+    payload["configuration"]["code_review_skill"] = "ascendc-code-review"
+    manifest_path.write_text(json.dumps(payload))
+    paths = [str(equivalence(tmp_path)), str(report(tmp_path))]
+    review = tmp_path / "integration/code-review.md"
+    review.parent.mkdir()
+    review.write_text("Reviewed kernel.cpp at final, no findings.")
+    with pytest.raises(ValueError, match="code-review.md"):
+        check_phase_artifacts("integration", paths, manifest_path)
+    assert str(review) in check_phase_artifacts("integration", paths + [str(review)], manifest_path)
+    review.write_text("  ")
+    with pytest.raises(ValueError, match="code-review.md"):
+        check_phase_artifacts("integration", paths + [str(review)], manifest_path)
+
+
 def test_concurrent_change_path_still_requires_per_soc_gates(tmp_path: Path) -> None:
     manifest_path = manifest(tmp_path)
     paths = [str(equivalence(tmp_path, decision="merge", eligible=False)), str(report(tmp_path))]

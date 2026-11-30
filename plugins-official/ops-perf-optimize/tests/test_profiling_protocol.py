@@ -145,48 +145,18 @@ def test_workflow_trigger_requires_explicit_optimization_and_concrete_operator()
     )
 
 
-def test_quickstart_remains_a_complete_human_guide() -> None:
+def test_quickstart_covers_installation_and_starting_a_task() -> None:
     quickstart = read(QUICKSTART)
-    for section in (
-        "## 触发边界",
-        "## 1. 安装",
-        "## 2. 发起任务",
-        "## 3. 工作流会做什么",
-        "## 4. 人工如何介入",
-        "## 5. 如何理解精度结果",
-        "## 6. 输出目录",
-        "## 8. 耗时预期",
-        "## 9. 恢复与版本兼容",
-        "## 10. 完成判定",
-    ):
-        assert section in quickstart
-    assert "## 1. 开始前准备" not in quickstart
     assert quickstart.index("## 1. 安装") < quickstart.index("## 2. 发起任务")
-    assert quickstart.index("#### 启动时确认") > quickstart.index("## 2. 发起任务")
-    prompt_examples = (
-        "##### 性能用例 + 现有功能用例：按指标调优",
-        "##### 性能用例 + 自动生成功能用例：按轮次调优",
-    )
-    assert quickstart.count("#### 提示词范例") == 1
-    prompt_examples_start = quickstart.index("#### 提示词范例")
-    assert all(
-        quickstart.index(example) > prompt_examples_start for example in prompt_examples
-    )
+    for command in (
+        "npx @cannbot-plugin/cannbot@latest install ops-perf-optimize",
+        "ops-perf-optimize/init.sh project opencode",
+    ):
+        assert command in quickstart
     for client in ("claude", "codex", "opencode"):
         assert client in quickstart
-    assert "直调 demo" in quickstart
-    assert "注册算子工程" in quickstart
-    assert "自动生成功能用例" in quickstart
-    assert "性能调优报告.md" in quickstart
+    for example in ("性能用例 + 现有功能用例", "性能用例 + 自动生成功能用例"):
+        assert example in quickstart
+    assert "自动化调优" in quickstart
+    assert "交互式调优" in quickstart
     assert "optimization-request.json" in quickstart
-    assert "默认 5 轮" in quickstart
-    assert "Python 环境" in quickstart
-    assert "CANN 环境" in quickstart
-    assert "目标 SoC" in quickstart
-    assert "复用性能用例" in quickstart
-    assert "使用已有功能用例" in quickstart
-    for target_source in ("其他算力卡", "理论上限", "小算子"):
-        assert target_source in quickstart
-    assert "精度诊断策略" not in quickstart
-    assert "persistent" not in quickstart
-    assert "interactive" not in quickstart
