@@ -811,12 +811,7 @@ def scan_repository(repo_root, repo_type):
             )
             doc_has_api = is_marker_implemented(op["op_api"], repo_root)
 
-            if api_status == "l2":
-                has_api = True
-            elif api_status == "l0_only":
-                has_api = False
-            else:
-                has_api = False
+            has_api = api_status == "l2"
 
             if has_api != doc_has_api:
                 if api_status == "l0_only":
