@@ -19,9 +19,9 @@ catalogHead:
   lede: 工作流、技能、知识库，CANNBot的各项能力完全开源。
 
 head:
-  title: 加入CANNBot社区
+  title: 加入 CANN 社区
   lede:
-    - 从一条issue、一个pull request开始。提出意见、给出方案、贡献代码，加入我们，一起见证CANNBot的未来。
+    - 从一条issue、一个pull request开始。提出意见、给出方案、贡献代码，加入我们，一起见证CANN的未来。
 
 actions:
   - text: 查看源码仓
