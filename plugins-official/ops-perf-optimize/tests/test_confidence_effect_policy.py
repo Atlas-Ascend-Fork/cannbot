@@ -393,16 +393,19 @@ def manifest(f):
                  "inputs": {}})
 
 
-def test_small_regression_routes_and_inconclusive_cannot_pass_full_gate(tmp_path):
-    f = fixture(tmp_path, [.7] * 10)
+@pytest.mark.parametrize("delta,decision", [(.7, "pass"), (2.5, "route_required")])
+def test_confidence_gate_uses_fixed_jitter_threshold(tmp_path, delta, decision):
+    f = fixture(tmp_path, [delta] * 10)
     p = proof(f)
     m = manifest(f)
     gate = validate(m, "Ascend950", {k: (f.baseline, f.candidate) for k in ("functional", "performance")},
                     effect_evidence={k: [p] for k in ("functional", "performance")})
-    assert gate["decision"] == "route_required"
-    assert gate["collections"]["functional"]["regressed_case_ids"] == ["t1"]
+    functional = gate["collections"]["functional"]
+    assert functional["summary"]["effective_regression_count"] == 1
+    assert gate["decision"] == decision
+    assert functional["regressed_case_ids"] == (["t1"] if decision == "route_required" else [])
     no_proof = validate(m, "Ascend950", {k: (f.baseline, f.candidate) for k in ("functional", "performance")})
-    assert no_proof["decision"] == "confirmation_required"
+    assert no_proof["decision"] == ("confirmation_required" if decision == "pass" else decision)
 
 
 def test_state_records_raw_proof_dependencies_and_invalidates_changed_input(tmp_path, monkeypatch):
@@ -875,7 +878,8 @@ def test_real_cli_verify_invalidates_changed_registered_proof_dependency(tmp_pat
 @pytest.mark.parametrize("kind", ["pending", "regression"])
 def test_real_cli_integrated_summary_cannot_pass_pending_or_regressed_cases(tmp_path, kind):
     import subprocess
-    f = fixture(tmp_path, [.7] * 10)
+    delta = 2.5 if kind == "regression" else .7
+    f = fixture(tmp_path, [delta] * 10)
     m = manifest(f)
     d = json.loads(m.read_text())
     d["configuration"]["precision_diagnosis_policy"] = "persistent"

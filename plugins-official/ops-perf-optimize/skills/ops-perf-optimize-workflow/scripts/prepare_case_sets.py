@@ -53,7 +53,6 @@ GENERALIZATION_TUNING_LIMIT = 30
 DEFAULT_GENERALIZATION_CASE_COUNT = 1000
 TUNING_MODES = ("standard", "generalization")
 FUNCTIONAL_MODES = ("reuse_performance", "existing", "generate")
-OPTIMIZATION_INTENTS = ("safe_incremental", "pursue_optimal")
 GENERALIZATION_FUNCTIONAL_MODES = ("reuse_performance",)
 COMPETITOR_SOURCES = ("file", "xpu-perf-benchmark")
 PERFORMANCE_REFERENCE_KINDS = (
@@ -762,7 +761,6 @@ def request_summary(request: dict[str, Any]) -> dict[str, Any]:
         "functional": request["functional"],
         "generalization": request.get("generalization"),
         "optimization_objective": request["optimization_objective"],
-        "optimization_intent": request.get("optimization_intent", "safe_incremental"),
         "reference_perf": request.get("reference_perf"),
         "dirty_policy": request.get("dirty_policy", "b"),
         "git_init": request.get("git_init"),
@@ -784,8 +782,6 @@ DIRTY_POLICIES = ("b", "d", "c")
 def _validate_request_policies(request: dict[str, Any]) -> None:
     from performance_effect_evidence import policy
 
-    if request.get("optimization_intent", "safe_incremental") not in OPTIMIZATION_INTENTS:
-        raise ValueError(f"invalid optimization_intent: {request['optimization_intent']!r}")
     dirty_policy = request.get("dirty_policy", "b")
     if dirty_policy not in DIRTY_POLICIES:
         raise ValueError(
@@ -1224,7 +1220,6 @@ def _build_create_request(
             else None,
         },
         "optimization_objective": optimization_objective(args),
-        "optimization_intent": args.optimization_intent,
         "reference_perf": str(reference_perf) if reference_perf else None,
         "dirty_policy": args.dirty_policy,
         "git_init": args.git_init,
@@ -1488,7 +1483,6 @@ def _freeze_manifest(
         "target_socs": request["target_socs"],
         "functional_mode": functional_mode,
         "optimization_objective": request["optimization_objective"],
-        "optimization_intent": request.get("optimization_intent", "safe_incremental"),
         "reference_perf": request.get("reference_perf"),
         "workflow_layout": "four-stage-v1",
         "performance_reference": performance_reference,
@@ -1950,14 +1944,6 @@ def _add_create_objective_arguments(create: argparse.ArgumentParser) -> None:
         default=None,
         help="consent for in-place git init when code_dir is not a git repository; "
              "refusal aborts the run",
-    )
-    create.add_argument(
-        "--optimization-intent",
-        choices=OPTIMIZATION_INTENTS,
-        default="pursue_optimal",
-        help="safe_incremental: isolated increments in the current kernel structure. "
-        "pursue_optimal: structural rewrites (fusion / layout / precision scheme) are in scope and "
-        "unrealized structural directions block a clean success finish.",
     )
     create.add_argument(
         "--reference-perf",

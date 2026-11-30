@@ -130,7 +130,6 @@ def test_large_performance_selection_is_deterministic_and_confirmed_explicitly(
         "rounds": 5,
     }
     assert result["summary"]["target_socs"] == ["Ascend950"]
-    assert result["summary"]["optimization_intent"] == "pursue_optimal"
     assert "precision_diagnosis_policy" not in result["summary"]
     assert result["summary"]["python"]["executable"] == str(
         Path(sys.executable).resolve()
@@ -398,13 +397,6 @@ def test_unconfirmed_request_is_rejected(tmp_path: Path) -> None:
     request = tmp_path / "request.json"
     create_request(request, code, performance)
     payload = load(request)
-    payload["optimization_intent"] = "unknown"
-    request.write_text(json.dumps(payload), encoding="utf-8")
-    with pytest.raises(ValueError, match="optimization_intent"):
-        load_request(request, validate_live=False)
-    del payload["optimization_intent"]
-    request.write_text(json.dumps(payload), encoding="utf-8")
-    assert run("validate-request", "--request", request)["summary"]["optimization_intent"] == "safe_incremental"
     payload["confirmation"]["status"] = "pending"
     request.write_text(json.dumps(payload), encoding="utf-8")
 

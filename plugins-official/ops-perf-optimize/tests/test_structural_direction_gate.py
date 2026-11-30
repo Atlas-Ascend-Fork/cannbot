@@ -39,14 +39,14 @@ def _cases(path: Path) -> None:
         w.writerow({"case_id": "2", "total_us": "200"})
 
 
-def _prepared_run(tmp_path: Path, intent: str, *, with_reference: bool = False) -> Path:
+def _prepared_run(tmp_path: Path, *, with_reference: bool = False) -> Path:
     code = tmp_path / "code"
     code.mkdir()
     (code / "kernel.cpp").write_text("// k\n", encoding="utf-8")
     cases = tmp_path / "perf.csv"
     _cases(cases)
     req = tmp_path / "req.json"
-    extra = ["--optimization-intent", intent]
+    extra = []
     if with_reference:
         ref = tmp_path / "ref.csv"
         ref.write_text("case_id,ref_total_us\n1,50\n2,60\n", encoding="utf-8")
@@ -60,18 +60,16 @@ def _prepared_run(tmp_path: Path, intent: str, *, with_reference: bool = False) 
     out = tmp_path / "out"
     _run(PREP, "freeze", "--request", req, "--output-dir", out)
     manifest = json.loads((out / "run-manifest.json").read_text(encoding="utf-8"))
-    assert manifest["configuration"]["optimization_intent"] == intent
     if with_reference:
         assert manifest["configuration"]["reference_perf"].endswith("ref.csv")
     _run(STATE, "start", "--state", out / "workflow-state.json", "--manifest", out / "run-manifest.json")
     state = json.loads((out / "workflow-state.json").read_text(encoding="utf-8"))
-    assert state["optimization_intent"] == intent
     assert state["structural_directions"] == []
     return out
 
 
-def test_pursue_optimal_gate_blocks_unresolved_and_allows_after_resolution(tmp_path: Path) -> None:
-    out = _prepared_run(tmp_path, "pursue_optimal", with_reference=True)
+def test_structural_gate_blocks_unresolved_and_allows_after_resolution(tmp_path: Path) -> None:
+    out = _prepared_run(tmp_path, with_reference=True)
     st = out / "workflow-state.json"
     _run(STATE, "structural-direction", "--state", st, "--id", "whole-op-fusion",
          "--status", "blocked_by_scope", "--round", "1")
@@ -90,8 +88,8 @@ def test_pursue_optimal_gate_blocks_unresolved_and_allows_after_resolution(tmp_p
     assert "incomplete" in combined
 
 
-def test_pursue_optimal_park_path_is_allowed(tmp_path: Path) -> None:
-    out = _prepared_run(tmp_path, "pursue_optimal")
+def test_pending_structural_direction_can_await_a_decision(tmp_path: Path) -> None:
+    out = _prepared_run(tmp_path)
     st = out / "workflow-state.json"
     _run(STATE, "structural-direction", "--state", st, "--id", "fuse", "--status", "not_attempted")
     ok = _run(STATE, "finish", "--state", st, "--status", "awaiting_operator",
@@ -102,7 +100,7 @@ def test_pursue_optimal_park_path_is_allowed(tmp_path: Path) -> None:
 
 
 def test_operator_decision_reopens_awaiting_workflow(tmp_path: Path) -> None:
-    out = _prepared_run(tmp_path, "safe_incremental")
+    out = _prepared_run(tmp_path)
     st = out / "workflow-state.json"
     _run(STATE, "finish", "--state", st, "--status", "awaiting_operator",
          "--reason-code", "workflow_error", "--message", "recoverable gate issue")
@@ -111,19 +109,6 @@ def test_operator_decision_reopens_awaiting_workflow(tmp_path: Path) -> None:
     assert "terminal" not in state
     assert state["operator"]["awaiting"] is False
     assert state["operator"]["last_decision"] == "resume after gate fix"
-
-
-def test_safe_incremental_does_not_gate(tmp_path: Path) -> None:
-    out = _prepared_run(tmp_path, "safe_incremental")
-    st = out / "workflow-state.json"
-    _run(STATE, "structural-direction", "--state", st, "--id", "fuse", "--status", "blocked_by_scope")
-    # safe_incremental never engages the structural gate, even with an unresolved direction;
-    # finish only meets the separate four-stage completeness gate, never the structural one.
-    res = _run(STATE, "finish", "--state", st, "--status", "success",
-               "--reason-code", "completed", "--message", "ok", check=False)
-    combined = res.stderr + res.stdout
-    assert "unrealized structural directions" not in combined
-    assert "incomplete" in combined
 
 
 def test_discover_references_finds_sibling_dirs(tmp_path: Path) -> None:

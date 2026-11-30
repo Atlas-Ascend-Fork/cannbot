@@ -34,5 +34,5 @@ description: AscendC / CANNBot-DSL 算子性能优化的五阶段主编排入口
 - 派发信封中的路径一律是解析后的绝对路径；`$WORKFLOW_ROOT`/`$WORKFLOW_SCRIPTS` 只在主 Agent 侧作为变量。子 agent 调用工作流脚本用信封绝对路径，工作目录内的常规相对操作不受限。
 - `known_baseline_failure` 经证据确认且不恶化时为 `conditional_pass`，不因此终止任务；新失败或恶化只淘汰/修复该候选。未证实的失败不得冒充基线失败。
 - 精度诊断固定持续执行，不设总时长、轮次、Agent turn 或 token 上限；命令防挂死措施不等于诊断预算。
-- `性能调优报告.md` 从状态初始化开始持续更新；缺阶段、过期证据、两个全集未通过冻结性能策略或回路由未验证时，不得宣布完成。
+- `性能调优报告.md` 从状态初始化开始持续更新；缺阶段、过期证据、两个全集未通过后处理门禁或回路由未验证时，不得宣布完成。
 - 每轮策略、成本、适用边界与验证效果写入现有 `analysis/roundN/analysis.md` 和 `implementation/roundN/selection.json`，不新增每轮知识文件；启用知识回流时，后处理按 [经验提炼与验收](../ops-perf-postprocess/references/experience-reflux.md) 形成正文和独立评审，再按 cann-refinery README「整理原料」回流。新请求的经验质量门禁不替代或放宽算子性能/精度标准，不得把原料卡写成已确立知识。

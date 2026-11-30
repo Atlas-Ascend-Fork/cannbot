@@ -21,7 +21,7 @@
 1. 条件②下：以合并前目标分支 HEAD 构建原工程基线，合并后的原工程构建另一份产物；沿原调用入口运行，核验真实加载的二进制。两侧保持同一 SoC、设备/频率、CANN、用例、seed、golden、计时边界及缓存/采集协议。
 2. 功能全集和性能全集都检查精度，并分别采集每个**可运行且会启动目标 kernel**的 case 的性能。目录形式功能库存按已冻结 manifest 枚举；保留所有原 ID 与输入映射，不替换或删 case。冻结库存中 `is_enabled=false` 且有 `expected_error` 的行必须在集成前后分别验证指定错误子串，记录 `PASS`、实际错误摘录与原始身份；这类行不产生目标 kernel 耗时，不得填入伪造的正 `total_us`。若诊断表明目标 kernel 实际启动，须调查该行而非直接豁免。两集合有相同 ID 时仅在完整输入/seed/语义也相同时复用同一结果；同名不同输入分别验证。
 3. 精度沿冻结的原比较器或适用 TTK 入口；通过后使用 `--dry-run` 或等价 runner，由 `ops-profiling-report` 采集性能，MC² 的边界按 `ascendc-mc2-best-practice` 核对。一份相同源码/二进制/入口/集合/环境/协议证据只采一次；demo 与原工程身份不同必须实测，不能援引“不重复采集”跳过集成检查。
-4. 每个目标 SoC 都用 `$WORKFLOW_SCRIPTS/validate_postprocess_performance.py` 检查两个集合的完整覆盖与逐 case 回退（条件②全量路径；条件①下本步骤由身份等价与 smoke 替代）；功能全集中的可运行行以旧/新耗时和源 CSV SHA 检查数值退化，预期报错行以集成前后错误结果文件检查冻结子串与 ID 覆盖。含预期报错行时必须传入下方两个 `--*-functional-errors` 参数；不得为了让数值门禁通过而删行、改冻结库存或伪造耗时。median 默认按两个集合各自的完整几何平均判定，单例退化作为明细；旧策略沿用其冻结回退规则。性能数值门禁不替代采集身份、源码安全和真实路由审阅。
+4. 对本次任务的目标 SoC，用 `$WORKFLOW_SCRIPTS/validate_postprocess_performance.py` 检查两个集合的完整覆盖与逐 case 回退（条件①用等价证据复核，条件②复测）；功能全集中的可运行行以旧/新耗时和源 CSV SHA 检查数值退化，预期报错行以集成前后错误结果文件检查冻结子串与 ID 覆盖。含预期报错行时必须传入下方两个 `--*-functional-errors` 参数；不得为了让数值门禁通过而删行、改冻结库存或伪造耗时。退化按[后处理阈值](../../ops-perf-acceptance-criteria/references/performance-jitter-policy.md#后处理验收)逐例判定。性能数值门禁不替代采集身份、源码安全和真实路由审阅。
 
 ```bash
 python3 "$WORKFLOW_SCRIPTS/validate_postprocess_performance.py" \
@@ -41,11 +41,11 @@ python3 "$WORKFLOW_SCRIPTS/validate_postprocess_performance.py" \
 
 ## 需要回路由时
 
-`route_required` 表示冻结策略要求修复整体或单例退化，结果始终保留逐例变化。以运行时可计算的 dtype/shape/attrs/format/模板条件求安全分区，形成 `regression-routing.md`：退化证据 → 条件 → 原 host/tiling/kernel/依赖入口 → 源码位置 → 边界验证。原代码指本次修改前原始实现，不是任意上一轮候选。按实际算法适用条件选择实现，不得将已测输入列表用作运行时白名单；禁止按 case ID/CSV 序号、测试标志或缓存的测量值分派。
+`route_required` 表示单例变慢超过阈值，结果始终保留逐例变化。以运行时可计算的 dtype/shape/attrs/format/模板条件求安全分区，形成 `regression-routing.md`：退化证据 → 条件 → 原 host/tiling/kernel/依赖入口 → 源码位置 → 边界验证。原代码指本次修改前原始实现，不是任意上一轮候选。按实际算法适用条件选择实现，不得将已测输入列表用作运行时白名单；禁止按 case ID/CSV 序号、测试标志或缓存的测量值分派。
 
 无法精确表达单例条件时保守扩大 legacy 范围，必要时保留整个分支或全部原代码。不能把优化实现叫作 fallback，也不能仅修改对比 CSV。无论收益多少，新增路由都是新源码身份：冻结新的回路由 scope（记录旧 scope 和变更原因），重新做公开契约/源码隔离、真实构建、TTK 完整功能门禁与变更相关序列测试，然后复测两套全集。边界用例覆盖守卫两侧、别名/in-place、尾块和未涉及模板；附加边界不替代冻结集合。对同一最终身份仍有退化则继续收窄优化范围。
 
-两个全集在每个目标 SoC 按冻结效果策略通过，且无新增/恶化精度失败，后处理才可完成。median 各全集几何平均 ≥1 即可，单例退化不自动要求回路由；legacy/confidence 沿用原规则。精度失败先定位真实问题，已知原始失败按 strict/conditional 保留。
+目标 SoC 上的两个全集均通过逐例门禁，且无新增或恶化的精度失败，后处理才可完成。精度失败先定位真实问题，已知原始失败按 strict/conditional 保留。
 
 ## 交付与恢复
 
@@ -61,4 +61,4 @@ python3 "$WORKFLOW_SCRIPTS/validate_postprocess_performance.py" \
 
 `validate_postprocess_performance.py` 自动读取manifest策略。schema2 gate接收可重复的 `--functional-effect-evidence/--performance-effect-evidence`（每case一个proof）；同源码、同构建、同加载的真实no-op使用 `--functional-same-implementation/--performance-same-implementation`。规格与proof schema见 `ops-perf-acceptance-criteria/references/performance-jitter-policy.md`。两类全集分别按相同版本重算，proof必须绑定此次原工程before/after收据及当前SoC，demo或候选间proof不能直接挪用。header-only非计时行仍按原语义门禁检查。
 
-稳定小回退为 `route_required`，需要真实谓词回原代码并完整复验；无有效回退但有 `inconclusive` 为 `confirmation_required`，不能写PASS。最终两个全集全部已确认或有同身份byte-identical依据才为 `pass`。旧gate schema1按legacy原算法重放；新gate、报告与state登记proof全部依赖SHA，任一改变失效。原精度、泛化ratio、非目标芯片族保护和路由审阅不变。
+超过后处理阈值的回退为 `route_required`，需要真实谓词回原代码并完整复验；无有效回退但有 `inconclusive` 为 `confirmation_required`，不能写PASS。最终两个全集全部已确认或有同身份byte-identical依据才为 `pass`。旧gate schema1按legacy原算法重放；新gate、报告与state登记proof全部依赖SHA，任一改变失效。原精度、泛化ratio、非目标芯片族保护和路由审阅不变。

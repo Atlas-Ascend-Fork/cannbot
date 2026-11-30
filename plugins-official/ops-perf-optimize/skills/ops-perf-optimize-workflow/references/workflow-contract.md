@@ -70,7 +70,7 @@ baseline 允许在 freeze 前以 REQUEST 派发，此时 RUN_MANIFEST/WORKFLOW_S
 | baseline | 已确认 request、原代码/库存、对标配置 | 派发 1：基线 commit 定稿（HEAD/upstream 已提交状态，GIT_INIT/DIRTY_POLICY 处置）；派发 2：worktree 上原实现构建/加载证据、`functional-acceptance.md`（strict/conditional）、`source-compatibility.md`、`workspace-manifest.json`、`preflight-report.json`、`环境检查报告.md`、冻结集合、`performance-targets.json`、`性能目标.md`；原实现实测另有 `execution-identity.json`；环境无 fail，目标精确覆盖性能全集 × TARGET_SOCS，功能库存就绪，原工程目标分支与用户工作树零改动（git 机械操作除外） |
 | analysis | 当前可信基线、冻结目标/调优集合、已有性能证据、`$KB_ROOT/distill/book` 简报 | 一份 `analysis/roundN/analysis.md`、一个就绪方案的 `implementation-contract-<scheme_id>.json` 和 source-isolation scope；每个 case 覆盖，方案收益与目标差额有证据对应，方案 exact/forbidden，知识卡引用有路径与采用/排除，主 Agent 冻结 scope；无就绪方案时交证据与下一诊断动作 |
 | implementation | 冻结方案/scope、当前与原始基线、用例/目标、`analysis.md` | 每轮 attempt 的探索或验收结果、`selection.json`（含 attempt 记录）、effect 摘要、构建/加载身份和原始测试/性能证据；退出循环时另交最终功能/性能全集报告和最终保留身份（两个后端统一为 final 标签） |
-| integration | 最终保留 commit 与验收证据、workspace-manifest、两个全集、每轮 analysis.md/selection.json | 合并条件判定（fast-forward 等价：`merge-equivalence.json` + 复用清单免重测；并发变更：重新冻结 scope + 全量复测 + 每 SoC `postprocess-performance-<soc>.json`）、安全 gate、回路由复验、按勾选项交付的回流材料、代码检视报告、`VERIFY_REPORT.md`；原入口保持、非目标族不变、按冻结性能策略验收 |
+| integration | 最终保留 commit 与验收证据、workspace-manifest、两个全集、每轮 analysis.md/selection.json | 合并条件判定（fast-forward 等价：`merge-equivalence.json` + 复用清单免重测；并发变更：重新冻结 scope + 全量复测）、目标 SoC 的 `postprocess-performance-<soc>.json`、安全 gate、回路由复验、按勾选项交付的回流材料、代码检视报告、`VERIFY_REPORT.md`；原入口保持、非目标族不变、按后处理策略验收 |
 
 理论建模在 analysis 搜索、比较方案时按分析 Skill 的[分析标准](../../ops-perf-analysis/references/analysis-execution.md#分析标准)评估并按需使用。交接复核其使用依据与证据可信度，不以性能预测模型的运行成功或预测精度作为实施放行条件；精度、安全及实测终选规则不变。
 
@@ -106,11 +106,11 @@ standard：基线评估（定稿 + 工作区功能基线与采集）→ 每轮 a
 
 当目标未达且关键收益/安全性仍为 `unknown`，主 Agent 应派下一轮有界诊断或方案分析，并在状态中记录待核验假设与下一动作，不得把 `unknown` 写成 `infeasible_evidenced`、`ceiling_bound` 或用 `no_material_improvement` 结束。足以改变退出结论的未知量须先有界验证；缩小问题规模或改变关键负载特征的探针，只有证明关键路径与目标 case 可比时才可外推，否则只支持定性定位，不能据此否定完整目标场景。诊断工具无法归因时保留未知并继续寻找同身份证据；实际外部资源阻断按第 5 节记录 blocker，不冒充性能收敛。
 
-分析后、候选实施前检查理论上限，门**分两级**且机器可检：(1)「当前结构天花板」——全部冻结调优 case 的 `verdict` 为 `NEAR-BANDWIDTH-CEILING`、`NEAR-COMPUTE-CEILING` 或 `MEMORY-CEILING`，且现 kernel 结构内没有合法可实施减量方案（方案数为 0）；(2)「算子内在天花板」——实测已逼近**算子内在最小成本 roofline**（`实测 ≤ ceiling_intrinsic_us * 1.5`；该 roofline 由 shape/dtype/权重字节恒可计算，无需任何外部实现）且不落后 `REFERENCE_PERF`。**仅两级同时满足**才以 `reason_code=ceiling_bound` 结束性能探索，保留当前基线。逐 case verdict 以 `case-converge --verdict <case-verdict.json>` 登记（schema：`case_id`/`verdict`/`measured_us`/`ceiling_us`/`reference_identity`/`evidence:[{path,sha256}]`），脚本核验标签、身份绑定与证据 SHA；身份不匹配当前参考实现或证据被篡改时拒绝登记、已登记的自动降级。工具只核验覆盖、身份与文件完整性，排除论证是否充分仍由 analysis 复核。若只触及当前结构天花板、但离内在最小成本仍显著（或落后参考锚点），则当前结构天花板 ≠ 物理天花板：门不触发，本轮须先评估结构性重写方向（`pursue_optimal` 下为强制门禁，`safe_incremental` 下记录方向与预估收益交用户决策）；仅当结构性方向也经源码/建模证据判不可行后方可收敛。`safe_incremental` 下需要用户决定更宽实施范围时，先交付可审阅的范围、风险与有依据的收益估计，不能把尚未定界的技术未知当作用户决策。报告须引用逐 case 的 `MBU/MFU/mte2_util/ceiling_us/headroom/verdict`、目标 SoC 峰值口径和合法手段不可用的证据；PIPELINE-TRAP 还须排除已证明不重读权重的重叠方案。有合法候选（增量或结构性）时继续实施，不因 bound/verdict 标签单独停止；用户显式要求继续时，将覆盖理由登记到 workflow-state。
+分析后、候选实施前检查理论上限，门**分两级**且机器可检：(1)「当前结构天花板」——全部冻结调优 case 的 `verdict` 为 `NEAR-BANDWIDTH-CEILING`、`NEAR-COMPUTE-CEILING` 或 `MEMORY-CEILING`，且现 kernel 结构内没有合法可实施减量方案（方案数为 0）；(2)「算子内在天花板」——实测已逼近**算子内在最小成本 roofline**（`实测 ≤ ceiling_intrinsic_us * 1.5`；该 roofline 由 shape/dtype/权重字节恒可计算，无需任何外部实现）且不落后 `REFERENCE_PERF`。**仅两级同时满足**才以 `reason_code=ceiling_bound` 结束性能探索，保留当前基线。逐 case verdict 以 `case-converge --verdict <case-verdict.json>` 登记（schema：`case_id`/`verdict`/`measured_us`/`ceiling_us`/`reference_identity`/`evidence:[{path,sha256}]`），脚本核验标签、身份绑定与证据 SHA；身份不匹配当前参考实现或证据被篡改时拒绝登记、已登记的自动降级。工具只核验覆盖、身份与文件完整性，排除论证是否充分仍由 analysis 复核。若只触及当前结构天花板、但离内在最小成本仍显著（或落后参考锚点），则当前结构天花板 ≠ 物理天花板：门不触发，本轮须先评估结构性重写方向；仅当结构性方向也经源码/建模证据判不可行后方可收敛。报告须引用逐 case 的 `MBU/MFU/mte2_util/ceiling_us/headroom/verdict`、目标 SoC 峰值口径和合法手段不可用的证据；PIPELINE-TRAP 还须排除已证明不重读权重的重叠方案。有合法候选（增量或结构性）时继续实施，不因 bound/verdict 标签单独停止；用户显式要求继续时，将覆盖理由登记到 workflow-state。
 
 **剩余工作信封（分批续跑的官方机制）**：任意时点可用 `$WORKFLOW_SCRIPTS/workflow_state.py remaining-work --state <state> [--out <path>]` 从账本生成聚焦剩余 case 的后续 run 提案：**继承**冻结输入与基线身份、已验证机制（`mechanism.status=verified`）和已达标 case 结论；**不继承**失败先验、停滞计数与 retry 封锁（同机制可在新证据下重新尝试）。信封只是续跑提案，不是原 run 的收敛结论；用 `remaining_cases` 构造新 run 的调优集合时按身份复用基线证据，不得拼接不同实现的历史性能。超大调优集（超 `input-freezing` 上限需确认）建议按 shape 档位分批子 run，每批独立循环、共享基线。
 
-`pursue_optimal` 的结构性方向是跨轮义务，登记进 `workflow-state` 的结构方向台账（`$WORKFLOW_SCRIPTS/workflow_state.py structural-direction --id <稳定id> --status <status>`）：`not_attempted`/`blocked_by_scope` 为**未了结**（`blocked_by_scope` 须重冻结更宽 scope 后重试，不得当作完成），`realized`/`infeasible_evidenced`/`blocked_by_precision` 为了结。**硬门禁**：台账存在未了结方向时，`$WORKFLOW_SCRIPTS/workflow_state.py finish --status success --reason-code completed` 被拒绝；须先把每个方向推进到了结态，或以 `finish --status awaiting_operator --reason-code structural_headroom_unrealized` 显式驻留交人工决策。运行时风险（死锁/同步）不能作为 `infeasible_evidenced` 的理由，须先经 `ascendc-sync-audit` 产出缓解方案或"风险不可避免"的证据。
+分析发现的结构性方向是跨轮义务，登记进 `workflow-state` 的结构方向台账（`$WORKFLOW_SCRIPTS/workflow_state.py structural-direction --id <稳定id> --status <status>`）：`not_attempted`/`blocked_by_scope` 为**未了结**（`blocked_by_scope` 在授权范围内重冻结后重试。需扩大授权时等待用户决定），`realized`/`infeasible_evidenced`/`blocked_by_precision` 为了结。**硬门禁**：台账存在未了结方向时，`$WORKFLOW_SCRIPTS/workflow_state.py finish --status success --reason-code completed` 被拒绝；须先把每个方向推进到了结态，或以 `finish --status awaiting_operator --reason-code structural_headroom_unrealized` 显式驻留交人工决策。运行时风险（死锁/同步）不能作为 `infeasible_evidenced` 的理由，须先经 `ascendc-sync-audit` 产出缓解方案或"风险不可避免"的证据。
 
 `ceiling_bound` 只停止性能探索：implementation 仍完成保留基线的交接和最终 demo 全集验收，随后进入 integration；完成剩余验收后再登记任务终态，是否达到用户目标据实报告。
 
@@ -165,12 +165,12 @@ generalization 保留既有规则：
 
 ## 7. 完成定义
 
-- 五个阶段交接产物齐全，request/manifest/state 的模式、目标、环境（含 `optimization_intent`、`reference_perf`）与集合身份一致。
+- 四个阶段的交接产物齐全。request、manifest、state 的冻结配置和集合身份一致。
 - 逐 case 收敛账本与报告一致：收敛类终态（`no_material_improvement`/`ceiling_bound`）要求全部冻结调优 case 处于 `optimized`/`converged`/`waived`；`scope=per_case` 目标下的 `success/completed` 同样要求账本完全了结，聚合指标达标不冒充逐 case 达标；预算停止用 `budget_exhausted` 并附未了结清单，不得与收敛互冒。
 - 拟晋升候选有符合性、隔离、构建、功能与可比较性能证据；screened 仅需实际探索材料和未采用原因。
-- pursue_optimal 的结构空间判定以算子内在最小成本 roofline 为普适锚点，`REFERENCE_PERF` 仅在恰有可比实现时作机会性增强、缺参考不阻塞不降级；结构方向台账无 `not_attempted`/`blocked_by_scope` 残留（否则终态为 `awaiting_operator` + `structural_headroom_unrealized`，不得伪装 `success/completed`）。
+- 结构空间判定以算子内在最小成本 roofline 为普适锚点，`REFERENCE_PERF` 仅在恰有可比实现时作机会性增强、缺参考不阻塞不降级；结构方向台账无 `not_attempted`/`blocked_by_scope` 残留（否则终态为 `awaiting_operator` + `structural_headroom_unrealized`，不得伪装 `success/completed`）。
 - 最终保留 commit（final 标签）完成功能/性能全集验收，原工程经条件化合并（fast-forward 等价或全量复验）交付，非目标芯片族与未涉及模板保持原实现。
-- 原工程两个全集在每个目标 SoC 都无新增/恶化精度失败，性能按冻结策略验收（median 比较各全集几何平均）；必要回路由已对最终身份完整复验。no-op 也须有原始身份的全集证据。
+- 目标 SoC 上的两个全集均无新增或恶化的精度失败，性能通过后处理逐例门禁。回路由和 no-op 均须有最终身份的全集证据。
 - `性能调优报告.md` 与机器状态一致，逐轮/最终性能、精度异常、是否达标、未决问题和安全恢复点完整。泛化内外层计数和最终 ratio 完整。
 - 若启用知识回流，后处理已从 `analysis.md` 和 `selection.json` 整理回流材料：有 `REFINERY_ROOT` 时按 cann-refinery README「整理原料」写入原料卡，否则写入本地 `$OUTPUT_DIR/integration/knowledge-reflux/`；两条路径都不推送，也不得把原料卡写成已确立知识。
 - 启用 experience_policy 时，全部轮次已覆盖到可操作经验，bundle/material/review 的当前字节已通过经验门禁；不得以“原件齐全”替代经验正文，也不得把自评或同一代理改名当独立阅读验证。

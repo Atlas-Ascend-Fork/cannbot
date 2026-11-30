@@ -8,11 +8,7 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # -----------------------------------------------------------------------------------------------------------
 
-"""Integration phase gate: fast-forward merge equivalence replaces full re-measurement.
-
-The concurrent-change (non-FF) path keeps requiring per-SoC postprocess gates;
-only an eligible fast_forward merge-equivalence artifact unlocks evidence reuse.
-"""
+"""Both merge paths require per-SoC gates, including reused measurements."""
 
 from __future__ import annotations
 
@@ -27,10 +23,14 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "skills" / "ops-perf-optimize-workflow" / "scripts"))
 from workflow_state import check_phase_artifacts  # noqa: E402
+from prepare_case_sets import identity  # noqa: E402
+from validate_postprocess_performance import validate  # noqa: E402
 
 
 def manifest(tmp_path: Path) -> Path:
     path = tmp_path / "run-manifest.json"
+    inventory = tmp_path / "inventory.csv"
+    inventory.write_text("case_id,is_enabled\nc1,true\n", encoding="utf-8")
     path.write_text(json.dumps({
         "schema_version": 2,
         "configuration": {
@@ -40,7 +40,7 @@ def manifest(tmp_path: Path) -> Path:
             "precision_diagnosis_policy": "persistent",
             "performance_effect_policy": {"id": "legacy_jitter_v1", "version": 1},
         },
-        "collections": {},
+        "collections": {kind: identity(inventory) for kind in ("functional_full", "performance_full")},
         "inputs": {"code": None},
     }), encoding="utf-8")
     return path
@@ -77,11 +77,27 @@ def report(tmp_path: Path) -> Path:
     return path
 
 
-def test_ff_equivalence_replaces_full_remeasurement(tmp_path: Path) -> None:
+def reused_gate(tmp_path: Path, manifest_path: Path, candidate_us: float = 100) -> str:
+    baseline = tmp_path / "baseline.csv"
+    baseline.write_text("case_id,total_us\nc1,100\n", encoding="utf-8")
+    candidate = tmp_path / "candidate.csv"
+    candidate.write_text(f"case_id,total_us\nc1,{candidate_us}\n", encoding="utf-8")
+    gate_path = tmp_path / "postprocess-performance-Ascend950.json"
+    paths = dict.fromkeys(("functional", "performance"), (baseline, candidate))
+    gate_path.write_text(json.dumps(validate(manifest_path, "Ascend950", paths)), encoding="utf-8")
+    return str(gate_path)
+
+
+def test_fast_forward_rechecks_reused_measurements(tmp_path: Path) -> None:
     manifest_path = manifest(tmp_path)
     paths = [str(equivalence(tmp_path)), str(report(tmp_path))]
-    extra = check_phase_artifacts("integration", paths, manifest_path)
+    with pytest.raises(ValueError, match="both full inventories"):
+        check_phase_artifacts("integration", paths, manifest_path)
+    with pytest.raises(ValueError, match="has regressions"):
+        check_phase_artifacts("integration", paths + [reused_gate(tmp_path, manifest_path, 104)], manifest_path)
+    extra = check_phase_artifacts("integration", paths + [reused_gate(tmp_path, manifest_path)], manifest_path)
     assert any("smoke-report.json" in item for item in extra)
+    assert str(tmp_path / "candidate.csv") in extra
 
 
 def test_selected_code_review_requires_registered_integration_report(tmp_path: Path) -> None:
@@ -89,7 +105,7 @@ def test_selected_code_review_requires_registered_integration_report(tmp_path: P
     payload = json.loads(manifest_path.read_text())
     payload["configuration"]["code_review_skill"] = "ascendc-code-review"
     manifest_path.write_text(json.dumps(payload))
-    paths = [str(equivalence(tmp_path)), str(report(tmp_path))]
+    paths = [str(equivalence(tmp_path)), str(report(tmp_path)), reused_gate(tmp_path, manifest_path)]
     review = tmp_path / "integration/code-review.md"
     review.parent.mkdir()
     review.write_text("Reviewed kernel.cpp at final, no findings.")

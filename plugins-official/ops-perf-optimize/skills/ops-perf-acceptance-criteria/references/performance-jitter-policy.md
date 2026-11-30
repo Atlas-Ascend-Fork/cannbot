@@ -8,7 +8,7 @@
 
 每个 case 计算 `speedup = baseline_median / candidate_median`，全部 case（包括持平、小收益和小回退）等权参与 `exp(mean(log(speedup)))`。`effective_geomean_speedup` 为兼容字段名，在本策略中表示完整比较集合的几何加速比；`effective_case_count` 等于总 case 数，持平分类为 `unchanged`。
 
-候选按整体净收益选择，并展示所有单例变化。若未改路径的同步提速或观测抖动足以改变晋升结论，按原协议在同一窗口交替复测当前基线与候选。复测未能确认净收益时保留基线。局部回路由按真实输入条件验证。集成时两个全集分别按几何加速比 ≥1 验收，单例退化保留明细；用户明确给定的更严格约束优先。泛化 ratio 契约独立保留。
+候选按整体净收益选择，并展示所有单例变化。若未改路径的同步提速或观测抖动足以改变晋升结论，按原协议在同一窗口交替复测当前基线与候选。复测未能确认净收益时保留基线。局部回路由按真实输入条件验证。用户明确给定的更严格约束优先。泛化 ratio 契约独立保留。
 
 ## 历史策略与显式置信策略
 
@@ -28,6 +28,10 @@
 - 支持的方法是 `python_mt19937_percentile_median_v1`、`python_mt19937_independent_medians_v1` 及历史 `numpy_pcg64_percentile_median_v1`；bootstrap 区间不宣称 exact95% coverage。
 - application proof 使用 `performance_effect_evidence.py --plan --registration --collection --baseline --candidate --case-id --baseline-variant --candidate-variant --out`；msprof op 的完整接口见 [msprof-op-effect-evidence.md](msprof-op-effect-evidence.md)。
 - `--evidence` 可重复，每 case 一个 proof，必须属于当前 baseline/candidate 比较。`--same-implementation` 使用 schema1 `byte_identical_noop`，由 `validate_execution_identity` 验证两侧 source/build/loaded 与相同耗时收据；相等耗时本身不能证明同一实现。
+
+## 后处理验收
+
+在本次任务的目标 SoC 上，按上表阈值逐条比较功能全集和性能全集。任一用例变慢超过阈值时，将对应输入回路由到原实现，再复验全集。
 
 ## 摘要、选择与报告
 

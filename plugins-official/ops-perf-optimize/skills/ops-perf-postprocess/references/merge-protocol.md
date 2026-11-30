@@ -40,9 +40,9 @@
 ## 快速路径（条件①：fast-forward 等价）
 
 1. **树哈希与 blob 等价证明**：`merge-check --baseline-rev <workspace 基线 commit>` 输出 `tree_identity.equal == true` 且 `blob_identity.mismatches == []`（基线 commit 与最终 commit 之间的全部变更文件，在合并结果与最终 commit 中逐文件 blob 一致——这是对旧"人工逐行移植"纪律的机器化替代）。注意：fast-forward 合并后必须显式传 `--baseline-rev`，缺省的 merge-base 会退化为候选自身、得到空证明（工具会拒绝）。
-2. **原工程重建比对**：在原工程环境（原仓库工作目录、原构建入口）重构建一次，比对安装产物 SHA 与最终验收时的产物 SHA 一致（构建确定性证明）；经 `--rebuild-artifact/--accepted-artifact` 传入 merge-check。
+2. **原工程重建比对**：在原工程环境（原仓库工作目录、原构建入口）重构建一次，比对安装产物 SHA 与最终验收实际加载的产物 SHA 一致（构建确定性证明）；经 `--rebuild-artifact/--accepted-artifact` 传入 merge-check。
 3. **回归验证**：通过原入口重跑冻结的回归验收子集（规模与等级由基线评估冻结的功能验收子集契约决定，不在此写死）全部 PASS；回归报告为 JSON 对象且 `result`（或 `status`）字段为 `PASS`（如 `{"result": "PASS"}`），经 `--smoke-report` 传入 merge-check，未 PASS 时 `evidence_reuse_eligible` 为 false。
-4. 生成 `merge-equivalence.json`（`git_workspace.py merge-check --repo <repo> --candidate-rev <final> --target-branch <branch> --baseline-rev <基线 commit> --smoke-report <回归报告> --reuse-json <复用清单> --out <json>`），登记证据复用清单：两套全集证据按最终验收身份（final 标签 commit）复用，显式注明 SoC、来源保存点与身份。
+4. 生成 `merge-equivalence.json`（`git_workspace.py merge-check --repo <repo> --candidate-rev <final> --target-branch <branch> --baseline-rev <基线 commit> --smoke-report <回归报告> --reuse-json <复用清单> --out <json>`），登记证据复用清单：两套全集证据按最终验收身份（final 标签 commit）复用，显式注明 SoC、来源保存点与身份，复核目标 SoC 的两套全集并生成门禁报告。
 5. 任一步不成立（含 smoke FAIL、产物 SHA 不一致）→ 视为条件②，走全量复验路径。
 
 ## 全量复验路径（条件②）
@@ -70,4 +70,4 @@
 
 未接纳优化时交付 no-op 说明：基线 commit 身份的两套全集证据（或同身份复用收据）+ 目标分支未变的证明。
 
-交付 `VERIFY_REPORT.md`：合并条件与判定证据（merge-equivalence 或全量复验 gate）、两侧代码/二进制/入口身份、SoC 兼容矩阵、公开契约 diff 与安全 gate 结论、构建/部署命令、逐 case 结果（条件①为 smoke + 复用清单，条件②为两套全集 gate）、回路由前后证据（如有）、非目标族未变证据、目标达成状态。最终原工程性能仍按 state-reporting 用 `mark --stage integration.performance.<soc> --performance-scope full` 登记（条件① 引用复用证据，条件② 引用复测结果），不把 demo `final.performance` 留作最终集成性能。
+交付 `VERIFY_REPORT.md`：合并条件与判定证据（merge-equivalence 或全量复验 gate）、两侧代码/二进制/入口身份、SoC 兼容矩阵、公开契约 diff 与安全 gate 结论、构建/部署命令、逐 case 结果（目标 SoC 的两套全集 gate）、回路由前后证据（如有）、非目标族未变证据、目标达成状态。最终原工程性能仍按 state-reporting 用 `mark --stage integration.performance.<soc> --performance-scope full` 登记（条件① 引用复用证据，条件② 引用复测结果），不把 demo `final.performance` 留作最终集成性能。

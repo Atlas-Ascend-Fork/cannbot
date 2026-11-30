@@ -43,8 +43,7 @@ TERMINAL_REASON_CODES = (
 # verdict artifact bound to the current reference implementation; "waived"
 # records an explicit operator decision.
 CASE_CONVERGE_STATUSES = ("converged", "waived")
-# Structural-direction ledger (pursue_optimal). A structural direction proposed by analysis is a
-# cross-round obligation that must be discharged before a clean success finish under pursue_optimal.
+# Structural directions proposed by analysis must be resolved before success/completed.
 STRUCTURAL_DIRECTION_STATUSES = (
     "not_attempted",  # proposed, not yet implemented — UNRESOLVED
     "blocked_by_scope",  # frozen scope too narrow — UNRESOLVED (re-freeze + re-attempt)
@@ -201,7 +200,7 @@ def _add_control_commands(sub, handlers):
         _command(
             sub,
             "structural-direction",
-            "upsert a structural-direction ledger entry (pursue_optimal cross-round obligation)",
+            "record a structural direction tracked across rounds",
             handlers["structural_direction"],
         )
     )

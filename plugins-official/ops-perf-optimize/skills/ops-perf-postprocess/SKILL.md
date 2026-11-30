@@ -44,12 +44,12 @@ description: 用于将验收后的性能优化 demo 回集成原工程，保护�
 3. 加载 共享源码隔离路由（`$WORKFLOW_ROOT/workflows/references/source-isolation.md`）与 `ops-perf-acceptance-criteria` 的精度、性能采集与抖动路由；芯片族归类统一查询 `npu-arch` skill，在现有目标设备上验证并记录实际型号与 NpuArch；审阅同族泛化，不得新增具体型号专属门禁，回写 diff 中不得写死核数/UB/L2 等硬件参数（同族资源差异以实际平台查询处理）。
 4. 执行原工程前后功能全集、性能全集精度与逐 case 性能检查；冻结的预期报错行按参考文档检查前后错误语义，不编造 kernel 耗时。冻结策略要求回路由时按真实输入谓词回原代码，新身份完整复验。无优化时仍交付有覆盖证据的 no-op。
 5. 仅用户要求 CANN-Bench 时读取 `$WORKFLOW_ROOT/workflows/cannbench-a5-baseline-collection.md`。
-6. 交付安全/精度 gates、合并条件分路证据（条件①：`merge-equivalence.json`；条件②：每 SoC `postprocess-performance-<soc>.json`）、回路由证据和 `VERIFY_REPORT.md`；两个全集按冻结效果策略通过方可完成（条件①以身份等价与复用清单替代重测），最终报告引用集成后的真实身份。阶段产物写入 `$OUTPUT_DIR/integration/`。
+6. 交付安全/精度 gates、目标 SoC 的 `postprocess-performance-<soc>.json`、回路由证据和 `VERIFY_REPORT.md`。两个全集均须通过后处理门禁。快进合并时，复用已有全集结果须提交 `merge-equivalence.json`，证明合入版本与已验收版本等价。最终报告引用集成后的真实身份。阶段产物写入 `$OUTPUT_DIR/integration/`。
 
 ## DSL 执行与交付
 
 1. 合并前核对与合并交付：核对最终全集证据与 workspace-manifest；按 merge-protocol 把工作分支（final 标签）合并回原工程目标分支，fast-forward 等价/并发变更分路与 AscendC 同构（树哈希 + blob 一致性机器证明替代逐文件移植）；发现原工程并发改动先返回冲突证据，用户工作树脏改动归用户。计划提交主 Agent 冻结后实施，保持原 Python 入口与公开契约。
 2. 回到原 Python 调用链一次验收：功能用例就是性能用例，同一冻结集合先按原 pytest/checker/golden 判精度，再按统一采集协议做 before/after 性能对比，不另造额外验证集，整体越快越好。
-3. 交付合并条件分路证据（fast-forward 等价：`merge-equivalence.json`；并发变更：每 SoC `postprocess-performance-<soc>.json`）、回路由证据、stage=integration 的 `dsl-compile-evidence.json` 与 `VERIFY_REPORT.md`；冻结集合的功能与性能检查按冻结策略通过方可完成，最终报告引用集成后的真实身份。启用 schedule_policy 时按调度契约提交带 integration 链的 runtime conformance gate。细则见 [DSL 回集成](references/dsl-integration.md)。阶段产物写入 `$OUTPUT_DIR/integration/`。
+3. 交付目标 SoC 的 `postprocess-performance-<soc>.json`、回路由证据、stage=integration 的 `dsl-compile-evidence.json` 与 `VERIFY_REPORT.md`。冻结集合的功能和性能检查均须通过后处理门禁。快进合并时，复用已有全集结果须提交 `merge-equivalence.json`，证明合入版本与已验收版本等价。最终报告引用集成后的真实身份。启用 schedule_policy 时按调度契约提交带 integration 链的 runtime conformance gate。细则见 [DSL 回集成](references/dsl-integration.md)。阶段产物写入 `$OUTPUT_DIR/integration/`。
 
 需要调用工具时使用 `$WORKFLOW_SCRIPTS/`；写进度或提交保存点时按需读取 `$WORKFLOW_ROOT/workflows/references/state-reporting.md`。保持现有 phase/round/gen 键，代码与证据身份不变时复用已有结果。阶段内不加载主编排 Skill `ops-perf-optimize-workflow` 或其他阶段 Skill；工程机械能力与共享验证能力按上述路由调用。

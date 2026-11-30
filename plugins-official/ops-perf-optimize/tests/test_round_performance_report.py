@@ -100,12 +100,12 @@ def table_row(report: str, first_cell: str) -> list[str]:
 def test_median_policy_flows_through_cli_checkpoint_and_report(tmp_path):
     run = Run(tmp_path, policy="median_v1")
     base = run.performance("base", (100, 100, 100))
-    candidate = run.performance("candidate", (200, 10, 100))
+    candidate = run.performance("candidate", (103, 10, 100))
     summary = run.effects("effect", base, candidate)
     run.complete("integration.performance.Ascend950", (summary, summary), scope="full")
     run.command("verify")
     report = run.report.read_text()
-    assert "median_v1" in report and "1.709976x" in report
+    assert "median_v1" in report and "2.133311x" in report
     assert "effective_regression" in report and "unchanged" in report
     candidate.write_text("case_id,total_us\na,900\n")
     assert run.command("verify", expected=2)["status"] == "invalid"

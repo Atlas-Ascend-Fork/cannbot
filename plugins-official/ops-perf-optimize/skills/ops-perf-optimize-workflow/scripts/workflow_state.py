@@ -34,7 +34,8 @@ from workflow_state_cli import (
     progress_payload,
     validate_mark_args,
 )
-from summarize_performance_effects import requires_routing, summary_dependency_paths
+from summarize_performance_effects import summary_dependency_paths
+from validate_postprocess_performance import regressed_case_ids
 from performance_effect_evidence import policy
 from validate_execution_identity import dependency_paths, validate_execution_identity
 import search_policy
@@ -755,15 +756,11 @@ def performance_report(state: dict[str, Any]) -> list[str]:
 
 def structural_directions_report(state: dict[str, Any]) -> list[str]:
     directions = state.get("structural_directions", [])
-    intent = state.get("optimization_intent", "safe_incremental")
-    if not directions and intent != "pursue_optimal":
-        return []
-    lines = ["", "## 结构方向台账", ""]
-    if intent == "pursue_optimal":
-        lines.append(
-            "> pursue_optimal：结构方向是跨轮义务。`not_attempted`/`blocked_by_scope` 未了结时，"
-            "禁止以 success/completed 收尾（blocked_by_scope 须重冻结更宽 scope 后重试）。"
-        )
+    lines = [
+        "", "## 结构方向台账", "",
+        "> 结构方向是跨轮义务。`not_attempted`/`blocked_by_scope` 未了结时，"
+        "须在授权范围内处理。需要扩大授权时等待用户决定。",
+    ]
     if not directions:
         lines.append("- 尚未登记结构方向。")
         return lines
@@ -871,7 +868,6 @@ def _summary_lines(
         f"- 任务状态：`{terminal.get('status', 'running')}`",
         f"- 当前阶段：`{current}`",
         f"- 调优模式：`{tuning_mode}`",
-        f"- 优化意图：`{state.get('optimization_intent', configuration.get('optimization_intent', 'safe_incremental'))}`",
         f"- 性能参考锚点：`{state.get('reference_perf') or configuration.get('reference_perf') or '未设置'}`",
         f"- 语言后端：`{configuration.get('backend', 'ascendc')}`",
         f"- DSL 配置：`{json.dumps(configuration.get('dsl'), ensure_ascii=False)}`",
@@ -1214,9 +1210,6 @@ def _new_state(manifest: dict, manifest_id: dict, version: str) -> dict:
             else {}
         ),
         "tuning_mode": manifest["configuration"].get("tuning_mode", "standard"),
-        "optimization_intent": manifest["configuration"].get(
-            "optimization_intent", "safe_incremental"
-        ),
         "reference_perf": manifest["configuration"].get("reference_perf"),
         "current_stage": None,
         "stages": {},
@@ -1294,9 +1287,6 @@ def command_sync_manifest(args: argparse.Namespace) -> int:
                 "backend/DSL configuration changed; start a new run instead of switching language"
             )
         state["tuning_mode"] = manifest["configuration"].get("tuning_mode", "standard")
-        state["optimization_intent"] = manifest["configuration"].get(
-            "optimization_intent", state.get("optimization_intent", "safe_incremental")
-        )
         state["reference_perf"] = manifest["configuration"].get(
             "reference_perf", state.get("reference_perf")
         )
@@ -1664,7 +1654,6 @@ def _check_postprocess_gate(gate: dict, manifest_path: Path) -> list[str]:
 def _integration_artifacts(files: dict, manifest_path: Path) -> list[str]:
     manifest = read_manifest(manifest_path)
     gates = {}
-    equivalences: list[dict] = []
     extra: list[str] = []
     for path in files.values():
         if path.suffix != ".json":
@@ -1676,9 +1665,6 @@ def _integration_artifacts(files: dict, manifest_path: Path) -> list[str]:
             "fast_forward",
             "merge",
         ):
-            # merge-equivalence evidence: fast-forward identity proves the merged
-            # tree equals the accepted tree, replacing full re-measurement.
-            equivalences.append(gate)
             smoke = gate.get("smoke")
             if isinstance(smoke, dict) and smoke.get("path"):
                 extra.append(smoke["path"])
@@ -1695,14 +1681,7 @@ def _integration_artifacts(files: dict, manifest_path: Path) -> list[str]:
         gates[gate["target_soc"]] = gate
         for item in gate["collections"].values():
             extra.extend(summary_dependency_paths(item["summary"]))
-    ff_reuse = any(
-        item.get("decision") == "fast_forward"
-        and item.get("evidence_reuse_eligible")
-        and item.get("smoke") is not None
-        and item.get("rebuild") is not None
-        for item in equivalences
-    )
-    if not ff_reuse and set(gates) != set(manifest["configuration"]["target_socs"]):
+    if set(gates) != set(manifest["configuration"]["target_socs"]):
         raise ValueError(
             "postprocess requires both full inventories on every target SoC"
         )
@@ -1863,15 +1842,15 @@ def _validate_checkpoint_summaries(stage, performance, manifest):
         )
         if saved_policy != frozen_policy:
             raise ValueError("performance summary policy differs from frozen manifest")
+        if stage.startswith("integration.performance.") and regressed_case_ids(saved):
+            raise ValueError(
+                "integrated performance has regressions requiring original-code routing"
+            )
         if (
             stage == "final.performance" or stage.startswith("integration.performance.")
         ) and saved.get("inconclusive_case_count", 0):
             raise ValueError(
                 "final performance has inconclusive cases requiring confirmation"
-            )
-        if stage.startswith("integration.performance.") and requires_routing(saved):
-            raise ValueError(
-                "integrated performance has regressions requiring original-code routing"
             )
 
 
@@ -2149,7 +2128,7 @@ def command_decision(args: argparse.Namespace) -> int:
 
 
 def command_structural_direction(args: argparse.Namespace) -> int:
-    """Upsert a structural-direction ledger entry (pursue_optimal cross-round obligation)."""
+    """Upsert a structural direction tracked across rounds."""
     state_path = args.state.resolve()
     with state_lock(state_path):
         state = read_json(state_path)
@@ -2394,13 +2373,7 @@ def _verify_stage_evidence(
                 check_runtime_handoff(name, paths, state)
         if record.get("performance"):
             recorded_performance(record)
-        if name == "phase.integration" and (
-            "schedule_policy" in state
-            or "code_review_skill" in state
-            or "experience_policy" in read_manifest(Path(state["manifest"]["path"]))["configuration"]
-            or policy(state.get("performance_effect_policy"))["id"]
-            == "confidence_effect_v1"
-        ):
+        if name == "phase.integration":
             check_phase_artifacts(
                 "integration",
                 [a["path"] for a in record.get("artifacts", [])],
@@ -2531,11 +2504,7 @@ def command_render(args: argparse.Namespace) -> int:
 
 
 def _check_structural_directions(state: dict, args: argparse.Namespace) -> None:
-    if not (
-        state.get("optimization_intent") == "pursue_optimal"
-        and args.status == "success"
-        and args.reason_code == "completed"
-    ):
+    if args.status != "success" or args.reason_code != "completed":
         return
     unresolved = [
         d
@@ -2546,9 +2515,10 @@ def _check_structural_directions(state: dict, args: argparse.Namespace) -> None:
         return
     ids = ", ".join(f"{d.get('id')}[{d.get('status')}]" for d in unresolved)
     raise ValueError(
-        "pursue_optimal: cannot finish success/completed with unrealized structural directions: "
-        f"{ids}. Re-freeze a wider scope and re-attempt each blocked_by_scope/not_attempted "
-        "direction, or record it as realized / infeasible_evidenced / blocked_by_precision. "
+        "cannot finish success/completed with unrealized structural directions: "
+        f"{ids}. Address each direction within the user's authorized scope, "
+        "or record it as realized / "
+        "infeasible_evidenced / blocked_by_precision. "
         "If parking for a human decision, finish with "
         "--status awaiting_operator --reason-code structural_headroom_unrealized."
     )
@@ -2597,6 +2567,7 @@ def _check_phase_completion(state: dict, args: argparse.Namespace) -> None:
                 path = Path(artifact["path"])
                 files.setdefault(path.name, path)
             check_code_review_report(manifest["configuration"], files, manifest_path)
+            _integration_artifacts(files, manifest_path)
             experience_artifacts(files, manifest_path)
 
 

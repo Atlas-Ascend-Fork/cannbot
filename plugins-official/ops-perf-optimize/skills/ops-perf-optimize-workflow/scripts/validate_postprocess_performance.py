@@ -33,7 +33,7 @@ from prepare_case_sets import (
     load_manifest,
     read_csv,
 )
-from summarize_performance_effects import requires_routing, summarize
+from summarize_performance_effects import classify_case, summarize
 from performance_effect_evidence import policy
 
 
@@ -244,6 +244,18 @@ def _validate_functional_evidence(
         }
 
 
+def regressed_case_ids(summary: dict) -> list[str]:
+    """Apply the fixed integration jitter threshold to each timed case."""
+    regressions = []
+    for row in summary["cases"]:
+        effect = classify_case(
+            row["case_id"], row["baseline_total_us"], row["candidate_total_us"]
+        )
+        if effect["classification"] == "effective_regression":
+            regressions.append(row["case_id"])
+    return regressions
+
+
 def _validate_collection(
     name: str,
     manifest: dict,
@@ -292,11 +304,7 @@ def _validate_collection(
         "candidate": identity(candidate),
         "collection": collection,
         "summary": summary,
-        "regressed_case_ids": [
-            row["case_id"]
-            for row in summary["cases"]
-            if row["classification"] == "effective_regression"
-        ],
+        "regressed_case_ids": regressed_case_ids(summary),
     }
     if name == "functional":
         _validate_functional_evidence(
@@ -351,7 +359,7 @@ def validate(
         )
         for name in ("functional", "performance")
     }
-    regressions = any(requires_routing(item["summary"]) for item in results.values())
+    regressions = any(item["regressed_case_ids"] for item in results.values())
     result = {
         "schema_version": 1,
         "manifest": identity(manifest_path),

@@ -38,7 +38,7 @@ OUTPUT_ARTIFACTS:
   <integration-safety-scope.json and source-isolation-integration.json, frozen before merge on the concurrent-change path>
   <integration-safety-gate.json and source/build/loaded-binary evidence>
   <before/after functional and performance full-inventory precision and profiling evidence on the concurrent-change path; expected-error rows have before/after semantic results rather than kernel time>
-  <postprocess-performance-SoC.json for every target SoC on the concurrent-change path>
+  <postprocess-performance-SoC.json for the run's target SoC>
   <actual integrated-root schedule runtime conformance gate with integration identity/full-scope postprocess chain when policy enabled>
   <regression-routing.md and guard/legacy boundary verification>
   <when EXPERIENCE_POLICY is enabled: local knowledge-reflux folder under $OUTPUT_DIR/integration/knowledge-reflux/ when REFINERY_ROOT is absent, or raw-material cards under the detected cann-refinery layout (yard/rough/ or rough/) when present>
@@ -47,7 +47,7 @@ OUTPUT_ARTIFACTS:
   <when EXPERIENCE_POLICY is enabled: knowledge-reflux.json binding the actual raw card, complete reviewed material and review by path/SHA; final card must preserve the full reviewed body>
   <VERIFY_REPORT.md and final integrated source identity>
 ACCEPTANCE:
-  <original invocation preserved; public API/constraints/dtypes have zero diff; safety gates pass; no edits to non-target chip-family implementations/dependencies; fast-forward path proves tree/blob identity, rebuild artifact SHA equality and full L0 smoke pass with an evidence-reuse list; concurrent-change path proves both full inventories pass strict/conditional precision and pass the frozen performance effect policy on every target SoC; regressed predicates execute original code and the final routed binary has been fully revalidated; no-op requires original-identity full coverage evidence; register the outputs selected by the frozen postprocessing options>
+  <original invocation preserved; public API/constraints/dtypes have zero diff; safety gates pass; no edits to non-target chip-family implementations/dependencies; fast-forward path proves tree/blob identity, rebuild artifact SHA equality and full L0 smoke pass with an evidence-reuse list; both full inventories pass strict/conditional precision and the integration gate on the run's target SoC; regressed predicates execute original code and the final routed binary has been fully revalidated; no-op requires original-identity full coverage evidence; register the outputs selected by the frozen postprocessing options>
 CONDITIONAL_SKILLS:
   <when CODE_REVIEW_SKILL is enabled: its frozen name and absolute path to the installed SKILL.md (skill_base = its parent directory)>
   <ascendc-mc2-best-practice for confirmed MC²/multi-rank input; CANN-Bench only when requested>

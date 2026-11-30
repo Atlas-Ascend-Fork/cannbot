@@ -125,20 +125,26 @@ def profiles(tmp_path, *, functional=(100, 100), performance=(100, 100)):
     return paths
 
 
-@pytest.mark.parametrize("values,decision", [((200, 10), "pass"), ((101, 101), "route_required")])
-def test_median_full_gate_uses_net_gain_and_keeps_regression_details(tmp_path, values, decision):
+@pytest.mark.parametrize("kind", ["functional", "performance"])
+@pytest.mark.parametrize(
+    "values,decision", [((104, 50), "route_required"), ((103, 103), "pass")]
+)
+def test_integration_alone_routes_regression_above_jitter(tmp_path, kind, values, decision):
     manifest, _ = fixture(tmp_path)
     value = json.loads(manifest.read_text())
     value["configuration"]["performance_effect_policy"] = {"id": "median_v1", "version": 1}
     dump(manifest, value)
-    paths = profiles(tmp_path, performance=values)
+    paths = profiles(tmp_path, **{kind: values})
     gate = validate(manifest, "Ascend950", paths)
     assert gate["decision"] == decision
     assert gate["policy_id"] == "median_v1"
-    assert "p1" in gate["collections"]["performance"]["regressed_case_ids"]
+    collection = gate["collections"][kind]
+    assert collection["regressed_case_ids"] == ([f"{kind[0]}1"] if decision == "route_required" else [])
     from workflow_state import _validate_checkpoint_summaries
-    summary = dump(tmp_path / "median-summary.json", gate["collections"]["performance"]["summary"])
+    summary = dump(tmp_path / "median-summary.json", collection["summary"])
     refs = {"round_summary": str(summary), "cumulative_summary": str(summary)}
+    _validate_checkpoint_summaries("round1.complete", refs, value)
+    _validate_checkpoint_summaries("final.performance", refs, value)
     if decision == "pass":
         _validate_checkpoint_summaries("integration.performance.Ascend950", refs, value)
     else:
