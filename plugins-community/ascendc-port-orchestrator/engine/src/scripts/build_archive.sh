@@ -47,16 +47,23 @@ NPU="0"
 WORKSPACE_MARKER=""
 DRY_RUN=0
 
+require_option_value() {
+    if [ $# -lt 2 ] || [ -z "$2" ] || [[ "$2" == --* ]] || [[ "$2" == -[a-zA-Z]* ]]; then
+        echo "[build_archive] ERROR: option $1 requires a non-empty value" >&2
+        exit 2
+    fi
+}
+
 while [ $# -gt 0 ]; do
     case "$1" in
-        --ssh-cmd)           SSH_CMD="$2"; shift 2;;
-        --remote-task)       REMOTE_TASK="$2"; shift 2;;
-        --build-cmd)         BUILD_CMD="$2"; shift 2;;
-        --op-slug)           OP_SLUG="$2"; shift 2;;
-        --soc)               SOC="$2"; shift 2;;
-        --lane)              LANE="$2"; shift 2;;
-        --npu)               NPU="$2"; shift 2;;
-        --workspace-marker)  WORKSPACE_MARKER="$2"; shift 2;;
+        --ssh-cmd)           require_option_value "$@"; SSH_CMD="$2"; shift 2;;
+        --remote-task)       require_option_value "$@"; REMOTE_TASK="$2"; shift 2;;
+        --build-cmd)         require_option_value "$@"; BUILD_CMD="$2"; shift 2;;
+        --op-slug)           require_option_value "$@"; OP_SLUG="$2"; shift 2;;
+        --soc)               require_option_value "$@"; SOC="$2"; shift 2;;
+        --lane)              require_option_value "$@"; LANE="$2"; shift 2;;
+        --npu)               require_option_value "$@"; NPU="$2"; shift 2;;
+        --workspace-marker)  require_option_value "$@"; WORKSPACE_MARKER="$2"; shift 2;;
         --dry-run)           DRY_RUN=1; shift;;
         *)                   echo "unknown arg: $1" >&2; exit 2;;
     esac
