@@ -368,27 +368,6 @@ def _skip_remeasure_if_marked(ctx: OrchestratorContext, truth_source):
     return multirank_o5_reconcile.try_skip_remeasure(ctx.workspace, ctx.op)
 
 
-def _dispatch_o5_runner_failed(
-    ctx: OrchestratorContext,
-    snap,
-    o5,
-    truth_source,
-) -> HandlerResult:
-    """Route an O5 RUNNER_FAILED verdict by truth source.
-
-    Multirank workspaces adopt fsm_finalize_coverage's infra-vs-algorithm split:
-    an infra failure that survived the bounded in-place retry is an EXTERNAL
-    resource problem (lane auto-allocation / probe / ssh) the worker cannot
-    fix — it pauses at await_user_decision instead of spawning a worker with
-    nothing to do. Non-multirank modes keep this module's legacy routing (always
-    await_worker): adopting the split there would change non-multirank behavior
-    (infra → pause instead of a worker respawn), which this wiring
-    deliberately does not do."""
-    if truth_source == "multirank":
-        return getattr(fsm_finalize_coverage, "_handle_o5_runner_failed")(ctx, snap, o5)
-    return _handle_o5_runner_failed(ctx, snap, o5)
-
-
 def _run_o5_verification(ctx: OrchestratorContext, runner):
     """Run the independent O5 verifier through the selected runner."""
     return phase_o5.post_verify_for_finalize(
