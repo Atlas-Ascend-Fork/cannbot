@@ -1,4 +1,4 @@
-# CANNBot 开发工作台
+# CANNBot工作台
 
 面向昇腾算子开发，提供工作流工作区、交互式初始化和会话管理。[安装指南](INSTALL.md) · [工作台用法](docs/workbench.md) · [算子开发示例](USAGE.md)
 

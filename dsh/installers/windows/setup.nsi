@@ -10,16 +10,17 @@ Unicode true
 ManifestDPIAware true
 RequestExecutionLevel user
 SetCompressor zlib
-Name "CANNBot开发工作台"
-Caption "CANNBot开发工作台 安装向导"
+Name "CANNBot工作台"
+Caption "CANNBot工作台 安装向导"
 OutFile "${OUTPUT}"
 InstallDir "$LOCALAPPDATA\Programs\CANNBot"
-BrandingText "CANNBot开发工作台"
+BrandingText "CANNBot工作台"
 ShowInstDetails show
 SetFont "Microsoft YaHei UI" 9
 !include MUI2.nsh
 !include nsDialogs.nsh
 !include FileFunc.nsh
+!include Win\COM.nsh
 !include LogicLib.nsh
 !include StrFunc.nsh
 ${StrStr}
@@ -31,7 +32,6 @@ ${StrStr}
 !define MUI_BGCOLOR FFFFFF
 !define MUI_TEXTCOLOR 242424
 !define MUI_INSTFILESPAGE_COLORS "242424 FFFFFF"
-!define MUI_ABORTWARNING
 !define MUI_CUSTOMFUNCTION_ABORT OnCancel
 
 Var Dialog
@@ -42,20 +42,20 @@ Var InstalledExe
 Var RunRoot
 Var Running
 Var Phase
-Var HostInstallStart
-Var PreparationStart
 Var Action
 Var PageState
 Var SetupStep
 Var FailureMessage
-Var LogButton
 Var LogPath
 Var StartupError
 Var StartTicks
 Var PowerShell
 Var WorkerHandle
 Var ProgressBar
+Var BusyBar
 Var ProgressLabel
+Var ActivityBox
+Var ActivitySize
 Var ExtractDirectory
 Var DisclosureText
 Var DisclosureBrowser
@@ -74,10 +74,10 @@ Page custom DirectoryShow DirectoryLeave
 Page custom SetupShow SetupLeave
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipInstFiles
 !insertmacro MUI_PAGE_INSTFILES
-!define MUI_FINISHPAGE_TITLE "CANNBot开发工作台安装完成"
-!define MUI_FINISHPAGE_TEXT "已安装 CANNBot开发工作台，可创建工作区或连接远程服务器。$\r$\n$\r$\n点击“完成”应用以下选项。"
+!define MUI_FINISHPAGE_TITLE "CANNBot工作台安装完成"
+!define MUI_FINISHPAGE_TEXT "已安装 CANNBot工作台，可创建工作区或连接远程服务器。$\r$\n$\r$\n点击“完成”应用以下选项。"
 !define MUI_FINISHPAGE_RUN
-!define MUI_FINISHPAGE_RUN_TEXT "启动 CANNBot开发工作台"
+!define MUI_FINISHPAGE_RUN_TEXT "启动 CANNBot工作台"
 !define MUI_FINISHPAGE_RUN_FUNCTION LaunchWorkbench
 !define MUI_FINISHPAGE_SHOWREADME
 !define MUI_FINISHPAGE_SHOWREADME_TEXT "创建桌面快捷方式"
@@ -126,6 +126,11 @@ Function .onInit
   StrCpy $PowerShell "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe"
   IfFileExists "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" 0 +2
     StrCpy $PowerShell "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
+FunctionEnd
+
+Function .onGUIEnd
+  ; Release the extraction directory before NSIS removes its temporary tree.
+  SetOutPath "$TEMP"
 FunctionEnd
 
 Function LoadWelcomeData
@@ -233,6 +238,9 @@ Function BootstrapShow
   ${NSD_CreateButton} 0 62u 66u 16u "查看日志"
   Pop $0
   ${NSD_OnClick} $0 ViewLog
+  StrCpy $PageState failed
+  GetDlgItem $0 $HWNDPARENT 2
+  SendMessage $0 ${WM_SETTEXT} 0 "STR:退出"
   GetDlgItem $0 $HWNDPARENT 1
   SendMessage $0 ${WM_SETTEXT} 0 "STR:重试"
   nsDialogs::Show
@@ -247,6 +255,9 @@ Function BootstrapLeave
 FunctionEnd
 
 Function WelcomeShow
+  StrCpy $PageState ""
+  GetDlgItem $0 $HWNDPARENT 2
+  SendMessage $0 ${WM_SETTEXT} 0 "STR:$(^CancelBtn)"
   !insertmacro MUI_HEADER_TEXT "欢迎安装 CANNBot" "基于开源的 harness 软件，接入 CANNBot 插件，$\r$\n一站式完成算子开发"
   nsDialogs::Create 1018
   Pop $Dialog
@@ -315,23 +326,26 @@ Function WelcomeLeave
 FunctionEnd
 
 Function DirectoryShow
+  StrCpy $PageState ""
+  GetDlgItem $0 $HWNDPARENT 2
+  SendMessage $0 ${WM_SETTEXT} 0 "STR:$(^CancelBtn)"
   !insertmacro MUI_HEADER_TEXT "安装位置" "确认安装方式及程序位置。"
   nsDialogs::Create 1018
   Pop $Dialog
   ${If} $ExistingExe != ""
-    ${NSD_CreateLabel} 0 0 100% 36u "检测到您已安装 DeepSeek Harness。$\r$\nCANNBot开发工作台将以插件的形式扩展现有 DeepSeek Harness 软件。"
+    ${NSD_CreateLabel} 0 0 100% 36u "检测到您已安装 DeepSeek Harness。$\r$\nCANNBot工作台将以插件的形式扩展现有 DeepSeek Harness 软件。"
     Pop $0
     ${NSD_CreateLabel} 0 48u 100% 12u "DeepSeek Harness 安装位置"
     Pop $0
     ${NSD_CreateText} 0 64u 100% 14u "$INSTDIR"
     Pop $DirectoryInput
     SendMessage $DirectoryInput ${EM_SETREADONLY} 1 0
-    ${NSD_CreateCheckbox} 0 105u 100% 26u "我同意在现有 DeepSeek Harness 中安装 CANNBot开发工作台插件"
+    ${NSD_CreateCheckbox} 0 105u 100% 26u "我同意在现有 DeepSeek Harness 中安装 CANNBot工作台插件"
     Pop $ExistingConsent
     ${NSD_SetState} $ExistingConsent $ExistingConsentValue
     ${NSD_OnClick} $ExistingConsent ExistingConsentChanged
   ${Else}
-    ${NSD_CreateLabel} 0 0 100% 42u "CANNBot开发工作台当前以 DeepSeek Harness 插件形式提供。$\r$\n下面将先下载安装 DeepSeek Harness，再接入 CANNBot 插件。$\r$\n请选择 DeepSeek Harness 的安装文件夹。"
+    ${NSD_CreateLabel} 0 0 100% 42u "CANNBot工作台当前以 DeepSeek Harness 插件形式提供。$\r$\n下面将先下载安装 DeepSeek Harness，再接入 CANNBot 插件。$\r$\n请选择 DeepSeek Harness 的安装文件夹。"
     Pop $0
     ${NSD_CreateLabel} 0 55u 100% 12u "目标文件夹"
     Pop $0
@@ -424,18 +438,25 @@ Function SetupShow
   !insertmacro MUI_HEADER_TEXT "安装环境检查" "第 1 步，共 3 步"
   nsDialogs::Create 1018
   Pop $Dialog
-  ${NSD_CreateLabel} 0 8u 100% 38u "正在检查本机环境…"
+  ${NSD_CreateLabel} 0 2u 100% 28u "正在检查本机环境…"
   Pop $ProgressLabel
-  nsDialogs::CreateControl "msctls_progress32" ${WS_CHILD}|${WS_VISIBLE} ${WS_EX_CLIENTEDGE} 0 50u 100% 10u ""
+  nsDialogs::CreateControl "msctls_progress32" ${WS_CHILD} ${WS_EX_CLIENTEDGE} 0 31u 100% 10u ""
   Pop $ProgressBar
   System::Call 'uxtheme::SetWindowTheme(p $ProgressBar, w "", w "")'
   SendMessage $ProgressBar ${PBM_SETRANGE32} 0 100
   SendMessage $ProgressBar ${PBM_SETBKCOLOR} 0 0xE2E2E2
   SendMessage $ProgressBar ${PBM_SETBARCOLOR} 0 0x251B8E
-  ${NSD_CreateButton} 0 78u 65u 17u "查看日志"
-  Pop $LogButton
-  ${NSD_OnClick} $LogButton ViewLog
-  ShowWindow $LogButton ${SW_HIDE}
+  ; PBS_MARQUEE is for commands and transfers without a measurable total.
+  nsDialogs::CreateControl "msctls_progress32" ${WS_CHILD}|${WS_VISIBLE}|0x08 ${WS_EX_CLIENTEDGE} 0 31u 100% 10u ""
+  Pop $BusyBar
+  System::Call 'uxtheme::SetWindowTheme(p $BusyBar, w "", w "")'
+  SendMessage $BusyBar ${PBM_SETBKCOLOR} 0 0xE2E2E2
+  SendMessage $BusyBar ${PBM_SETBARCOLOR} 0 0x251B8E
+  ; Negative heights are relative to the whole page. Subtract the top offset
+  ; and bottom margin so both ends of the native scrollbar remain visible.
+  nsDialogs::CreateControl "EDIT" ${WS_CHILD}|${WS_VISIBLE}|${WS_TABSTOP}|${WS_VSCROLL}|${ES_MULTILINE}|${ES_READONLY}|${ES_AUTOVSCROLL} ${WS_EX_CLIENTEDGE} 0 46u 100% -48u ""
+  Pop $ActivityBox
+  StrCpy $ActivitySize 0
   StrCpy $PageState busy
   GetDlgItem $0 $HWNDPARENT 1
   SendMessage $0 ${WM_SETTEXT} 0 "STR:检查中"
@@ -464,6 +485,66 @@ Function OpenSetupLog
   Return
 missing:
   MessageBox MB_ICONINFORMATION "暂时无法读取日志文件。"
+FunctionEnd
+
+; Show a bounded tail of the UTF-16 activity stream. The worker flushes each
+; record; sharing the file lets the viewer read while a command is still running.
+Function RefreshActivity
+  System::Call 'kernel32::CreateFileW(w "$RunRoot\activity.log", i 0x80000000, i 7, p 0, i 3, i 0, p 0) p .r0'
+  ${If} $0 == -1
+    Return
+  ${EndIf}
+  System::Call 'kernel32::GetFileSize(p r0, p 0) i .r1'
+  ${If} $1 <= 2
+  ${OrIf} $1 == $ActivitySize
+    Goto closeActivity
+  ${EndIf}
+  ; Do not move the viewport or overwrite a selection while the user reads or copies.
+  SendMessage $ActivityBox ${EM_GETSEL} 0 0 $2
+  IntOp $3 $2 & 0xFFFF
+  IntOp $2 $2 >> 16
+  ${If} $2 != $3
+    Goto closeActivity
+  ${EndIf}
+  System::Call '*(i 28, i 7, i 0, i 0, i 0, i 0, i 0) p .r2'
+  System::Call 'user32::GetScrollInfo(p $ActivityBox, i 1, p r2) i .r3'
+  System::Call '*$2(i, i, i, i .r4, i .r5, i .r6)'
+  System::Free $2
+  IntOp $6 $6 + $5
+  ${If} $3 != 0
+  ${AndIf} $5 > 0
+  ${AndIf} $6 <= $4
+    Goto closeActivity
+  ${EndIf}
+  StrCpy $2 2 ; skip the BOM
+  ${If} $1 > 32770
+    IntOp $2 $1 - 32768
+  ${EndIf}
+  System::Call 'kernel32::SetFilePointer(p r0, i r2, p 0, i 0) i .r3'
+  IntOp $4 $1 - $2
+  IntOp $5 $4 + 2
+  System::Alloc $5
+  Pop $5
+  System::Call 'kernel32::ReadFile(p r0, p r5, i r4, *i .r6, p 0) i .r3'
+  ${If} $3 != 0
+  ${AndIf} $6 == $4
+    IntOp $7 $5 + $6
+    System::Call '*$7(&i2 0)'
+    StrCpy $7 $5
+    ${If} $2 > 2
+      System::Call 'shlwapi::StrChrW(p r5, i 10) p .r8'
+      ${If} $8 != 0
+        IntOp $7 $8 + 2
+      ${EndIf}
+    ${EndIf}
+    SendMessage $ActivityBox ${WM_SETTEXT} 0 $7
+    SendMessage $ActivityBox ${EM_SETSEL} 0x7FFFFFFF 0x7FFFFFFF
+    SendMessage $ActivityBox ${EM_SCROLLCARET} 0 0
+    StrCpy $ActivitySize $1
+  ${EndIf}
+  System::Free $5
+closeActivity:
+  System::Call 'kernel32::CloseHandle(p r0)'
 FunctionEnd
 
 Function SetupLeave
@@ -500,25 +581,26 @@ Function StartWorker
   StrCpy $Phase ""
   StrCpy $WorkerHandle 0
   StrCpy $StartTicks 0
+  GetDlgItem $0 $HWNDPARENT 2
+  SendMessage $0 ${WM_SETTEXT} 0 "STR:$(^CancelBtn)"
   GetDlgItem $0 $HWNDPARENT 1
   EnableWindow $0 0
   GetDlgItem $0 $HWNDPARENT 3
   EnableWindow $0 0
-  ShowWindow $LogButton ${SW_HIDE}
+  ShowWindow $ProgressBar ${SW_HIDE}
+  ShowWindow $BusyBar ${SW_SHOW}
+  SendMessage $BusyBar ${PBM_SETMARQUEE} 1 45
   ${If} $Action == "Apply"
     StrCpy $SetupStep 3
-    !insertmacro MUI_HEADER_TEXT "安装 CANNBot 开发工作台" "第 3 步，共 3 步"
+    !insertmacro MUI_HEADER_TEXT "安装 CANNBot工作台" "第 3 步，共 3 步"
     GetDlgItem $0 $HWNDPARENT 1
     SendMessage $0 ${WM_SETTEXT} 0 "STR:安装中"
-    SendMessage $ProgressBar ${PBM_SETPOS} 75 0
     ${NSD_SetText} $ProgressLabel "正在复核运行环境…"
   ${Else}
     StrCpy $SetupStep 1
-    StrCpy $PreparationStart ""
     !insertmacro MUI_HEADER_TEXT "安装环境检查" "第 1 步，共 3 步"
     GetDlgItem $0 $HWNDPARENT 1
     SendMessage $0 ${WM_SETTEXT} 0 "STR:检查中"
-    SendMessage $ProgressBar ${PBM_SETPOS} 0 0
     ${NSD_SetText} $ProgressLabel "正在检查本机环境…"
   ${EndIf}
   ${If} $RunRoot == ""
@@ -541,30 +623,30 @@ Function StartWorker
   ClearErrors
   Exec '"$PowerShell" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$PLUGINSDIR\package\installers\windows\setup-worker.ps1" -RunRoot "$RunRoot" -InstallDirectory "$INSTDIR" -Action $Action'
   IfErrors launchFailed
-  StrCpy $HostInstallStart ""
   StrCpy $Running 1
   ${NSD_CreateTimer} PollWorker 250
   Return
 directoryFailed:
   StrCpy $RunRoot ""
   StrCpy $LogPath "$PLUGINSDIR\startup.log"
-  StrCpy $0 "无法写入安装日志。请确认当前用户可写入以下任一目录后重新检查：$\r$\n$LOCALAPPDATA\CANNBot\Installer$\r$\n$TEMP\CANNBot\Installer"
+  StrCpy $0 "无法写入安装日志。请确认当前用户可写入以下任一目录后重试：$\r$\n$LOCALAPPDATA\CANNBot\Installer$\r$\n$TEMP\CANNBot\Installer"
   FileOpen $1 $LogPath w
   FileWriteUTF16LE /BOM $1 "$0"
   FileClose $1
   Call ShowFailure
   Return
 launchFailed:
-  StrCpy $0 "无法启动安装程序。请确认 Windows PowerShell 可以运行，然后重新检查。"
+  StrCpy $0 "无法启动安装程序。请确认 Windows PowerShell 可以运行，然后重试。"
   Call LogWorkerFailure
   Call ShowFailure
   Return
 stateLocked:
-  StrCpy $0 "上一次检查的临时文件仍被占用。请关闭占用该目录的程序，再点击“重新检查”。"
+  StrCpy $0 "上一次检查的临时文件仍被占用。请关闭占用该目录的程序，再点击“重试”。"
   Call ShowFailure
 FunctionEnd
 
 Function PollWorker
+  Call RefreshActivity
   ReadINIStr $Phase "$RunRoot\progress.json.ini" "setup" "phase"
   Call UpdateProgress
   IfFileExists "$RunRoot\result.ini" workerDone
@@ -585,7 +667,7 @@ Function PollWorker
 workerStopped:
   IfFileExists "$RunRoot\result.ini" workerDone
   Call StopPolling
-  StrCpy $0 "安装程序意外退出。请确认 Windows PowerShell 可以运行，然后重新检查。"
+  StrCpy $0 "安装程序意外退出。请确认 Windows PowerShell 可以运行，然后重试。"
   Call LogWorkerFailure
   Call ShowFailure
   Return
@@ -601,6 +683,8 @@ workerDone:
     StrCpy $Action Apply
     Call StartWorker
   ${Else}
+    ShowWindow $BusyBar ${SW_HIDE}
+    ShowWindow $ProgressBar ${SW_SHOW}
     SendMessage $ProgressBar ${PBM_SETPOS} 100 0
     ReadINIStr $InstalledExe "$RunRoot\result.ini" "setup" "executable"
     StrCpy $PageState complete
@@ -611,6 +695,7 @@ workerDone:
 FunctionEnd
 
 Function StopPolling
+  SendMessage $BusyBar ${PBM_SETMARQUEE} 0 0
   ${NSD_KillTimer} PollWorker
   StrCpy $Running 0
   ${If} $WorkerHandle != 0
@@ -621,16 +706,18 @@ FunctionEnd
 
 Function ShowFailure
   StrCpy $FailureMessage $0
+  SendMessage $BusyBar ${PBM_SETMARQUEE} 0 0
   ${NSD_SetText} $ProgressLabel "$0"
   StrCpy $PageState failed
   GetDlgItem $0 $HWNDPARENT 1
-  SendMessage $0 ${WM_SETTEXT} 0 "STR:重新检查"
+  SendMessage $0 ${WM_SETTEXT} 0 "STR:重试"
   EnableWindow $0 1
   SendMessage $HWNDPARENT ${WM_NEXTDLGCTL} $0 1
   GetDlgItem $0 $HWNDPARENT 3
   EnableWindow $0 1
-  IfFileExists "$LogPath" 0 +2
-    ShowWindow $LogButton ${SW_SHOW}
+  GetDlgItem $0 $HWNDPARENT 2
+  SendMessage $0 ${WM_SETTEXT} 0 "STR:退出"
+  EnableWindow $0 1
   Call ShowFailureDialog
 FunctionEnd
 
@@ -643,18 +730,19 @@ Function ShowFailureDialog
     StrCpy $0 "工作台安装未完成"
   ${EndIf}
   ; The task dialog owns neither its text buffers nor its custom button array.
-  System::Call '*(&w16 "重新检查") p .r1'
+  System::Call '*(&w16 "重试") p .r1'
   System::Call '*(&w16 "查看日志") p .r2'
   System::Call '*(&w32 r0) p .r3'
   System::Call '*(&w${NSIS_MAX_STRLEN} "$FailureMessage") p .r4'
-  System::Call '*(&w32 "CANNBot 开发工作台") p .R1'
-  ; IDRETRY = 4. The second button is available only when a log exists.
-  System::Call '*(i 4, p r1, i 1001, p r2) p .r5'
-  StrCpy $6 1
+  System::Call '*(&w32 "CANNBot工作台") p .R1'
+  ; Retry and Exit are always available. Offer the diagnostic log on errors.
+  System::Call '*(&w16 "退出") p .R2'
+  System::Call '*(i 4, p r1, i 1002, p R2, i 1001, p r2) p .r5'
+  StrCpy $6 2
   IfFileExists "$LogPath" 0 +2
-    StrCpy $6 2
-  ; TASKDIALOGCONFIG: owner-relative modal, standard Close button and warning icon.
-  System::Call '*(i 0, p $HWNDPARENT, p 0, i 0x1008, i 0x20, p R1, p 65535, p r3, p r4, \
+    StrCpy $6 3
+  ; TASKDIALOGCONFIG: owner-relative modal with warning icon. Esc dismisses it.
+  System::Call '*(i 0, p $HWNDPARENT, p 0, i 0x1008, i 0, p R1, p 65535, p r3, p r4, \
     i r6, p r5, i 4, i 0, p 0, i 0, p 0, p 0, p 0, p 0, p 0, p 0, p 0, p 0, i 0, &l .R0) p .r7'
   System::Call '*$7(i R0)' ; cbSize is the size of the complete structure.
   StrCpy $8 -1
@@ -662,6 +750,7 @@ Function ShowFailureDialog
   System::Call 'comctl32::TaskDialogIndirect(p r7, *i .r9, p 0, p 0) i .r8 ?r'
   Pop $6
   System::Free $7
+  System::Free $R2
   System::Free $R1
   System::Free $5
   System::Free $4
@@ -670,13 +759,22 @@ Function ShowFailureDialog
   System::Free $1
   ${If} $6 == "error"
   ${OrIf} $8 != 0
-    MessageBox MB_OK|MB_ICONEXCLAMATION "$0$\r$\n$\r$\n$FailureMessage"
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$0$\r$\n$\r$\n$FailureMessage" IDRETRY retry
+    Goto exitSetup
   ${ElseIf} $9 == 4
-    ; Retry after this modal and any current page-leave callback have returned.
-    System::Call 'user32::PostMessageW(p $HWNDPARENT, i ${WM_COMMAND}, p 1, p 0)'
+    Goto retry
   ${ElseIf} $9 == 1001
     Call OpenSetupLog
+  ${ElseIf} $9 == 1002
+    Goto exitSetup
   ${EndIf}
+  Return
+retry:
+  ; Navigate after this modal and any current page-leave callback have returned.
+  System::Call 'user32::PostMessageW(p $HWNDPARENT, i ${WM_COMMAND}, p 1, p 0)'
+  Return
+exitSetup:
+  System::Call 'user32::PostMessageW(p $HWNDPARENT, i ${WM_COMMAND}, p 2, p 0)'
 FunctionEnd
 
 Function LogWorkerFailure
@@ -691,31 +789,31 @@ FunctionEnd
 Function ExplainFailure
   ReadINIStr $1 "$RunRoot\result.ini" "setup" "error"
   ${If} $1 == "DSH_RUNNING"
-    StrCpy $0 "DeepSeek Harness 仍在运行。$\r$\n$\r$\n请先保存工作，在任务栏右下角右键单击 DeepSeek Harness 图标，选择“退出”。退出后点击“重新检查”。"
+    StrCpy $0 "DeepSeek Harness 仍在运行。$\r$\n$\r$\n请先保存工作，在任务栏右下角右键单击 DeepSeek Harness 图标，选择“退出”。退出后点击“重试”。"
   ${ElseIf} $1 == "DISK_FULL"
-    StrCpy $0 "用户配置所在磁盘的可用空间不足。请释放磁盘空间，然后重新检查。"
+    StrCpy $0 "用户配置所在磁盘的可用空间不足。请释放磁盘空间，然后重试。"
   ${ElseIf} $1 == "WINDOWS_X64"
     StrCpy $0 "当前系统不支持此安装包。请在 64 位 Windows 上运行安装向导。"
   ${ElseIf} $1 == "LOW_INTEGRITY"
     StrCpy $0 "Windows 当前以受限权限运行此向导，无法写入安装所需目录。请关闭向导，通过组织批准的软件分发渠道获取安装包，再从普通用户桌面会话启动。"
   ${ElseIf} $1 == "INCOMPATIBLE_DSH"
-    StrCpy $0 "当前 DeepSeek Harness 版本与插件不兼容。请安装受支持的版本，然后重新检查。"
+    StrCpy $0 "当前 DeepSeek Harness 版本与插件不兼容。请安装受支持的版本，然后重试。"
   ${ElseIf} $1 == "PREPARE_AGAIN"
-    StrCpy $0 "本机安装状态或已下载的文件发生变化。请点击“重新检查”更新安装准备。"
+    StrCpy $0 "本机安装状态或已下载的文件发生变化。请点击“重试”更新安装准备。"
   ${ElseIf} $1 == "CANCELLED"
     ${If} $Phase == "host-open"
-      StrCpy $0 "已取消等待。请退出 DeepSeek Harness 后点击“重新检查”，继续安装 CANNBot。"
+      StrCpy $0 "已取消等待。请退出 DeepSeek Harness 后点击“重试”，继续安装 CANNBot。"
     ${Else}
-      StrCpy $0 "已取消下载。点击“重新检查”可再次下载。"
+      StrCpy $0 "已取消下载。点击“重试”可再次下载。"
     ${EndIf}
   ${ElseIf} $Phase == "directory"
     StrCpy $0 "无法写入安装位置 $INSTDIR。请返回上一步选择当前用户有写权限的文件夹。"
   ${ElseIf} $Phase == "profile-directory"
-    StrCpy $0 "无法写入当前用户的工作台配置目录。请在日志中查看具体路径，确认该目录可写后重新检查。"
+    StrCpy $0 "无法写入当前用户的工作台配置目录。请在日志中查看具体路径，确认该目录可写后重试。"
   ${ElseIf} $Phase == "measure"
-    StrCpy $0 "无法读取已下载的安装文件。请点击“查看日志”确认对应的文件或目录可读，然后重新检查。"
+    StrCpy $0 "无法读取已下载的安装文件。请点击“查看日志”确认对应的文件或目录可读，然后重试。"
   ${ElseIf} $Phase == "capacity"
-    StrCpy $0 "无法检查剩余磁盘空间。请确认用户配置所在磁盘可用，然后重新检查。"
+    StrCpy $0 "无法检查剩余磁盘空间。请确认用户配置所在磁盘可用，然后重试。"
   ${ElseIf} $Phase == "profile-check"
     StrCpy $0 "无法读取或更新桌面配置。请检查配置文件格式和写权限，具体路径见日志。"
   ${ElseIf} $Phase == "packages"
@@ -723,17 +821,17 @@ Function ExplainFailure
   ${OrIf} $Phase == "client-download"
   ${OrIf} $Phase == "npm-download"
   ${OrIf} $Phase == "npm-extract"
-    StrCpy $0 "未能备齐安装文件。请检查网络或代理设置、临时目录的可用空间，然后重新检查。"
+    StrCpy $0 "未能备齐安装文件。请检查网络或代理设置、临时目录的可用空间，然后重试。"
   ${ElseIf} $Phase == "install"
   ${OrIf} $Phase == "host-wizard"
   ${OrIf} $Phase == "host-check"
-    StrCpy $0 "未能在所选目录完成 DeepSeek Harness 安装。请查看日志中的原因，处理后点击“重新检查”。"
+    StrCpy $0 "未能在所选目录完成 DeepSeek Harness 安装。请查看日志中的原因，处理后点击“重试”。"
   ${ElseIf} $Phase == "profile"
-    StrCpy $0 "无法创建桌面配置。请确认用户配置目录可以写入，然后点击“重新检查”。"
+    StrCpy $0 "无法创建桌面配置。请确认用户配置目录可以写入，然后点击“重试”。"
   ${ElseIf} $Phase == "plugin"
-    StrCpy $0 "无法启用 CANNBot 工作台或保存安装记录。请确认 DeepSeek Harness 已退出，用户配置目录可以写入，然后点击“重新检查”。"
+    StrCpy $0 "无法启用 CANNBot 工作台或保存安装记录。请确认 DeepSeek Harness 已退出，用户配置目录可以写入，然后点击“重试”。"
   ${Else}
-    StrCpy $0 "未能完成当前步骤。请查看日志中的具体原因，处理后点击“重新检查”。"
+    StrCpy $0 "未能完成当前步骤。请查看日志中的具体原因，处理后点击“重试”。"
   ${EndIf}
 FunctionEnd
 
@@ -747,21 +845,20 @@ Function UpdateProgress
     ${OrIf} $Phase == "measure"
     ${OrIf} $Phase == "capacity"
       StrCpy $SetupStep 2
-      System::Call 'kernel32::GetTickCount() i .r2'
-      StrCpy $PreparationStart $2
       !insertmacro MUI_HEADER_TEXT "准备安装文件" "第 2 步，共 3 步"
       GetDlgItem $0 $HWNDPARENT 1
       SendMessage $0 ${WM_SETTEXT} 0 "STR:准备中"
     ${EndIf}
   ${EndIf}
-  ${If} $Phase == "directory"
+  StrCpy $1 -1 ; a percentage is valid only when the current file size is known
+  ${If} $Phase == "detect"
+    StrCpy $0 "正在检查本机环境…"
+  ${ElseIf} $Phase == "directory"
   ${OrIf} $Phase == "profile-directory"
   ${OrIf} $Phase == "profile-check"
     StrCpy $0 "正在检查安装目录和桌面配置…"
-    StrCpy $1 8
   ${ElseIf} $Phase == "version"
     StrCpy $0 "正在检查 DeepSeek Harness 版本…"
-    StrCpy $1 12
   ${ElseIf} $Phase == "download"
   ${OrIf} $Phase == "client-download"
   ${OrIf} $Phase == "npm-download"
@@ -769,15 +866,15 @@ Function UpdateProgress
     ReadINIStr $3 "$RunRoot\progress.json.ini" "setup" "percent"
     ${If} $Phase == "download"
       StrCpy $0 "正在下载 DeepSeek Harness"
-      IntOp $1 $3 / 2
-      IntOp $1 $1 + 15
     ${ElseIf} $Phase == "client-download"
       StrCpy $0 "正在下载 CANNBot 工作台"
-      IntOp $1 $3 / 25
-      IntOp $1 $1 + 65
     ${Else}
       StrCpy $0 "正在下载 npm"
-      StrCpy $1 69
+    ${EndIf}
+    ${If} $3 != ""
+    ${AndIf} $3 >= 0
+      StrCpy $1 $3
+      StrCpy $0 "$0　当前文件 $3%"
     ${EndIf}
     ${If} $2 != ""
       StrCpy $0 "$0$\r$\n已下载 $2"
@@ -790,55 +887,46 @@ Function UpdateProgress
     ${EndIf}
   ${ElseIf} $Phase == "npm-extract"
     StrCpy $0 "正在解包 npm…"
-    StrCpy $1 69
   ${ElseIf} $Phase == "packages"
-    System::Call 'kernel32::GetTickCount() i .r2'
-    IntOp $3 $2 - $PreparationStart
-    IntOp $3 $3 / 1000
-    StrCpy $0 "正在解析并安装 CANNBot 工作台依赖…$\r$\n准备阶段已用 $3 秒"
-    StrCpy $1 70
+    StrCpy $0 "正在解析并安装 CANNBot 工作台依赖…"
   ${ElseIf} $Phase == "measure"
     StrCpy $0 "正在统计已下载文件的大小…"
-    StrCpy $1 72
   ${ElseIf} $Phase == "capacity"
     StrCpy $0 "正在确认安装所需空间…"
-    StrCpy $1 74
   ${ElseIf} $Phase == "install"
-    System::Call 'kernel32::GetTickCount() i .r2'
-    ${If} $HostInstallStart == ""
-      StrCpy $HostInstallStart $2
-    ${EndIf}
-    IntOp $3 $2 - $HostInstallStart
-    IntOp $3 $3 / 1000
-    StrCpy $0 "正在安装 DeepSeek Harness，已用 $3 秒。$\r$\n安装目录：$INSTDIR"
-    StrCpy $1 80
+    StrCpy $0 "正在安装 DeepSeek Harness…$\r$\n安装目录：$INSTDIR"
   ${ElseIf} $Phase == "host-wizard"
     StrCpy $0 "已将所选目录传给 DeepSeek Harness。请在官方窗口中完成此版本要求的确认。"
-    StrCpy $1 80
   ${ElseIf} $Phase == "host-check"
     StrCpy $0 "正在确认 DeepSeek Harness 的安装结果…"
-    StrCpy $1 81
   ${ElseIf} $Phase == "host-open"
     StrCpy $0 "DeepSeek Harness 已安装并正在运行。请保存工作，在任务栏右下角右键单击其图标，选择“退出”。退出后将自动继续安装 CANNBot。"
-    StrCpy $1 83
   ${ElseIf} $Phase == "profile"
     StrCpy $0 "正在准备桌面配置…"
-    StrCpy $1 85
   ${ElseIf} $Phase == "plugin"
     StrCpy $0 "正在启用 CANNBot 工作台…"
-    StrCpy $1 90
   ${Else}
     Return
   ${EndIf}
-  ; Local checks run again before applying. Keep the overall progress monotonic.
-  SendMessage $ProgressBar ${PBM_GETPOS} 0 0 $2
-  ${If} $1 > $2
+  ${If} $1 >= 0
     SendMessage $ProgressBar ${PBM_SETPOS} $1 0
+    ShowWindow $BusyBar ${SW_HIDE}
+    ShowWindow $ProgressBar ${SW_SHOW}
+  ${Else}
+    ShowWindow $ProgressBar ${SW_HIDE}
+    ShowWindow $BusyBar ${SW_SHOW}
   ${EndIf}
   ${NSD_SetText} $ProgressLabel "$0"
 FunctionEnd
 
 Function OnCancel
+  ; A failed worker has already stopped. Exit directly from its error page.
+  ${If} $PageState == "failed"
+    Return
+  ${EndIf}
+  MessageBox MB_YESNO|MB_ICONQUESTION "确认取消安装 CANNBot工作台？" IDYES confirmed
+  Abort
+confirmed:
   ${If} $Running == 1
     ${If} $Phase == "download"
     ${OrIf} $Phase == "client-download"
@@ -870,5 +958,30 @@ Function CreateDesktopShortcut
   CopyFiles /SILENT "$PLUGINSDIR\package\installers\windows\setup-icon.ico" "$LOCALAPPDATA\CANNBot\cannbot.ico"
   ${GetParent} $InstalledExe $0
   SetOutPath $0
-  CreateShortcut "$DESKTOP\CANNBot开发工作台.lnk" "$InstalledExe" "" "$LOCALAPPDATA\CANNBot\cannbot.ico" 0 SW_SHOWNORMAL "" "CANNBot开发工作台"
+  ClearErrors
+  CreateShortcut "$DESKTOP\CANNBot工作台.lnk" "$InstalledExe" "" "$LOCALAPPDATA\CANNBot\cannbot.ico" 0 SW_SHOWNORMAL "" "CANNBot工作台"
+  IfErrors done
+  StrCpy $0 "$DESKTOP\CANNBot开发工作台.lnk"
+  IfFileExists "$0" 0 done
+  ; Only retire the old installer shortcut when it still opens this workbench.
+  !insertmacro ComHlpr_CreateInProcInstance ${CLSID_ShellLink} ${IID_IShellLink} r1 ""
+  ${If} $1 P<> 0
+    ${IUnknown::QueryInterface} $1 '("${IID_IPersistFile}",.r2)'
+    ${If} $2 P<> 0
+      ${IPersistFile::Load} $2 '(r0,0).r3'
+      ${If} $3 == 0
+        ${IShellLink::GetPath} $1 '(.r3,${NSIS_MAX_STRLEN},0,0)'
+        ${IShellLink::GetIconLocation} $1 '(.r4,${NSIS_MAX_STRLEN},.r5)'
+        ${IShellLink::GetArguments} $1 '(.r6,${NSIS_MAX_STRLEN})'
+        ${If} $3 == $InstalledExe
+        ${AndIf} $4 == "$LOCALAPPDATA\CANNBot\cannbot.ico"
+        ${AndIf} $6 == ""
+          Delete "$0"
+        ${EndIf}
+      ${EndIf}
+      ${IUnknown::Release} $2 ""
+    ${EndIf}
+    ${IUnknown::Release} $1 ""
+  ${EndIf}
+done:
 FunctionEnd

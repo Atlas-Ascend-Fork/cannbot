@@ -10,7 +10,7 @@
 -->
 
 <installer-gui-script minSpecVersion="2">
-  <title>CANNBot开发工作台</title>
+  <title>CANNBot工作台</title>
   <options customize="never" require-scripts="false"/>
   <domains enable_localSystem="false" enable_anywhere="false" enable_currentUserHome="true"/>
   <welcome file="welcome.html" mime-type="text/html"/>

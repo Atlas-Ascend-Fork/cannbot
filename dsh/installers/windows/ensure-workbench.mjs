@@ -82,8 +82,13 @@ function installOfficial(store, archive, manager = packageManager()) {
   const args = manager.kind === 'npm'
     ? ['install', '--prefix', store, '--ignore-scripts', '--legacy-peer-deps', '--omit=dev', '--no-audit', '--no-fund', '--no-update-notifier', '--install-strategy=hoisted', '--save-exact', `--registry=${registry}`, archive]
     : ['--dir', store, 'add', '--ignore-scripts', '--config.auto-install-peers=false', '--prod', '--save-exact', `--registry=${registry}`, archive]
+  const wizard = Boolean(process.env.CANNBOT_SETUP_PROGRESS_PATH)
+  if (wizard) {
+    if (manager.kind === 'npm') args.push('--loglevel=http')
+    console.log('> ' + [manager.kind, ...args].map(arg => /\s/.test(arg) ? `"${arg}"` : arg).join(' '))
+  }
   const result = spawnSync(process.execPath, [manager.cli, ...args], {
-    cwd: store, stdio: 'inherit', windowsHide: true,
+    cwd: store, stdio: wizard ? ['ignore', 'inherit', 1] : 'inherit', windowsHide: true,
     env: { ...process.env, PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH || ''}` },
   })
   if (result.error) throw result.error
@@ -97,7 +102,10 @@ function matchesRelease(staged, artifact) {
 // Stage a relocatable npm tree in the wizard's temporary directory. npm on
 // Windows creates relative command shims. No profile path is used here.
 export function prepareWorkbench(stage, archive, artifact, npmCli) {
-  if (existsSync(join(stage, 'package.json')) && matchesRelease(inspectWorkbench(stage), artifact) && existsSync(join(stage, 'ready'))) return
+  if (existsSync(join(stage, 'package.json')) && matchesRelease(inspectWorkbench(stage), artifact) && existsSync(join(stage, 'ready'))) {
+    if (process.env.CANNBOT_SETUP_PROGRESS_PATH) console.log('[setup] Reusing prepared CANNBot dependencies.')
+    return
+  }
   const temporary = mkdtempSync(join(dirname(stage), 'preparing-'))
   try {
     writeFileSync(join(temporary, 'package.json'), JSON.stringify({ name: 'cannbot-workbench-runtime', private: true }))

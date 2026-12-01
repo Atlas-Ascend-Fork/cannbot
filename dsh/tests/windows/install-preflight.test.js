@@ -35,6 +35,11 @@ function wizard(t, { installed = true, hostUrl } = {}) {
     'Add-Content $env:CALLS $Action',
     "if ($Action -eq 'download') { [IO.File]::WriteAllText((Join-Path $env:RELEASE_DIR 'client.tgz'), 'archive') }",
     "if ($Action -eq 'stage') {",
+    "  if ($env:HOLD_STAGE) {",
+    "    Write-Host ('npm ' + [char]0x4e0b + [char]0x8f7d)",
+    "    & cmd.exe /d /c echo npm-http-output",
+    "    while (Test-Path -LiteralPath $env:HOLD_STAGE) { Start-Sleep -Milliseconds 50 }",
+    "  }",
     "  if ($env:FAIL_STAGE) { exit 2 }",
     "  [void][IO.Directory]::CreateDirectory((Join-Path $env:RELEASE_DIR 'workbench'))",
     "  [IO.File]::WriteAllText((Join-Path $env:RELEASE_DIR 'workbench/ready'), 'fixture')",
@@ -44,7 +49,7 @@ function wizard(t, { installed = true, hostUrl } = {}) {
   ].join('\n'))
   writeFileSync(join(runtime, 'provision.ps1'), "param($DshExecutable,$PluginArchive,$PluginVersion,$BuildId,$PreparedWorkbench)\nif (-not (Test-Path (Join-Path $PreparedWorkbench 'ready'))) {exit 1}\nAdd-Content $env:CALLS activate")
   const profile = join(home, 'profiles/desktop/package.json')
-  async function worker(action, { running = false, failStage = false, removeArchive = false } = {}) {
+  async function worker(action, { running = false, failStage = false, removeArchive = false, holdStage = '' } = {}) {
     const script = [
       "function Get-Process { param($Name,$ErrorAction) if ($env:RUNNING -or (Test-Path -LiteralPath (Join-Path $env:RELEASE_DIR 'host-open'))) { @{MainWindowHandle=0} } }",
       'function Get-ItemProperty { param($Path,$ErrorAction) }',
@@ -53,14 +58,38 @@ function wizard(t, { installed = true, hostUrl } = {}) {
     ].join('\n')
     const proc = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], {
       windowsHide: true, timeout: 20000, stdio: 'ignore',
-      env: { ...process.env, LOCALAPPDATA: root, ProgramFiles: root, 'ProgramFiles(x86)': root, WORKER: join(runtime, 'setup-worker.ps1'), DSH_HOME: home, RELEASE_DIR: release, CALLS: calls, RUNROOT: run, TARGET: target, ACTION: action, RUNNING: running ? '1' : '', FAIL_STAGE: failStage ? '1' : '', REMOVE_ARCHIVE: removeArchive ? '1' : '' },
+      env: { ...process.env, LOCALAPPDATA: root, ProgramFiles: root, 'ProgramFiles(x86)': root, WORKER: join(runtime, 'setup-worker.ps1'), DSH_HOME: home, RELEASE_DIR: release, CALLS: calls, RUNROOT: run, TARGET: target, ACTION: action, RUNNING: running ? '1' : '', FAIL_STAGE: failStage ? '1' : '', REMOVE_ARCHIVE: removeArchive ? '1' : '', HOLD_STAGE: holdStage },
     })
     const [status] = await once(proc, 'close')
     const outcome = readFileSync(join(run, 'result.ini'), 'utf16le')
     return { status, outcome, log: readFileSync(join(run, 'installation.log'), 'utf8') }
   }
-  return { worker, profile, home, calls, release, progress: join(run, 'progress.json'), plan: join(release, 'prepared.json') }
+  return { worker, profile, home, calls, release, activity: join(run, 'activity.log'), progress: join(run, 'progress.json'), plan: join(release, 'prepared.json') }
 }
+
+test('the running worker streams PowerShell and native output before completion and keeps the log through Apply', windows, async t => {
+  const setup = wizard(t)
+  const holdStage = join(setup.release, 'pause-stage')
+  writeFileSync(holdStage, '')
+  const preparing = setup.worker('Prepare', { holdStage })
+  let activity = ''
+  try {
+    const deadline = Date.now() + 12000
+    while (Date.now() < deadline && !activity.includes('npm-http-output')) {
+      await delay(75)
+      if (existsSync(setup.activity)) activity = readFileSync(setup.activity, 'utf16le')
+    }
+    assert.match(activity, /> release\.ps1 -Action stage[\s\S]*npm 下载[\s\S]*npm-http-output/)
+    assert.equal(existsSync(setup.plan), false)
+  } finally {
+    rmSync(holdStage, { force: true })
+    const result = await preparing
+    assert.equal(result.status, 0, result.log)
+  }
+  const result = await setup.worker('Apply')
+  assert.equal(result.status, 0, result.log)
+  assert.match(readFileSync(setup.activity, 'utf16le'), /> install-all.ps1 -Action Prepare[\s\S]*> install-all.ps1 -Action Apply[\s\S]*> provision.ps1/)
+})
 
 test('preparation counts deeply nested workflow files in the profile space requirement', windows, async t => {
   const setup = wizard(t)
@@ -202,11 +231,14 @@ test('one start action runs the environment check, prepares the downloads and th
   assert.match(poll, /If\} \$Action == "Prepare"\s+StrCpy \$Action Apply\s+Call StartWorker/)
 })
 
-test('a blocking error opens one owned dialog with instructions, retry and optional log access', () => {
+test('a blocking error offers retry, direct exit and optional diagnostics, with no extra controls above the log', () => {
   const source = readFileSync(new URL('setup.nsi', scripts), 'utf8')
   const handler = name => source.match(new RegExp('Function ' + name + '\\r?\\n([^]*?)FunctionEnd'))[1]
   assert.match(handler('ShowFailure'), /Call ShowFailureDialog/)
-  assert.match(handler('ExplainFailure'), /DSH_RUNNING[^]*?仍在运行[^]*?保存工作[^]*?退出[^]*?重新检查/)
+  assert.match(handler('ExplainFailure'), /DSH_RUNNING[^]*?仍在运行[^]*?保存工作[^]*?退出[^]*?重试/)
+  assert.doesNotMatch(handler('SetupShow'), /安装日志|查看完整日志|NSD_CreateButton/)
+  assert.match(handler('ShowFailure'), /STR:退出/)
+  assert.match(handler('OnCancel'), /\$PageState == "failed"\s+Return/)
   assert.match(handler('ShowFailureDialog'), /TaskDialogIndirect/)
   assert.match(handler('ShowFailureDialog'), /ElseIf\} \$9 == 1001\s+Call OpenSetupLog/)
   assert.match(handler('ViewLog'), /Call OpenSetupLog/)

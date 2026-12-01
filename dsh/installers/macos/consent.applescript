@@ -13,7 +13,7 @@ on run args
     end repeat
     repeat
         activate
-        set choice to button returned of (display dialog "点击“同意并安装”表示您同意用户协议，并已阅读隐私政策和开源软件声明。" with title "CANNBot开发工作台" buttons {"取消", "查看文件", "同意并安装"} default button "查看文件" cancel button "取消")
+        set choice to button returned of (display dialog "点击“同意并安装”表示您同意用户协议，并已阅读隐私政策和开源软件声明。" with title "CANNBot工作台" buttons {"取消", "查看文件", "同意并安装"} default button "查看文件" cancel button "取消")
         if choice is "同意并安装" then return
         set selection to choose from list labels with title "协议与声明" with prompt "选择需要阅读的文件"
         if selection is not false then

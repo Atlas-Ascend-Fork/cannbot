@@ -50,7 +50,7 @@ function Report-Setup([string]$Phase, [long]$Received = 0, [long]$Total = 0, [do
         catch { if ($attempt -eq 5) { throw }; Start-Sleep -Milliseconds 20 }
     }
     # NSIS reads Unicode INI snapshots without interpreting console output.
-    $percent = if ($Total -gt 0) { [Math]::Min(100, [int](100 * $Received / $Total)) } else { -1 }
+    $percent = if ($Total -gt 0) { [Math]::Min(100, [Math]::Floor(100.0 * $Received / $Total)) } else { -1 }
     $metrics = ''
     if ($Received -gt 0) {
         $metrics = '{0:N1} MB' -f ($Received / 1MB)

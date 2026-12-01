@@ -1,6 +1,6 @@
 开源软件声明
 
-CANNBot开发工作台使用开源 DeepSeek Harness，权利人为 DeepSeek，其源码采用 MIT 许可证。首次安装时，安装器从官方渠道获取 DeepSeek Harness。已安装兼容版本时，安装器在所选 profile 中添加 CANNBot。Windows 官方安装向导如有协议确认，由您自行阅读并确认。
+CANNBot工作台使用开源 DeepSeek Harness，权利人为 DeepSeek，其源码采用 MIT 许可证。首次安装时，安装器从官方渠道获取 DeepSeek Harness。已安装兼容版本时，安装器在所选 profile 中添加 CANNBot。Windows 官方安装向导如有协议确认，由您自行阅读并确认。
 
 官方源码：https://github.com/deepseek-ai/deepseek-harness
 MIT 许可证：https://github.com/deepseek-ai/deepseek-harness/blob/main/LICENSE

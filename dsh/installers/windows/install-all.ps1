@@ -208,6 +208,7 @@ function Install-Dsh([string]$installerPath) {
         Assert-InstallDirectory $InstallDirectory
         $arguments += '/D=' + $InstallDirectory
     }
+    Say ("> {0} {1}" -f [IO.Path]::GetFileName($installerPath), ($arguments -join ' '))
     $exitCode = Invoke-OfficialInstaller $installerPath ($arguments -join ' ')
     Say "  installer exit code: $exitCode" DarkGray
     if ($exitCode -notin @(0, 3010)) { throw "Official installer was cancelled or failed (exit $exitCode)." }
@@ -311,10 +312,12 @@ if ($Action -ne 'Apply') {
     if ((-not $dshExe -or $Upgrade) -and -not [IO.File]::Exists($installer)) { $null = Download-Installer }
     if (-not [IO.File]::Exists($archive)) {
         Report-Setup 'client-download'
+        Say '> release.ps1 -Action download'
         & $releaseScript -Action download -DshExecutable $dshExe
         if ($LASTEXITCODE -ne 0) { Assert-DownloadActive; throw 'Client download failed.' }
     }
     Report-Setup 'packages'
+    Say '> release.ps1 -Action stage'
     & $releaseScript -Action stage -DshExecutable $dshExe
     if ($LASTEXITCODE -ne 0) { throw 'Could not prepare the client dependencies.' }
     Report-Setup 'measure'
@@ -351,6 +354,7 @@ Assert-DshClosed
 Report-Setup 'profile'
 if (-not (Ensure-Profile $dshExe)) { throw 'Cannot create the desktop profile.' }
 Report-Setup 'plugin'
+Say '> provision.ps1'
 & powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $provisionScript -DshExecutable $dshExe -PluginArchive $archive -PluginVersion $release.version -BuildId $release.buildId -PreparedWorkbench $stage
 if ($LASTEXITCODE -ne 0) { Assert-DshClosed; throw 'Could not activate the prepared workbench.' }
 & $releaseScript -Action receipt -DshExecutable $dshExe -HostVersion (Split-Path -Parent $profilePkg)

@@ -43,6 +43,8 @@ foreach($scriptPath in $env:TEST_INSTALLER,(Join-Path (Split-Path -Parent $env:T
   if($errors.Count){throw 'PowerShell parse failure'}
   foreach($statement in $ast.EndBlock.Statements){if($statement -is [Management.Automation.Language.FunctionDefinitionAst]){Invoke-Expression $statement.Extent.Text}}
 }
+$ProgressPath=$env:TEST_PROGRESS + '.nearly-complete'
+Report-Setup 'download' 999 1000
 $ProgressPath=$env:TEST_PROGRESS
 Receive-Installer $env:TEST_URL $env:TEST_TARGET
 `
@@ -62,6 +64,7 @@ Receive-Installer $env:TEST_URL $env:TEST_TARGET
   try { code = await new Promise((resolve, reject) => { child.on('error', reject); child.on('exit', resolve) }) }
   finally { clearInterval(poll); clearTimeout(deadline) }
   const final = JSON.parse(readFileSync(state, 'utf8'))
+  assert.match(readFileSync(state + '.nearly-complete.ini', 'utf16le'), /^percent=99\r?$/m)
   assert.ok(states.some(value => value.received > 0 && value.received < payload.length), 'live byte progress before completion')
   assert.ok(states.some(value => value.speed > 0), 'measured download speed')
   const downloading = states.filter(value => value.received > 0 && value.received < payload.length)
