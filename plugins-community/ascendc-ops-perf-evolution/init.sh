@@ -129,31 +129,46 @@ PLUGIN_ROOT="$SCRIPT_DIR"
 # Agents: use local agents/ directory (migrated with plugin)
 LOCAL_AGENT_ROOT="$PLUGIN_ROOT/agents"
 
+require_option_value() {
+    if [ $# -lt 2 ] || [ -z "$2" ] || [[ "$2" == -* ]]; then
+        err "Option '$1' requires a non-empty value." >&2
+        exit 1
+    fi
+}
+
+require_nonempty_optarg() {
+    local val="${1#*=}"
+    if [ -z "$val" ]; then
+        err "Option '${1%%=*}' requires a non-empty value." >&2
+        exit 1
+    fi
+}
+
 # --- Parse arguments first: --skills-repo / --knowledge-root must take effect before repo lookup ---
 while [ $# -gt 0 ]; do
     case "$1" in
         --help)             show_help; exit 0 ;;
         global|project)     LEVEL="$1"; shift ;;
         opencode|claude|trae|cursor|codearts) TOOL="$1"; shift ;;
-        --knowledge-root)   KNOWLEDGE_ROOT_ARG="$2"; shift 2 ;;
+        --knowledge-root)   require_option_value "$@"; KNOWLEDGE_ROOT_ARG="$2"; shift 2 ;;
         --knowledge-install) KNOWLEDGE_INSTALL=1; shift ;;
         --no-knowledge-install) KNOWLEDGE_INSTALL=0; shift ;;
-        --knowledge-installer) KNOWLEDGE_INSTALLER="$2"; shift 2 ;;
-        --knowledge-repo-url) KNOWLEDGE_REPO_URL="$2"; shift 2 ;;
+        --knowledge-installer) require_option_value "$@"; KNOWLEDGE_INSTALLER="$2"; shift 2 ;;
+        --knowledge-repo-url) require_option_value "$@"; KNOWLEDGE_REPO_URL="$2"; shift 2 ;;
         --skills-install)   SKILLS_INSTALL=1; shift ;;
         --no-skills-install) SKILLS_INSTALL=0; shift ;;
-        --skills-url)       SKILLS_URL="$2"; shift 2 ;;
-        --skills-dir)       SKILLS_DIR="$2"; shift 2 ;;
-        --skills-repo)      SKILLS_REPO_ARG="$2"; shift 2 ;;
+        --skills-url)       require_option_value "$@"; SKILLS_URL="$2"; shift 2 ;;
+        --skills-dir)       require_option_value "$@"; SKILLS_DIR="$2"; shift 2 ;;
+        --skills-repo)      require_option_value "$@"; SKILLS_REPO_ARG="$2"; shift 2 ;;
         --offline)          SKILLS_INSTALL=0; KNOWLEDGE_INSTALL=0; shift ;;
-        --project)          PROJECT_ROOT_ARG="$2"; shift 2 ;;
-        --knowledge-root=*) KNOWLEDGE_ROOT_ARG="${1#*=}"; shift ;;
-        --knowledge-installer=*) KNOWLEDGE_INSTALLER="${1#*=}"; shift ;;
-        --knowledge-repo-url=*) KNOWLEDGE_REPO_URL="${1#*=}"; shift ;;
-        --skills-url=*)     SKILLS_URL="${1#*=}"; shift ;;
-        --skills-dir=*)     SKILLS_DIR="${1#*=}"; shift ;;
-        --skills-repo=*)    SKILLS_REPO_ARG="${1#*=}"; shift ;;
-        --project=*)        PROJECT_ROOT_ARG="${1#*=}"; shift ;;
+        --project)          require_option_value "$@"; PROJECT_ROOT_ARG="$2"; shift 2 ;;
+        --knowledge-root=*) require_nonempty_optarg "$1"; KNOWLEDGE_ROOT_ARG="${1#*=}"; shift ;;
+        --knowledge-installer=*) require_nonempty_optarg "$1"; KNOWLEDGE_INSTALLER="${1#*=}"; shift ;;
+        --knowledge-repo-url=*) require_nonempty_optarg "$1"; KNOWLEDGE_REPO_URL="${1#*=}"; shift ;;
+        --skills-url=*)     require_nonempty_optarg "$1"; SKILLS_URL="${1#*=}"; shift ;;
+        --skills-dir=*)     require_nonempty_optarg "$1"; SKILLS_DIR="${1#*=}"; shift ;;
+        --skills-repo=*)    require_nonempty_optarg "$1"; SKILLS_REPO_ARG="${1#*=}"; shift ;;
+        --project=*)        require_nonempty_optarg "$1"; PROJECT_ROOT_ARG="${1#*=}"; shift ;;
         *)  echo "Error: Unknown argument '$1'. Valid: global, project, opencode, claude, trae, cursor, codearts, --knowledge-root, --knowledge-install, --no-knowledge-install, --knowledge-installer, --knowledge-repo-url, --skills-install, --no-skills-install, --skills-url, --skills-dir, --skills-repo, --offline, --project, --help." >&2
             exit 1 ;;
     esac
