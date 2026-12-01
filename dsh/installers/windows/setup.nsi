@@ -43,6 +43,7 @@ Var RunRoot
 Var Running
 Var Phase
 Var HostInstallStart
+Var PreparationStart
 Var Action
 Var PageState
 Var SetupStep
@@ -139,16 +140,20 @@ Function LoadWelcomeData
   ${EndIf}
   ReadINIStr $ExistingExe "$PLUGINSDIR\detected.ini" "setup" "executable"
   Banner::show /NOUNLOAD "正在获取版本和安装协议…"
-  nsExec::ExecToStack /TIMEOUT=240000 '"$PowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\package\installers\windows\release.ps1" -Action prepare -DshExecutable "$ExistingExe"'
+  nsExec::ExecToStack /TIMEOUT=240000 '"$PowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\package\installers\windows\release.ps1" -Action prepare -DshExecutable "$ExistingExe" -StartupDetail "$PLUGINSDIR\startup-detail.ini"'
   Pop $0
   Pop $1
   Banner::destroy
   ${If} $0 != 0
-    ${StrStr} $2 $1 "(429)"
+    ReadINIStr $2 "$PLUGINSDIR\startup-detail.ini" "error" "message"
     ${If} $2 != ""
-      StrCpy $StartupError "下载站暂时限制了请求次数。请稍等片刻，再点击“重试”。"
+      StrCpy $1 $2
+    ${EndIf}
+    ${StrStr} $2 $1 "HTTP 429"
+    ${If} $2 != ""
+      StrCpy $StartupError "下载站暂时限制了请求次数，请稍后重试。"
     ${Else}
-      StrCpy $StartupError "无法获取版本或安装协议。请确认能访问 GitCode 和 Node.js 下载站，然后重试。"
+      StrCpy $StartupError "请检查网络或代理设置后重试。"
     ${EndIf}
     Goto startupFailed
   ${EndIf}
@@ -160,6 +165,7 @@ startupFailed:
   FileOpen $0 $LogPath w
   FileWriteUTF16LE /BOM $0 "$StartupError$\r$\n$1"
   FileClose $0
+  StrCpy $StartupError "$StartupError$\r$\n$1"
 FunctionEnd
 
 Function OpenDisclosureBrowser
@@ -508,6 +514,7 @@ Function StartWorker
     ${NSD_SetText} $ProgressLabel "正在复核运行环境…"
   ${Else}
     StrCpy $SetupStep 1
+    StrCpy $PreparationStart ""
     !insertmacro MUI_HEADER_TEXT "安装环境检查" "第 1 步，共 3 步"
     GetDlgItem $0 $HWNDPARENT 1
     SendMessage $0 ${WM_SETTEXT} 0 "STR:检查中"
@@ -713,7 +720,10 @@ Function ExplainFailure
     StrCpy $0 "无法读取或更新桌面配置。请检查配置文件格式和写权限，具体路径见日志。"
   ${ElseIf} $Phase == "packages"
   ${OrIf} $Phase == "download"
-    StrCpy $0 "未能备齐安装文件。请检查网络连接、临时目录的可用空间，然后重新检查。"
+  ${OrIf} $Phase == "client-download"
+  ${OrIf} $Phase == "npm-download"
+  ${OrIf} $Phase == "npm-extract"
+    StrCpy $0 "未能备齐安装文件。请检查网络或代理设置、临时目录的可用空间，然后重新检查。"
   ${ElseIf} $Phase == "install"
   ${OrIf} $Phase == "host-wizard"
   ${OrIf} $Phase == "host-check"
@@ -730,10 +740,15 @@ FunctionEnd
 Function UpdateProgress
   ${If} $SetupStep == 1
     ${If} $Phase == "download"
+    ${OrIf} $Phase == "client-download"
+    ${OrIf} $Phase == "npm-download"
+    ${OrIf} $Phase == "npm-extract"
     ${OrIf} $Phase == "packages"
     ${OrIf} $Phase == "measure"
     ${OrIf} $Phase == "capacity"
       StrCpy $SetupStep 2
+      System::Call 'kernel32::GetTickCount() i .r2'
+      StrCpy $PreparationStart $2
       !insertmacro MUI_HEADER_TEXT "准备安装文件" "第 2 步，共 3 步"
       GetDlgItem $0 $HWNDPARENT 1
       SendMessage $0 ${WM_SETTEXT} 0 "STR:准备中"
@@ -748,13 +763,39 @@ Function UpdateProgress
     StrCpy $0 "正在检查 DeepSeek Harness 版本…"
     StrCpy $1 12
   ${ElseIf} $Phase == "download"
+  ${OrIf} $Phase == "client-download"
+  ${OrIf} $Phase == "npm-download"
     ReadINIStr $2 "$RunRoot\progress.json.ini" "setup" "metrics"
     ReadINIStr $3 "$RunRoot\progress.json.ini" "setup" "percent"
-    StrCpy $0 "正在下载 DeepSeek Harness　$2"
-    IntOp $1 $3 / 2
-    IntOp $1 $1 + 15
+    ${If} $Phase == "download"
+      StrCpy $0 "正在下载 DeepSeek Harness"
+      IntOp $1 $3 / 2
+      IntOp $1 $1 + 15
+    ${ElseIf} $Phase == "client-download"
+      StrCpy $0 "正在下载 CANNBot 工作台"
+      IntOp $1 $3 / 25
+      IntOp $1 $1 + 65
+    ${Else}
+      StrCpy $0 "正在下载 npm"
+      StrCpy $1 69
+    ${EndIf}
+    ${If} $2 != ""
+      StrCpy $0 "$0$\r$\n已下载 $2"
+      ReadINIStr $4 "$RunRoot\progress.json.ini" "setup" "remaining"
+      ${If} $4 != ""
+        StrCpy $0 "$0　预计还需 $4"
+      ${EndIf}
+    ${Else}
+      StrCpy $0 "$0，正在连接下载源…"
+    ${EndIf}
+  ${ElseIf} $Phase == "npm-extract"
+    StrCpy $0 "正在解包 npm…"
+    StrCpy $1 69
   ${ElseIf} $Phase == "packages"
-    StrCpy $0 "正在准备 CANNBot 插件和依赖…"
+    System::Call 'kernel32::GetTickCount() i .r2'
+    IntOp $3 $2 - $PreparationStart
+    IntOp $3 $3 / 1000
+    StrCpy $0 "正在解析并安装 CANNBot 工作台依赖…$\r$\n准备阶段已用 $3 秒"
     StrCpy $1 70
   ${ElseIf} $Phase == "measure"
     StrCpy $0 "正在统计已下载文件的大小…"
@@ -800,6 +841,8 @@ FunctionEnd
 Function OnCancel
   ${If} $Running == 1
     ${If} $Phase == "download"
+    ${OrIf} $Phase == "client-download"
+    ${OrIf} $Phase == "npm-download"
     ${OrIf} $Phase == "host-open"
       FileOpen $0 "$RunRoot\progress.json.cancel" w
       FileClose $0

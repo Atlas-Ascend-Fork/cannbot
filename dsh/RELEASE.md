@@ -2,7 +2,7 @@
 
 ## 下载入口
 
-在 GitCode 发行版上传 Windows、Linux 和 macOS 安装包，社区主页「整包安装」链接到对应附件。三个安装包共用 `master` 分支的 [发布清单](https://api.gitcode.com/api/v5/repos/cann/cannbot/raw/dsh/release/manifest.json?ref=master)。Windows 缺少 DeepSeek Harness 时从官方地址下载安装。
+在 GitCode 发行版上传 Windows、Linux 和 macOS 安装包，社区主页「整包安装」链接到对应附件。三个安装包共用 `master` 分支的 [发布清单](https://raw.gitcode.com/cann/cannbot/raw/master/dsh/release/manifest.json)。Windows 缺少 DeepSeek Harness 时从官方地址下载安装。
 
 ## 协议与声明
 

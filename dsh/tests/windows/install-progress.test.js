@@ -38,9 +38,11 @@ async function exercise(t, { unknown = false, cancel = false, broken = false } =
   const script = String.raw`
 $ErrorActionPreference='Stop'
 $tokens=$null;$errors=$null
-$ast=[Management.Automation.Language.Parser]::ParseFile($env:TEST_INSTALLER,[ref]$tokens,[ref]$errors)
-if($errors.Count){throw 'PowerShell parse failure'}
-foreach($statement in $ast.EndBlock.Statements){if($statement -is [Management.Automation.Language.FunctionDefinitionAst]){Invoke-Expression $statement.Extent.Text}}
+foreach($scriptPath in $env:TEST_INSTALLER,(Join-Path (Split-Path -Parent $env:TEST_INSTALLER) 'network.ps1')){
+  $ast=[Management.Automation.Language.Parser]::ParseFile($scriptPath,[ref]$tokens,[ref]$errors)
+  if($errors.Count){throw 'PowerShell parse failure'}
+  foreach($statement in $ast.EndBlock.Statements){if($statement -is [Management.Automation.Language.FunctionDefinitionAst]){Invoke-Expression $statement.Extent.Text}}
+}
 $ProgressPath=$env:TEST_PROGRESS
 Receive-Installer $env:TEST_URL $env:TEST_TARGET
 `
@@ -62,6 +64,9 @@ Receive-Installer $env:TEST_URL $env:TEST_TARGET
   const final = JSON.parse(readFileSync(state, 'utf8'))
   assert.ok(states.some(value => value.received > 0 && value.received < payload.length), 'live byte progress before completion')
   assert.ok(states.some(value => value.speed > 0), 'measured download speed')
+  const downloading = states.filter(value => value.received > 0 && value.received < payload.length)
+  if (unknown) assert.ok(downloading.every(value => value.etaSeconds === null), 'chunked downloads show bytes and speed only')
+  else assert.ok(downloading.some(value => value.etaSeconds === Math.ceil((value.total - value.received) / value.speed) && value.etaSeconds > 0), 'remaining time matches measured throughput')
   assert.equal(readdirSync(root).some(file => file.endsWith('.partial')), false, 'partial files cleaned')
   if (cancel || broken) {
     assert.notEqual(code, 0, output)

@@ -11,7 +11,6 @@ import assert from 'node:assert/strict'
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { pathToFileURL } from 'node:url'
 import { spawnSync } from 'node:child_process'
 
 test('Windows dependency preparation prefers a usable PATH npm and falls back when it cannot run', { skip: process.platform !== 'win32', timeout: 60000 }, async t => {
@@ -27,6 +26,7 @@ test('Windows dependency preparation prefers a usable PATH npm and falls back wh
   await Promise.all([common, windows, release, dirname(bundled), dirname(local), dirname(shimTarget)].map(p => mkdir(p, { recursive: true })))
   await copyFile(process.execPath, node)
   await copyFile(new URL('../../installers/windows/release.ps1', import.meta.url), join(windows, 'release.ps1'))
+  await copyFile(new URL('../../installers/windows/network.ps1', import.meta.url), join(windows, 'network.ps1'))
   await writeFile(join(common, 'release-source.json'), '{"manifestUrl":"https://release.test/manifest.json"}')
   await writeFile(join(release, 'manifest.json'), '{"version":"1.0.0","buildId":"fixture"}')
   await writeFile(join(windows, 'ensure-workbench.mjs'), "import {writeFileSync} from 'node:fs';writeFileSync(process.env.TEST_ENTRY,process.argv.at(-1))")
@@ -80,10 +80,15 @@ test('Windows release reader displays the selected legal text and installs exact
     hosts:{'win32-x64':{version:'0.2.1-rc.3',url:'https://download.deepseek.com/desktop/test.exe'}}}
   const bytes = Buffer.from(JSON.stringify(manifest))
   await writeFile(join(feed,'manifest.json'),bytes)
-  const preload = join(root,'local-feed.mjs')
-  await writeFile(preload,`import {readFile} from 'node:fs/promises';import {join} from 'node:path';globalThis.fetch=async url=>new Response(await readFile(join(process.env.TEST_FEED,new URL(url).pathname.slice(1))))`)
+  await writeFile(join(windows,'network.ps1'), [
+    'param([uri]$DownloadUrl, [long]$MaxBytes)',
+    'if ($DownloadUrl) {',
+    '  $bytes = [IO.File]::ReadAllBytes((Join-Path $env:TEST_FEED $DownloadUrl.AbsolutePath.TrimStart("/")))',
+    '  [Console]::OpenStandardOutput().Write($bytes, 0, $bytes.Length)',
+    '}',
+  ].join('\n'))
   const run = (action, ...extra) => spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',join(windows,'release.ps1'),'-Action',action,'-DshExecutable',exe,...extra],{
-    windowsHide:true,timeout:30000,encoding:'utf8',env:{...process.env,TEST_FEED:feed,NODE_OPTIONS:'--import='+pathToFileURL(preload).href}})
+    windowsHide:true,timeout:30000,encoding:'utf8',env:{...process.env,TEST_FEED:feed}})
   function ok(result) { assert.ifError(result.error); assert.equal(result.status,0,result.stdout+result.stderr) }
   ok(run('prepare'))
   assert.equal(await readFile(join(root,'installation-documents/privacy-policy.txt'),'utf16le'),'\ufeff正文 privacy-policy')

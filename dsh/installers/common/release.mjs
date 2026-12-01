@@ -9,6 +9,8 @@
 import { mkdir, readFile, writeFile, rename, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 
 export const installerVersion = '1.0.0'
 export const packages = { client: '@cannbot-plugin/cannbot-dsh', server: '@cannbot-plugin/cannbot-dsh-server' }
@@ -51,7 +53,7 @@ export async function getBytes(url, maxSize) {
     try {
       response = await fetch(target, { redirect: 'manual', signal })
     } catch (error) {
-      throw new Error('无法访问 ' + target.origin + target.pathname + '，请检查网络连接后重试。', { cause: error })
+      throw new Error('无法访问 ' + target.href + '（' + (error.cause?.code || error.name) + '），请检查网络或代理设置后重试。', { cause: error })
     }
     if (![301, 302, 303, 307, 308].includes(response.status)) break
     const location = response.headers.get('location')
@@ -59,7 +61,8 @@ export async function getBytes(url, maxSize) {
     if (!location || redirect === 5) throw new Error('Invalid release download redirect')
     target = httpsUrl(new URL(location, target).href)
   }
-  if (!response.ok || !response.body || Number(response.headers.get('content-length')) > maxSize) throw new Error('Download failed (' + response.status + '): ' + url)
+  if (!response.ok || !response.body) throw new Error('Download failed (' + response.status + '): ' + target.href)
+  if (Number(response.headers.get('content-length')) > maxSize) throw new Error('Download exceeds size limit: ' + target.href)
   const chunks = []
   let size = 0
   for await (const chunk of response.body) {
@@ -101,10 +104,14 @@ export async function releaseSource(path) {
 }
 export async function prepare(source, dir, download = getBytes) {
   await mkdir(dir, { recursive: true, mode: 0o700 })
-  const bytes = await download(source.manifestUrl, 256 * 1024)
+  async function readResource(label, url, limit) {
+    try { return await download(url, limit) }
+    catch (error) { throw new Error('获取' + label + '失败：' + error.message, { cause: error }) }
+  }
+  const bytes = await readResource('版本清单', source.manifestUrl, 256 * 1024)
   const manifest = parseManifest(bytes)
   for (const doc of manifest.legal.documents) {
-    await writeFile(join(dir, doc.id + '.txt'), await download(doc.url, 448 * 1024))
+    await writeFile(join(dir, doc.id + '.txt'), await readResource(doc.title, doc.url, 448 * 1024))
   }
   await writeFile(join(dir, 'manifest.json'), bytes)
   return manifest
@@ -135,16 +142,31 @@ export async function recordInstallation(manifest, edition, profile) {
     await rename(temp, path)
   } finally { await rm(temp, { force: true }) }
 }
+// Use the Windows user's proxy (including PAC and bypass rules) for each HTTPS target.
+async function windowsBytes(url, maxSize, progressPhase) {
+  const powershell = join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe')
+  const script = fileURLToPath(new URL('../windows/network.ps1', import.meta.url))
+  try {
+    const args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, '-DownloadUrl', httpsUrl(url).href, '-MaxBytes', String(maxSize)]
+    if (progressPhase) args.push('-ProgressPhase', progressPhase)
+    const { stdout } = await promisify(execFile)(powershell, args,
+      { encoding: 'buffer', maxBuffer: maxSize, windowsHide: true, timeout: 180000 })
+    return stdout
+  } catch (error) {
+    const detail = error.stderr?.toString('utf8').trim()
+    throw new Error(detail || (url + ' - ' + (error.killed ? '下载超时' : error.code || error.message)), { cause: error })
+  }
+}
 async function windows(action, dir, hostVersion) {
   const manifest = action === 'prepare'
-    ? await prepare(await releaseSource(new URL('./release-source.json', import.meta.url)), dir)
+    ? await prepare(await releaseSource(new URL('./release-source.json', import.meta.url)), dir, windowsBytes)
     : await frozenRelease(dir)
   if (action === 'receipt') return recordInstallation(manifest, 'client', hostVersion)
   if (action === 'host-version') return requireCompatible(manifest.dshRange, hostVersion)
   const host = manifest.hosts?.['win32-x64']
   if (!host || httpsUrl(host.url).hostname !== 'download.deepseek.com') throw new Error('Missing official Windows setup information')
   requireCompatible(manifest.dshRange, host.version)
-  if (action === 'download') return getPackage(manifest, 'client', dir)
+  if (action === 'download') return getPackage(manifest, 'client', dir, (url, limit) => windowsBytes(url, limit, 'client-download'))
   if (action !== 'prepare') throw new Error('Invalid release action')
   const directory = join(dir, '..', 'installation-documents')
   await mkdir(directory, { recursive: true })
@@ -157,5 +179,11 @@ async function windows(action, dir, hostVersion) {
   await writeFile(join(directory, 'index.ini'), '\ufeff' + ini.join('\r\n') + '\r\n', 'utf16le')
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  windows(...process.argv.slice(2)).catch(error => { console.error(error.message); process.exitCode = 1 })
+  windows(...process.argv.slice(2)).catch(async error => {
+    process.exitCode = 1
+    if (process.env.CANNBOT_SETUP_DETAIL) {
+      await writeFile(process.env.CANNBOT_SETUP_DETAIL, '\ufeff[error]\r\nmessage=' + error.message.replace(/[\r\n]+/g, ' ') + '\r\n', 'utf16le')
+    }
+    console.error(error.message)
+  })
 }

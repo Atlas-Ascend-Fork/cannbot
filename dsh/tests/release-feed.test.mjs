@@ -15,20 +15,20 @@ import { assembleFeed } from '../tools/release.mjs'
 import { prepare, frozenRelease, getPackage, releaseSource } from '../installers/common/release.mjs'
 
 test('the shipped installer reads the master agreements and downloads the two pinned npm editions', async t => {
-  const raw = 'https://api.gitcode.com/api/v5/repos/cann/cannbot/raw/dsh/'
+  const raw = 'https://raw.gitcode.com/cann/cannbot/raw/master/dsh/'
   const source = await releaseSource(new URL('../installers/common/release-source.json', import.meta.url))
-  assert.equal(source.manifestUrl, raw + 'release/manifest.json?ref=master')
+  assert.equal(source.manifestUrl, raw + 'release/manifest.json')
   const stage = await mkdtemp(resolve('.acceptance-master-release-'))
   t.after(() => rm(stage, { recursive: true, force: true }))
   const fromCheckout = url => {
     assert.ok(url.startsWith(raw), url)
-    assert.equal(new URL(url).search, '?ref=master')
-    return readFile(new URL('../' + url.slice(raw.length).split('?')[0], import.meta.url))
+    assert.equal(new URL(url).search, '')
+    return readFile(new URL('../' + url.slice(raw.length), import.meta.url))
   }
   const manifest = await prepare(source, stage, fromCheckout)
   assert.deepEqual(manifest.legal.documents.map(({ title }) => title), ['用户协议', '隐私政策', '开源软件声明'])
   for (const { id, url, viewUrl } of manifest.legal.documents) {
-    assert.equal(url, raw + 'legal/' + id + '.txt?ref=master')
+    assert.equal(url, raw + 'legal/' + id + '.txt')
     assert.equal(viewUrl, 'https://gitcode.com/cann/cannbot/blob/master/dsh/legal/' + id + '.txt')
     assert.deepEqual(await readFile(join(stage, id + '.txt')), await fromCheckout(url))
   }

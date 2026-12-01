@@ -10,9 +10,22 @@
 param(
     [Parameter(Mandatory)][ValidateSet('prepare','download','stage','host-version','receipt')][string]$Action,
     [string]$DshExecutable,
-    [string]$HostVersion
+    [string]$HostVersion,
+    [string]$StartupDetail
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'network.ps1')
+if ($StartupDetail) {
+    $env:CANNBOT_SETUP_DETAIL = $StartupDetail
+    [IO.File]::Delete($StartupDetail)
+}
+trap {
+    if ($StartupDetail) {
+        $message = $_.Exception.Message -replace '[\r\n]+',' '
+        [IO.File]::WriteAllText($StartupDetail, "[error]`r`nmessage=$message`r`n", [Text.Encoding]::Unicode)
+    }
+    throw
+}
 $packageRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $releaseDirectory = Join-Path $packageRoot 'release'
 $common = Join-Path $packageRoot 'installers\common'
@@ -32,7 +45,10 @@ if (-not $runtime) {
         if ($Action -ne 'prepare') { throw 'Prepared Node runtime is unavailable. Restart setup.' }
         $client = New-Object Net.WebClient
         try {
-            $client.DownloadFile('https://nodejs.org/dist/v24.22.3/win-x64/node.exe', $runtime + '.partial')
+            $url = 'https://nodejs.org/dist/v24.22.3/win-x64/node.exe'
+            $client.Proxy = Get-InstallerProxy $url
+            try { $client.DownloadFile($url, $runtime + '.partial') }
+            catch { throw "Node.js - $url - $($_.Exception.GetBaseException().Message)" }
             [IO.File]::Move($runtime + '.partial', $runtime)
         }
         finally { $client.Dispose() }
@@ -85,15 +101,21 @@ if ($Action -eq 'stage') {
             $tar = Get-Command tar.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1
             $archive = Join-Path $releaseDirectory 'npm.tgz'
             [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-            $client = New-Object Net.WebClient
-            try { $client.DownloadFile('https://registry.npmjs.org/npm/-/npm-11.6.2.tgz', $archive) }
-            finally { $client.Dispose() }
+            $url = 'https://registry.npmjs.org/npm/-/npm-11.6.2.tgz'
+            Receive-Installer $url $archive 'npm-download'
+            Report-Setup 'npm-extract'
             $directory = [IO.Directory]::CreateDirectory((Join-Path $releaseDirectory 'npm'))
             & $tar.Source -xzf $archive --strip-components=1 -C $directory.FullName
             if ($LASTEXITCODE -ne 0) { throw 'Cannot unpack npm for dependency preparation.' }
             [IO.File]::WriteAllText((Join-Path $releaseDirectory 'npm.ready'), '')
         }
     }
+    $registry = [uri]'https://registry.npmjs.org/'
+    $proxy = Get-InstallerProxy $registry
+    if (-not $env:HTTPS_PROXY -and -not $env:HTTP_PROXY -and $proxy -and -not $proxy.IsBypassed($registry)) {
+        $env:HTTPS_PROXY = $proxy.GetProxy($registry).AbsoluteUri
+    }
+    Report-Setup 'packages'
     & $runtime (Join-Path $PSScriptRoot 'ensure-workbench.mjs') --prepare (Join-Path $releaseDirectory 'workbench') (Join-Path $releaseDirectory 'client.tgz') $manifest.version $manifest.buildId $npm
     exit $LASTEXITCODE
 }

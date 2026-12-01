@@ -27,7 +27,7 @@ function wizard(t, { installed = true, hostUrl } = {}) {
   const runtime = join(root, 'installers/windows'), release = join(root, 'release'), run = join(root, 'log')
   const target = join(root, '安装 目标'), home = join(root, 'home'), calls = join(root, 'calls')
   for (const directory of [runtime, release, run, target]) mkdirSync(directory, { recursive: true })
-  for (const name of ['install-all.ps1', 'setup-worker.ps1']) copyFileSync(new URL(name, scripts), join(runtime, name))
+  for (const name of ['install-all.ps1', 'network.ps1', 'setup-worker.ps1']) copyFileSync(new URL(name, scripts), join(runtime, name))
   if (installed) writeFileSync(join(target, 'DeepSeek Harness.exe'), 'host fixture')
   writeFileSync(join(release, 'manifest.json'), JSON.stringify({ version: '1.0.0', buildId: 'fixture', hosts: { 'win32-x64': { url: hostUrl } } }))
   writeFileSync(join(runtime, 'release.ps1'), [

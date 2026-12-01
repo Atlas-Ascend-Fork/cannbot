@@ -26,6 +26,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'network.ps1')
+if ($ProgressPath) { $env:CANNBOT_SETUP_PROGRESS_PATH = $ProgressPath }
 $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $provisionScript = Join-Path $repoRoot 'installers\windows\provision.ps1'
 $dshHome = if ($env:DSH_HOME -and $env:DSH_HOME.Trim()) { $env:DSH_HOME.Trim() } else { Join-Path $env:USERPROFILE '.dsh' }
@@ -33,74 +35,6 @@ $profilePkg = Join-Path $dshHome 'profiles\desktop\package.json'
 $appProcessName = 'DeepSeek Harness'
 
 function Say([string]$text, [string]$color = 'Gray') { Write-Host $text -ForegroundColor $color }
-
-# The UI observes structured state, not localized console output. A same-folder
-# rename publishes a complete snapshot; readers can retry while Windows locks it.
-function Report-Setup([string]$Phase, [long]$Received = 0, [long]$Total = 0, [double]$Speed = 0, [string]$Executable = '') {
-    if (-not $ProgressPath) { return }
-    $json = @{ phase = $Phase; received = $Received; total = $Total; speed = $Speed; executable = $Executable } | ConvertTo-Json -Compress
-    $temporary = $ProgressPath + '.tmp'
-    [IO.File]::WriteAllText($temporary, $json, [Text.UTF8Encoding]::new($false))
-    for ($attempt = 0; $attempt -lt 6; $attempt++) {
-        try { Move-Item -LiteralPath $temporary -Destination $ProgressPath -Force; break }
-        catch { if ($attempt -eq 5) { throw }; Start-Sleep -Milliseconds 20 }
-    }
-    # NSIS reads Unicode INI snapshots without interpreting console output.
-    $percent = if ($Total -gt 0) { [Math]::Min(100, [int](100 * $Received / $Total)) } else { -1 }
-    $metrics = '{0:N1} / {1:N1} MB    {2:N1} MB/s' -f ($Received / 1MB), ([Math]::Max(0, $Total) / 1MB), ($Speed / 1MB)
-    if ($Total -le 0) { $metrics = '{0:N1} MB    {1:N1} MB/s' -f ($Received / 1MB), ($Speed / 1MB) }
-    $ini = "[setup]`r`nphase=$Phase`r`npercent=$percent`r`nmetrics=$metrics`r`nexecutable=$Executable`r`n"
-    [IO.File]::WriteAllText($ProgressPath + '.ini.tmp', $ini, [Text.Encoding]::Unicode)
-    for ($attempt = 0; $attempt -lt 6; $attempt++) {
-        try { Move-Item -LiteralPath ($ProgressPath + '.ini.tmp') -Destination ($ProgressPath + '.ini') -Force; break }
-        catch { if ($attempt -eq 5) { throw }; Start-Sleep -Milliseconds 20 }
-    }
-}
-
-function Assert-DownloadActive {
-    if ($ProgressPath -and (Test-Path -LiteralPath ($ProgressPath + '.cancel'))) {
-        throw [OperationCanceledException]::new('Download cancelled by user.')
-    }
-}
-
-function Receive-Installer([string]$Uri, [string]$Destination) {
-    $partial = $Destination + '.' + [Guid]::NewGuid().ToString('N') + '.partial'
-    $response = $null; $inputStream = $null; $outputStream = $null
-    try {
-        Assert-DownloadActive
-        Report-Setup 'download'
-        $request = [Net.HttpWebRequest]::Create($Uri)
-        $request.Timeout = 30000
-        $request.ReadWriteTimeout = 30000
-        $response = $request.GetResponse()
-        $total = [long]$response.ContentLength
-        $inputStream = $response.GetResponseStream()
-        $outputStream = [IO.File]::Create($partial)
-        $buffer = New-Object byte[] 131072
-        $received = 0L
-        $watch = [Diagnostics.Stopwatch]::StartNew()
-        $lastReport = -1000L
-        while (($count = $inputStream.Read($buffer, 0, $buffer.Length)) -gt 0) {
-            Assert-DownloadActive
-            $outputStream.Write($buffer, 0, $count)
-            $received += $count
-            if ($watch.ElapsedMilliseconds - $lastReport -ge 250) {
-                Report-Setup 'download' $received $total ($received / [Math]::Max(0.1, $watch.Elapsed.TotalSeconds))
-                $lastReport = $watch.ElapsedMilliseconds
-            }
-        }
-        Assert-DownloadActive
-        if ($received -eq 0 -or ($total -ge 0 -and $received -ne $total)) { throw 'Incomplete DSH download. Please retry.' }
-        $outputStream.Dispose(); $outputStream = $null
-        Move-Item -LiteralPath $partial -Destination $Destination -Force
-        Report-Setup 'download' $received $received ($received / [Math]::Max(0.1, $watch.Elapsed.TotalSeconds))
-    } finally {
-        if ($outputStream) { $outputStream.Dispose() }
-        if ($inputStream) { $inputStream.Dispose() }
-        if ($response) { $response.Close() }
-        if (Test-Path -LiteralPath $partial) { Remove-Item -LiteralPath $partial -Force }
-    }
-}
 
 function Get-UninstallEntries {
     $roots = @(
@@ -375,11 +309,12 @@ Assert-Environment $dshExe
 if ($Action -ne 'Apply') {
     if (Test-Path -LiteralPath $planFile) { [IO.File]::Delete($planFile) }
     if ((-not $dshExe -or $Upgrade) -and -not [IO.File]::Exists($installer)) { $null = Download-Installer }
-    Report-Setup 'packages'
     if (-not [IO.File]::Exists($archive)) {
+        Report-Setup 'client-download'
         & $releaseScript -Action download -DshExecutable $dshExe
-        if ($LASTEXITCODE -ne 0) { throw 'Client download failed.' }
+        if ($LASTEXITCODE -ne 0) { Assert-DownloadActive; throw 'Client download failed.' }
     }
+    Report-Setup 'packages'
     & $releaseScript -Action stage -DshExecutable $dshExe
     if ($LASTEXITCODE -ne 0) { throw 'Could not prepare the client dependencies.' }
     Report-Setup 'measure'

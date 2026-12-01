@@ -9,6 +9,8 @@
 
 set -eu
 umask 077
+# Node reads proxy settings at process startup.
+export NODE_USE_ENV_PROXY="${NODE_USE_ENV_PROXY:-1}"
 if [ "${1:-}" = --help ] || [ "${1:-}" = -h ]; then
     echo 'CANNBot-Setup.sh [--edition client|server] [--profile NAME]'
     exit 0

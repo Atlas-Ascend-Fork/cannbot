@@ -19,9 +19,11 @@ test('reviewed installers run silently in the selected folder and new versions r
   const script = String.raw`
 $ErrorActionPreference='Stop'
 $tokens=$null; $errors=$null
-$ast=[Management.Automation.Language.Parser]::ParseFile($env:TEST_INSTALLER,[ref]$tokens,[ref]$errors)
+foreach($scriptPath in $env:TEST_INSTALLER,(Join-Path (Split-Path -Parent $env:TEST_INSTALLER) 'network.ps1')){
+$ast=[Management.Automation.Language.Parser]::ParseFile($scriptPath,[ref]$tokens,[ref]$errors)
 if($errors.Count){throw 'PowerShell parse failure'}
 foreach($statement in $ast.EndBlock.Statements){if($statement -is [Management.Automation.Language.FunctionDefinitionAst]){Invoke-Expression $statement.Extent.Text}}
+}
 $ProgressPath=''
 $InstallDirectory=Join-Path $env:TEMP ("CANNBot & user's folder-" + [Guid]::NewGuid())
 $fixture=(Get-Process -Id $PID).Path
