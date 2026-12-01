@@ -84,7 +84,10 @@ PYTHON_BIN="${PYTHON_BIN:-python3}"
 # 根解析顺序：--knowledge-root > 向上查找 .cannbot/knowledge.env > 全局 knowledge.env。
 env_file=""
 if [ -z "$KNOWLEDGE_ROOT" ]; then
-    dir="$PROJECT_ROOT"
+    if ! dir="$(CDPATH= cd -- "$PROJECT_ROOT" 2>/dev/null && pwd)"; then
+        echo "knowledge: cannot access project root: $PROJECT_ROOT" >&2
+        exit 2
+    fi
     while :; do
         if [ -f "$dir/.cannbot/knowledge.env" ]; then
             env_file="$dir/.cannbot/knowledge.env"
