@@ -4,7 +4,7 @@
 
 常规启动按行序用原生表单询问「必须与用户确认」为「是」的项目。提示词已给出的值也回显供确认或更正。「按需」仅在行内条件成立时询问，「否」按取值规则收集。用户明确委托本次全自动执行时，沿用其指定值、约束和保留的确认点，按工程证据和表中默认值补齐其余项目，说明推断依据后继续。仅补问缺失、冲突或无法可靠判定的必需输入。无交互时报告阻塞项。
 
-单独启用 `codex --yolo` 或 OpenCode `--auto` 仍按常规启动。Codex 用 `request_user_input`（或 `request_user_input_async`）按表序每批最多三题，收到答复后再发下一批。多选拆成同一批内的独立问题，每项询问“是否执行这一步？”，在题目中写明步骤名称，选“跳过”或“执行”。OpenCode 用 `question` 按表序提交，后处理用 `multiple: true`。题目和选项用中文，脚本值仅用于写请求。表单待答、取消或答案不完整时停在接入阶段。只补问未定或受更正影响的项目。常规启动无法显示表单时，提示使用交互客户端或提供已确认的请求文件。
+单独启用 `codex --yolo` 或 OpenCode `--auto` 仍按常规启动。Codex 用 `request_user_input`（或 `request_user_input_async`）按表序每批最多三题，收到答复后再发下一批。OpenCode 用 `question` 按表序提交。题目和选项用中文，脚本值仅用于写请求。表单待答、取消或答案不完整时停在接入阶段。只补问未定或受更正影响的项目。常规启动无法显示表单时，提示使用交互客户端或提供已确认的请求文件。
 
 | 配置 | 必须与用户确认 | 取值与规则 |
 |---|---|---|
@@ -12,7 +12,7 @@
 | 优化目标（`OPTIMIZATION_OBJECTIVE`） | 是 | “这次优化做到什么程度算完成？” 固定轮数（`fixed_rounds`，默认 5 轮），或达到性能指标（`target`，写明指标、比较方向、数值、单位及逐条或整体达标，可选最大轮数）。 |
 | 优化用例（`PERFORMANCE_CASES`） | 是 | “这次要优化哪些性能用例？” 展示文件路径和范围。标准调优需要实际的性能用例 CSV，仅选部分用例时传入对应子集。泛化调优还可选择“自动生成本次泛化用例”。 |
 | 功能用例模式（`FUNCTIONAL_MODE`） | 是 | “用哪些用例验证修改后的结果正确？” 选“自动生成功能用例”（`generate`）、“复用性能用例作为功能用例”（`reuse_performance`）或“提供外部功能用例”（`existing`，需文件或目录路径）。全自动时优先沿用工程中适用的功能用例，其次复用具备正确性校验的性能用例，否则生成。泛化调优固定复用性能用例，若要独立功能用例，需确认是否改为标准调优。 |
-| 后处理（可多选） | 是 | “完成优化后，还要执行哪些步骤？” 可选“知识回流”（整理各轮经验供复用）、“代码检视”（检查本次修改），也可选“都不执行”（与前两项互斥）。全自动未指定时两项均跳过。 |
+| 代码检视 | 是 | “优化完成后，是否检视本次代码修改？” 全自动未指定时跳过。 |
 | `DIRTY_POLICY` | 按需 | 检测到未提交/暂存区改动时，常规请求询问用户，全自动执行未指定处置时采用 (b)（基线 = 原工程已提交状态，脏改动不进基线）：`(b)` 留在用户工作树（默认，附"脏文件 ∩ 算子闭包"交集警告；优化任务在自己 worktree 内进行，绝不使用用户工作树）/`(d)` 存 patch 后丢弃全部更改 /`(c)` 终止；随 request 冻结 |
 | `GIT_INIT` | 按需 | `code_dir` 非 git 仓时必问：是否允许原地 `git init`（只新增 `.git`，可逆）；同意则基线评估定稿时初始化并首 commit 作基线，拒绝则直接终止流程 |
 | `BACKEND` | 否 | ascendc（旧请求默认）或 cannbot_dsl；输入身份，不以文件后缀推断 |
@@ -39,7 +39,7 @@
 
 精度诊断不是用户输入项，固定持续执行，没有工作流级总时长、轮次、Agent turn 或 token 上限。命令级防挂死 watchdog 可以识别单次编译/执行的 Hang，但不得被解释成精度诊断总预算。
 
-输入齐备后，将确认的 `--code-dir`、目标、用例来源和 `--functional-mode` 显式传给 `$WORKFLOW_SCRIPTS/prepare_case_sets.py create-request`，写入 `optimization-request.json`。勾选“知识回流”时追加 `--knowledge-reflux`，勾选“代码检视”时追加 `--code-review`；脚本按后端写入对应的检视 Skill。未选的字段省略，复用请求时沿用文件中的选择。表单答复使用 `--confirmed-by user`，受用户全自动指令委托时使用 `--confirmed-by 'Agent（用户授权全自动执行）'`。该文件只保存请求意图和环境，不保存输出目录、冻结 artifact 或阶段状态，因此可以跨 run 复用。下例选择了两项后处理：
+输入齐备后，将确认的 `--code-dir`、目标、用例来源和 `--functional-mode` 显式传给 `$WORKFLOW_SCRIPTS/prepare_case_sets.py create-request`，写入 `optimization-request.json`。选择代码检视时追加 `--code-review`；脚本按后端写入对应的检视 Skill。未选的字段省略，复用请求时沿用文件中的选择。表单答复使用 `--confirmed-by user`，受用户全自动指令委托时使用 `--confirmed-by 'Agent（用户授权全自动执行）'`。该文件只保存请求意图和环境，不保存输出目录、冻结 artifact 或阶段状态，因此可以跨 run 复用。下例选择了代码检视。
 
 DSL 创建时追加 `--backend cannbot_dsl --dsl-repo-root <领域仓库> --dsl-entrypoint <原module:callable> --dsl-execution-mode jit|aot`。默认 standard + 用户网络 case；选择“提供外部功能用例”时可接入原 pytest 库存，库存目录提供 cases.csv、测试 nodeid 映射及测试/golden 资产。只有原测试缺口才补必要边界，不默认生成泛化全集。身份切换需更新请求并失效旧证据。
 
@@ -58,7 +58,6 @@ DSL 创建时追加 `--backend cannbot_dsl --dsl-repo-root <领域仓库> --dsl-
   "schedule_policy": {"id": "schedule_contract_v1", "version": 1},
   "search_policy": {"id": "architecture_search_v1", "version": 1},
   "code_review_skill": "ascendc-code-review",
-  "experience_policy": {"id": "evidence_lessons_v2", "version": 2},
   "environments": {
     "python": {"executable": "/abs/path/to/python", "version": "Python 3.x", "activation_command": null},
     "cann": {"setup_command": "source /abs/path/to/setenv.bash"}

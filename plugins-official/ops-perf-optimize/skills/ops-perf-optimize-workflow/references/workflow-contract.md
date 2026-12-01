@@ -40,7 +40,7 @@ DSL 默认 standard，围绕指定网络 case 优化，不自动生成 1000 条�
 
 五个角色和阶段键保持不变，Agent 的原有技能依赖全部保留。先加载本阶段 Skill 和共享验证，再按 backend 选择执行步骤：AscendC 使用原阶段步骤；DSL 按本阶段 Skill 的语言路由执行（共享验证与领域边界见 ops-perf-acceptance-criteria 的 references/cannbot-dsl.md），使用原测试入口，并交付编译及实际加载证据。原测试使用 TTK 时保留 TTK；原工程包含 Native/AOT、C++ 扩展或注册入口时保留对应构建与集成检查。纯 Python/JIT 输入不要求改造成 C++ 注册工程。阶段依赖、exact/forbidden、身份、全集、抖动和恢复门禁均须满足；语言选择不允许跳过门禁。其他声明技能按本阶段实际任务使用，客户端自动预加载不改变其适用范围。
 
-主 Agent 将 DSL 仓库与领域原文件路径、原测试、dsl-environment.json、编译依据按职责放入 INPUT_ARTIFACTS；analysis 接收内置板卡事实库、`$KB_ROOT/distill/book`、扩展知识库、最佳实践、优化方法和理论建模的概览、索引与适用范围，按 `ops-perf-analysis` 的「Agent 的参考输入」结合当前证据自主选择资料与方案，各项之间没有固定先后顺序；MC²、AscendC 静态性能检视和 AscendC API 文档检索不作为 DSL 参考输入。implementation 消费已冻结方案及其采用的证据。基线评估（工作区功能基线）、最终实施、后处理交接增加 dsl-compile-evidence.json，workflow_state.py 在 complete 时机械验证并登记编译/加载依赖。仅有源码与二进制 SHA、同名 kernel 或进程 exit 0 不能代替血缘证明。
+主 Agent 将 DSL 仓库与领域原文件路径、原测试、dsl-environment.json、编译依据按职责放入 INPUT_ARTIFACTS；analysis 接收适用的知识来源、最佳实践、优化方法和理论建模的概览、索引与适用范围，按 `ops-perf-analysis` 的「Agent 的参考输入」结合当前证据自主选择资料与方案，各项之间没有固定先后顺序；MC²、AscendC 静态性能检视和 AscendC API 文档检索不作为 DSL 参考输入。implementation 消费已冻结方案及其采用的证据。基线评估（工作区功能基线）、最终实施、后处理交接增加 dsl-compile-evidence.json，workflow_state.py 在 complete 时机械验证并登记编译/加载依赖。仅有源码与二进制 SHA、同名 kernel 或进程 exit 0 不能代替血缘证明。
 
 DSL 分析生成实施契约前必须执行本阶段 [方案净收益评估](../../ops-perf-analysis/references/dsl-analysis.md)。在同一 analysis.md 逐方向/方案、逐 case × SoC 记录关键路径、新增成本、完整调用收益区间或 unknown、目标贡献、证据可信度和处置；主 Agent 审阅后再冻结 scope。ready_for_implementation 才派发实施，needs_probe 按分析阶段采集路由补齐已登记诊断，deferred 保留证据和下一动作。字段完整不证明估计正确；理论空间、单核仿真跨度或局部加速不能直接作为完整调用收益。关键未知不允许作为不可行或收敛结论，正式终选仍按实测。
 
@@ -51,26 +51,14 @@ DSL 分析生成实施契约前必须执行本阶段 [方案净收益评估](../
 
 baseline 允许在 freeze 前以 REQUEST 派发，此时 RUN_MANIFEST/WORKFLOW_STATE 为 pending；freeze 后初始化状态。后续合法 attach/confirm 必须 sync-manifest；未声明的身份变化为 stale_inputs。主 Agent 串行接入集合更新，不让多个代理并发修改 manifest。
 
-### 知识来源与回流
-
-分析阶段读取 `$KB_ROOT/distill/book`（cann-refinery 的 `book/` 只读软链，由独立安装脚本创建）：用 `demand/` 和 `guides/` 找问题与路线，`claims/` 作为知识索引读卡，`obs/` 查证据；只读。
-
-不新增每轮知识文件。回流直接使用既有产物：`analysis.md`、`implementation-contract-<scheme_id>.json`、`selection.json`、effect 摘要、构建/加载身份和原始测试/性能证据。选中知识回流时，后处理按 cann-refinery README 的「整理原料」整理这些文件。
-
-选择知识回流时冻结 `experience_policy={"id":"evidence_lessons_v2","version":2}`。经验质量契约见 [经验提炼与验收](../../ops-perf-postprocess/references/experience-reflux.md)：analysis/selection 保存本轮的条件、具体改法/新增成本、观察与未证实归因、采用/避免/重试规则；integration 从全部完成轮次提炼，不只罗列结果和证据路径。输出 `experience-lessons.json`、确定性生成的 `experience-material.md`、由未参与正文编写的代理完成的 `experience-review.json`。主端按角色模板派独立阅读测试，不提供期望答案；phase.integration 和 finish 重算结构、证据、数值、覆盖与阅读门禁。v2 的公开交付另按 [可移植回流](../../ops-perf-postprocess/references/portable-reflux.md) 验证隐私、完整正文、全部直接来源与脱敏哈希，不继承旧本地评审分数。历史 v1 保留原出口检查。经验门禁不替代或放宽性能/精度终选。历史 request/manifest 缺该字段时保持旧完成语义，可在新目录离线改进经验，不能改写已冻结的旧记录。
-
-`REFINERY_ROOT` 只用于后处理回流，从 `CANNBOT_REFINERY_ROOT`、工程或祖先 `.cannbot/ops-perf-references.env`（由 `install-distill-book.sh` 写入）或同级 `cann-refinery` 检出解析；不进入分析输入。可用时按该仓 README「整理原料」写入原料卡（四区 `yard/rough/`，旧布局 `rough/`）；未安装时写入本地 `$OUTPUT_DIR/integration/knowledge-reflux/`。两条路径都不写 claims/obs/journal、不推送。
-
-启用 experience_policy 时，另登记 `knowledge-reflux.json`：其 card、experience_material、experience_review 的 path/SHA 绑定实际回流卡、已评正文与评审。实际卡保留完整已评正文；integration/verify/finish 重核出口，合格的中间文档不能代替缩水的回流卡。
-
 ## 3. 阶段交接
 
 | 阶段 | 必要输入 | 输出与放行条件 |
 |---|---|---|
 | baseline | 已确认 request、原代码/库存、对标配置 | 派发 1：基线 commit 定稿（HEAD/upstream 已提交状态，GIT_INIT/DIRTY_POLICY 处置）；派发 2：worktree 上原实现构建/加载证据、`functional-acceptance.md`（strict/conditional）、`source-compatibility.md`、`workspace-manifest.json`、`preflight-report.json`、`环境检查报告.md`、冻结集合、`performance-targets.json`、`性能目标.md`；原实现实测另有 `execution-identity.json`；环境无 fail，目标精确覆盖性能全集 × TARGET_SOCS，功能库存就绪，原工程目标分支与用户工作树零改动（git 机械操作除外） |
-| analysis | 当前可信基线、冻结目标/调优集合、已有性能证据、`$KB_ROOT/distill/book` 简报 | 一份 `analysis/roundN/analysis.md`、一个就绪方案的 `implementation-contract-<scheme_id>.json` 和 source-isolation scope；每个 case 覆盖，方案收益与目标差额有证据对应，方案 exact/forbidden，知识卡引用有路径与采用/排除，主 Agent 冻结 scope；无就绪方案时交证据与下一诊断动作 |
+| analysis | 当前可信基线、冻结目标/调优集合、已有性能证据 | 一份 `analysis/roundN/analysis.md`、一个就绪方案的 `implementation-contract-<scheme_id>.json` 和 source-isolation scope；每个 case 覆盖，方案收益与目标差额有证据对应，方案 exact/forbidden，知识卡引用有路径与采用/排除，主 Agent 冻结 scope；无就绪方案时交证据与下一诊断动作 |
 | implementation | 冻结方案/scope、当前与原始基线、用例/目标、`analysis.md` | 每轮 attempt 的探索或验收结果、`selection.json`（含 attempt 记录）、effect 摘要、构建/加载身份和原始测试/性能证据；退出循环时另交最终功能/性能全集报告和最终保留身份（两个后端统一为 final 标签） |
-| integration | 最终保留 commit 与验收证据、workspace-manifest、两个全集、每轮 analysis.md/selection.json | 合并条件判定（fast-forward 等价：`merge-equivalence.json` + 复用清单免重测；并发变更：重新冻结 scope + 全量复测）、目标 SoC 的 `postprocess-performance-<soc>.json`、安全 gate、回路由复验、按勾选项交付的回流材料、代码检视报告、`VERIFY_REPORT.md`；原入口保持、非目标族不变、按后处理策略验收 |
+| integration | 最终保留 commit 与验收证据、workspace-manifest、两个全集 | 合并条件判定（fast-forward 等价：`merge-equivalence.json` + 复用清单免重测；并发变更：重新冻结 scope + 全量复测）、目标 SoC 的 `postprocess-performance-<soc>.json`、安全 gate、回路由复验、可选的代码检视报告、`VERIFY_REPORT.md`；原入口保持、非目标族不变、按后处理策略验收 |
 
 理论建模在 analysis 搜索、比较方案时按分析 Skill 的[分析标准](../../ops-perf-analysis/references/analysis-execution.md#分析标准)评估并按需使用。交接复核其使用依据与证据可信度，不以性能预测模型的运行成功或预测精度作为实施放行条件；精度、安全及实测终选规则不变。
 
@@ -143,15 +131,11 @@ generalization 保留既有规则：
 
 ## 6. 派发、状态与报告
 
-两条 backend 的分析任务按 `ops-perf-analysis` 的「Agent 的参考输入」检索其内置[板卡事实库](../../ops-perf-analysis/references/kb/README.md)、`$KB_ROOT/distill/book` 和其他资料；各项之间没有固定先后顺序。主 Agent 将实际加载的分析 Skill 内 `references/kb/`、目标册 `INDEX.md`、`distill/book` 的绝对路径和适用范围随概览派发；未命中或证据不足时记录缺口，再补查其他来源。
+主 Agent 将可用的知识来源、最佳实践、优化方法和理论建模的概览、真实索引入口与目标适用范围作为两条 backend 的分析输入；仅在 AscendC 路径追加 MC²、静态性能检视与 API 文档检索三项，DSL 不接收这三项。缺失来源注明原因。分析 Agent 浏览适用概览后根据当前任务择优选择方案、按需深读资料，平台/API/同步及特殊路线检查独立于资料选择；实施验证消费所选方案及其实际采用的证据。
 
-主 Agent 将精炼区（`$KB_ROOT/distill/book`）、扩展知识库、最佳实践、优化方法和理论建模的概览、真实索引入口与目标适用范围作为两条 backend 的分析输入；仅在 AscendC 路径追加 MC²、静态性能检视与 API 文档检索三项，DSL 不接收这三项。缺失来源注明原因。分析 Agent 浏览适用概览后根据当前任务择优选择方案、按需深读资料，平台/API/同步及特殊路线检查独立于资料选择；实施验证消费所选方案及其实际采用的证据。选用外部知识库时，使用知识仓自身 `install.sh <tool> <project> consumer` 安装的 `knowledge-query`，不使用 cannbot-skills 中的旧版副本。主 Agent 在首次派发需要它的阶段前读取该 Skill 与 `references/cli.md`，解析一次 `KB_ROOT` 并全程复用：优先按 Query 自身规则使用环境变量 `CANNBOT_KNOWLEDGE_ROOT`、当前目录及祖先中的 `.cannbot/knowledge.env`、真实 Skill 所在知识仓；未配置且尚未定位时，可检查项目下 `.cannbot/dependencies/*/cannbot-knowledge`，或同级检出的 cannbot-knowledge，并显式交给 Query。`KB_ROOT` 必须是包含 `governance/` 与 `knowledge/` 的仓根绝对路径，不是 `knowledge/` Bundle 根；显式配置无效时报告配置错误，不静默改用别的仓。
+用户要求使用本地知识库，或通过 `CANNBOT_KNOWLEDGE_ROOT`、项目 `.cannbot/knowledge.env` 配置了知识仓时，在首次需要查询前从项目目录运行一次 `knowledge-query` 的 `discover --json`（用户指定仓根时传 `--knowledge-root`）。将结果中的绝对路径 `root` 作为 `KB_ROOT` 传给需要检索的阶段。未启用或用户明确关闭时省略本地检索和该字段。启用后不可用记 `kb_unavailable` 并继续。
 
-首次进入该知识仓运行 `discover --json`，使用其返回的 `root` 与真实覆盖信息；同一任务、同一知识根且索引指纹未变时复用。Query 只读已准备的索引；索引缺失、损坏或 stale 时记录具体错误，由知识仓安装器或维护者准备，不在调优阶段自动重建或扫描全库兜底。外部知识库不可用（Skill 未安装、依赖仓克隆被跳过、离线、配置或索引错误）不是阻塞项：信封省略 `KB_ROOT`，阶段标注 `kb_unavailable`，继续使用内置板卡事实库和其他有效输入，不降低精度与性能验收要求；主 Agent 在报告中登记原因与恢复方式。有效零命中保留为当前决策的知识缺口，不等同于知识库不可用，更不能作为技术不可行的证据。
-
-读取 `$WORKFLOW_ROOT/workflows/task-prompts.md`，按 ROLE 只取对应模板；通用信封的字段定义以该稳定派发入口为准。传入 WORKFLOW_ROOT、WORKFLOW_SCRIPTS、REQUEST、RUN_MANIFEST、WORKFLOW_STATE、TUNING_MODE、TARGET_SOCS、ROUND、CODE_DIR、KB_ROOT（或省略）、REFINERY_ROOT（或省略，仅后处理回流）、输入/输出、ACCEPTANCE 和条件技能；不把整个编排契约复制给 subagent。
-
-派发前主 Agent 必须读取本次 `ROLE` 对应的 `workflows/prompts/<role>.md` 并按模板逐字段填写信封；只凭通用信封手写视为派发准备未完成。信封内路径与工作流脚本调用必须是解析后的绝对路径，`$WORKFLOW_ROOT`/`$WORKFLOW_SCRIPTS` 是主 Agent 侧占位符而非环境变量；子 agent 在自己工作目录内的常规相对路径操作不受影响。同一 `ROLE` 已有 `in_progress` 或取消中的会话时，先核对保存点与产物再决定是否补派；预计超过 2 分钟的命令建议后台执行并轮询日志。
+派发前主 Agent 必须读取本次 `ROLE` 对应的 `workflows/prompts/<role>.md`，按[通用信封](../workflows/task-prompts.md)和角色模板逐字段填写信封。信封内路径与工作流脚本调用必须是解析后的绝对路径，`$WORKFLOW_ROOT`/`$WORKFLOW_SCRIPTS` 是主 Agent 侧占位符而非环境变量；子 agent 在自己工作目录内的常规相对路径操作不受影响。同一 `ROLE` 已有 `in_progress` 或取消中的会话时，先核对保存点与产物再决定是否补派；预计超过 2 分钟的命令建议后台执行并轮询日志。
 
 使用 `$WORKFLOW_SCRIPTS/workflow_state.py` 管理状态，具体命令和字段按需读取 `$WORKFLOW_ROOT/workflows/references/state-reporting.md`。主 Agent 派发前 mark in_progress，验收后 complete；诊断假设/候选变化时记录 progress。阶段没有真实开始时间就保留未知，不伪造耗时。
 
@@ -172,8 +156,6 @@ generalization 保留既有规则：
 - 最终保留 commit（final 标签）完成功能/性能全集验收，原工程经条件化合并（fast-forward 等价或全量复验）交付，非目标芯片族与未涉及模板保持原实现。
 - 目标 SoC 上的两个全集均无新增或恶化的精度失败，性能通过后处理逐例门禁。回路由和 no-op 均须有最终身份的全集证据。
 - `性能调优报告.md` 与机器状态一致，逐轮/最终性能、精度异常、是否达标、未决问题和安全恢复点完整。泛化内外层计数和最终 ratio 完整。
-- 若启用知识回流，后处理已从 `analysis.md` 和 `selection.json` 整理回流材料：有 `REFINERY_ROOT` 时按 cann-refinery README「整理原料」写入原料卡，否则写入本地 `$OUTPUT_DIR/integration/knowledge-reflux/`；两条路径都不推送，也不得把原料卡写成已确立知识。
-- 启用 experience_policy 时，全部轮次已覆盖到可操作经验，bundle/material/review 的当前字节已通过经验门禁；不得以“原件齐全”替代经验正文，也不得把自评或同一代理改名当独立阅读验证。
 - 正常成功、失败、等待用户或 blocker 返回前更新状态与报告；finish success 需全部四阶段完成且证据 SHA 未变，不能用对话替代落盘结果。
 
 ## 冻结效果策略

@@ -47,13 +47,19 @@ def test_workflow_has_one_contract_and_small_dispatch_envelope() -> None:
         "ACCEPTANCE:",
         "CONDITIONAL_SKILLS:",
     ):
-        assert "通用信封的字段定义以该稳定派发入口为准" in contract
         assert field in prompts
+    assert "../workflows/task-prompts.md" in contract
     assert "必须保留的稳定派发入口" in prompts
     assert "不复制或改写业务规则" in prompts
     assert "只读取一份角色模板" in prompts
     assert len(prompts.splitlines()) < 80
-    assert not (ROOT / "skills" / "ops-perf-optimize-workflow" / "workflows" / "resume-and-lessons.md").exists()
+    assert not (
+        ROOT
+        / "skills"
+        / "ops-perf-optimize-workflow"
+        / "workflows"
+        / "resume-and-lessons.md"
+    ).exists()
 
 
 def test_dispatch_templates_cover_every_role_and_mode_specific_interface() -> None:
@@ -72,16 +78,24 @@ def test_dispatch_templates_cover_every_role_and_mode_specific_interface() -> No
         assert f"ROLE: {role}" in loaded.get(role, "")
 
     baseline = loaded.get("baseline", "")
-    baseline_acceptance = baseline.partition("ACCEPTANCE:")[2].partition("CONDITIONAL_SKILLS:")[0]
+    baseline_acceptance = baseline.partition("ACCEPTANCE:")[2].partition(
+        "CONDITIONAL_SKILLS:"
+    )[0]
     assert "ops-perf-baseline-evaluate" in baseline_acceptance
     assert "<" not in baseline_acceptance
 
-    assert "performance-full-cases.csv" in read("skills/ops-perf-optimize-workflow/workflows/prompts/generation.md")
-    assert "generalization-full-cases.csv" in read("skills/ops-perf-optimize-workflow/workflows/prompts/generation.md")
+    assert "performance-full-cases.csv" in read(
+        "skills/ops-perf-optimize-workflow/workflows/prompts/generation.md"
+    )
+    assert "generalization-full-cases.csv" in read(
+        "skills/ops-perf-optimize-workflow/workflows/prompts/generation.md"
+    )
     assert "performance-tuning-cases.csv" in loaded.get("analysis", "")
     assert "generalization-tuning-cases.csv" in loaded.get("analysis", "")
     assert "MC²/多 rank" in loaded.get("analysis", "")
-    assert "implementation-contract-<scheme_id>.json" in loaded.get("implementation", "")
+    assert "implementation-contract-<scheme_id>.json" in loaded.get(
+        "implementation", ""
+    )
     assert "scheme-conformance-gate.json" in loaded.get("implementation", "")
     assert "public API/constraints/dtypes unchanged" in loaded.get("implementation", "")
     assert "integration-safety-gate.json" in loaded.get("integration", "")
@@ -129,7 +143,7 @@ def test_deterministic_rope_quant_and_family_routing_remain_explicit() -> None:
 def test_exact_implementation_contract_and_conformance_gate_are_mechanical() -> None:
     analysis = read("skills/ops-perf-analysis/SKILL.md")
     impl = read("skills/ops-perf-implementation/SKILL.md")
-    contract = read("skills/ops-perf-optimize-workflow/references/workflow-contract.md")
+    read("skills/ops-perf-optimize-workflow/references/workflow-contract.md")
     for token in (
         '"implementation_mode": "exact"',
         '"substitution_policy": "forbidden"',
@@ -150,10 +164,10 @@ def test_soc_isolation_and_public_contract_span_workflow_agents_skills() -> None
     analysis = read("skills/ops-perf-analysis/SKILL.md")
     impl = read("skills/ops-perf-implementation/SKILL.md")
     integrate = read("skills/ops-perf-postprocess/references/merge-protocol.md")
-    mechanics = read(
-        "skills/ops-perf-postprocess/references/integration-mechanics.md"
+    mechanics = read("skills/ops-perf-postprocess/references/integration-mechanics.md")
+    integration_prompt = read(
+        "skills/ops-perf-optimize-workflow/workflows/prompts/integration.md"
     )
-    integration_prompt = read("skills/ops-perf-optimize-workflow/workflows/prompts/integration.md")
     combined = "\n".join(
         (skill, contract, analysis, impl, integrate, mechanics, integration_prompt)
     )
@@ -176,7 +190,7 @@ def test_soc_isolation_and_public_contract_span_workflow_agents_skills() -> None
 
 def test_case_freezing_is_deterministic_and_not_agent_work() -> None:
     skill = read("skills/ops-perf-optimize-workflow/SKILL.md")
-    contract = read("skills/ops-perf-optimize-workflow/references/workflow-contract.md")
+    read("skills/ops-perf-optimize-workflow/references/workflow-contract.md")
     case_designer = read(
         "skills/ops-perf-baseline-evaluate/references/case-generation.md"
     )
@@ -196,7 +210,7 @@ def test_case_freezing_is_deterministic_and_not_agent_work() -> None:
 
 def test_reviewed_mode_analysis_and_acceptance_guards_remain_explicit() -> None:
     skill = read("skills/ops-perf-optimize-workflow/SKILL.md")
-    contract = read("skills/ops-perf-optimize-workflow/references/workflow-contract.md")
+    read("skills/ops-perf-optimize-workflow/references/workflow-contract.md")
     analysis = read("skills/ops-perf-analysis/SKILL.md")
     case_designer = read(
         "skills/ops-perf-baseline-evaluate/references/case-generation.md"

@@ -44,6 +44,8 @@ TERMINAL_REASON_CODES = (
 # records an explicit operator decision.
 CASE_CONVERGE_STATUSES = ("converged", "waived")
 # Structural directions proposed by analysis must be resolved before success/completed.
+PHASES = ("baseline", "analysis", "implementation", "integration")
+UNRESOLVED_STRUCTURAL_STATUSES = ("not_attempted", "blocked_by_scope")
 STRUCTURAL_DIRECTION_STATUSES = (
     "not_attempted",  # proposed, not yet implemented — UNRESOLVED
     "blocked_by_scope",  # frozen scope too narrow — UNRESOLVED (re-freeze + re-attempt)

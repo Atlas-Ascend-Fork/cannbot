@@ -115,7 +115,8 @@ def create_request(
 
 @pytest.mark.parametrize("confirmed_by", ["user", "Agent（用户授权全自动执行）"])
 def test_large_performance_selection_is_deterministic_and_confirmed_explicitly(
-    tmp_path: Path, confirmed_by: str,
+    tmp_path: Path,
+    confirmed_by: str,
 ) -> None:
     code = tmp_path / "code"
     code.mkdir()
@@ -336,9 +337,10 @@ def test_load_request_validates_target_scope_and_loads_legacy_requests(
     payload = load(request)
     assert payload["optimization_objective"]["scope"] == "per_case"
     assert payload["optimization_objective"]["comparison"] == "ge"
-    assert load_request(request, validate_live=False)["optimization_objective"][
-        "scope"
-    ] == "per_case"
+    assert (
+        load_request(request, validate_live=False)["optimization_objective"]["scope"]
+        == "per_case"
+    )
 
     for scope in (None, "", "global"):
         payload["optimization_objective"]["scope"] = scope
@@ -596,10 +598,18 @@ def run_create_request(
 
 
 def test_create_request_requires_explicit_confirmation(tmp_path: Path) -> None:
-    result = run_create_request(tmp_path, (
-        "--target-soc", "Ascend950", "--functional-mode", "reuse_performance",
-        "--cann-env-command", "inherit",
-    ), confirmed=False)
+    result = run_create_request(
+        tmp_path,
+        (
+            "--target-soc",
+            "Ascend950",
+            "--functional-mode",
+            "reuse_performance",
+            "--cann-env-command",
+            "inherit",
+        ),
+        confirmed=False,
+    )
     assert result.returncode == 2
     assert "--confirmed-by" in result.stderr
     assert not (tmp_path / "request.json").exists()
@@ -705,13 +715,19 @@ def test_new_effect_policy_default_override_and_legacy_missing_field(
         == "median_v1"
     )
     create_request(
-        request, code, cases, extra=("--performance-effect-policy", "confidence_effect_v1")
+        request,
+        code,
+        cases,
+        extra=("--performance-effect-policy", "confidence_effect_v1"),
     )
     assert load(request)["performance_effect_policy"]["id"] == "confidence_effect_v1"
     run("freeze", "--request", request, "--output-dir", tmp_path / "explicit")
-    assert load(tmp_path / "explicit/run-manifest.json")["configuration"][
-        "performance_effect_policy"
-    ]["id"] == "confidence_effect_v1"
+    assert (
+        load(tmp_path / "explicit/run-manifest.json")["configuration"][
+            "performance_effect_policy"
+        ]["id"]
+        == "confidence_effect_v1"
+    )
     legacy = load(request)
     legacy.pop("performance_effect_policy")
     request.write_text(json.dumps(legacy))
@@ -720,6 +736,39 @@ def test_new_effect_policy_default_override_and_legacy_missing_field(
         "performance_effect_policy"
         not in load(tmp_path / "legacy/run-manifest.json")["configuration"]
     )
+
+
+@pytest.mark.parametrize("review", [False, True])
+def test_code_review_choice_survives_request_freeze_and_state(
+    tmp_path: Path, review: bool
+) -> None:
+    from workflow_state import validate_frozen_effect_policy
+
+    code = tmp_path / "code"
+    code.mkdir()
+    (code / "kernel.cpp").write_text("// fixture")
+    cases = tmp_path / "cases.csv"
+    write_cases(cases, 2)
+    request = tmp_path / "request.json"
+    create_request(request, code, cases, extra=("--code-review",) if review else ())
+    output = tmp_path / "run"
+    run("freeze", "--request", request, "--output-dir", output)
+    manifest = output / "run-manifest.json"
+    state = output / "workflow-state.json"
+    subprocess.run(
+        [sys.executable, STATE_TOOL, "start", "--manifest", manifest, "--state", state],
+        check=True,
+    )
+    frozen = load(manifest)
+    started = load(state)
+    for record in (load(request), frozen["configuration"], started):
+        assert ("code_review_skill" in record) == review
+        if review:
+            assert record["code_review_skill"] == "ascendc-code-review"
+    if review:
+        del frozen["configuration"]["code_review_skill"]
+        with pytest.raises(ValueError, match="code review skill changed"):
+            validate_frozen_effect_policy(started, frozen)
 
 
 def test_freeze_rejects_a_failed_preflight_report(tmp_path: Path) -> None:
@@ -734,7 +783,16 @@ def test_freeze_rejects_a_failed_preflight_report(tmp_path: Path) -> None:
     baseline_dir = output / "baseline"
     baseline_dir.mkdir(parents=True)
     (baseline_dir / "preflight-report.json").write_text(
-        json.dumps({"summary": {"status": "fail", "fail_count": 2, "warn_count": 0, "checks": []}}),
+        json.dumps(
+            {
+                "summary": {
+                    "status": "fail",
+                    "fail_count": 2,
+                    "warn_count": 0,
+                    "checks": [],
+                }
+            }
+        ),
         encoding="utf-8",
     )
     with pytest.raises(subprocess.CalledProcessError) as failure:
@@ -742,7 +800,16 @@ def test_freeze_rejects_a_failed_preflight_report(tmp_path: Path) -> None:
     assert "preflight failed with 2 failure" in failure.value.stdout
     # A passing report (or no report at all) still freezes.
     (baseline_dir / "preflight-report.json").write_text(
-        json.dumps({"summary": {"status": "pass", "fail_count": 0, "warn_count": 1, "checks": []}}),
+        json.dumps(
+            {
+                "summary": {
+                    "status": "pass",
+                    "fail_count": 0,
+                    "warn_count": 1,
+                    "checks": [],
+                }
+            }
+        ),
         encoding="utf-8",
     )
     result = run("freeze", "--output-dir", output, "--request", request)
@@ -758,8 +825,10 @@ def test_freeze_identity_ignores_test_artifact_dirs(tmp_path: Path) -> None:
     write_cases(performance, 5)
     request = tmp_path / "request.json"
     create_request(request, code, performance)
-    clean = run("freeze", "--output-dir", tmp_path / "run-clean", "--request", request)
-    baseline_sha = load(tmp_path / "run-clean" / "run-manifest.json")["inputs"]["code"]["sha256"]
+    run("freeze", "--output-dir", tmp_path / "run-clean", "--request", request)
+    baseline_sha = load(tmp_path / "run-clean" / "run-manifest.json")["inputs"]["code"][
+        "sha256"
+    ]
     # Test artifacts (source-suffix files under golden_cache/) appear after the
     # functional baseline ran pytest inside the worktree.
     cache = code / "golden_cache" / "case-000"
@@ -768,4 +837,7 @@ def test_freeze_identity_ignores_test_artifact_dirs(tmp_path: Path) -> None:
     (cache / "meta.cpp").write_text("// generated\n", encoding="utf-8")
     dirty = run("freeze", "--output-dir", tmp_path / "run-dirty", "--request", request)
     assert dirty["status"] == "frozen"
-    assert load(tmp_path / "run-dirty" / "run-manifest.json")["inputs"]["code"]["sha256"] == baseline_sha
+    assert (
+        load(tmp_path / "run-dirty" / "run-manifest.json")["inputs"]["code"]["sha256"]
+        == baseline_sha
+    )

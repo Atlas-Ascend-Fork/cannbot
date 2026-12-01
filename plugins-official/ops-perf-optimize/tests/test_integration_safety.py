@@ -13,6 +13,7 @@ from __future__ import annotations
 import importlib.util
 import hashlib
 import json
+import platform
 import subprocess
 import sys
 from pathlib import Path
@@ -96,23 +97,209 @@ def scope(*, routes: bool) -> dict:
     return value
 
 
-def test_unverified_soc_requires_route_and_fallback_for_changed_shared_code(tmp_path: Path) -> None:
+def test_unverified_soc_requires_route_and_fallback_for_changed_shared_code(
+    tmp_path: Path,
+) -> None:
     baseline, candidate = roots(tmp_path)
     candidate_safety = SAFETY.validate_candidate_safety(baseline, candidate)
-    report = SAFETY.validate_scope(scope(routes=False), baseline, candidate, candidate_safety)
+    report = SAFETY.validate_scope(
+        scope(routes=False), baseline, candidate, candidate_safety
+    )
     assert report["decision"] == "fail"
     assert report["unverified_socs"] == ["Ascend910B"]
     assert report["changed_shared_generation_files"] == ["op_host/test_tiling.cpp"]
     assert "lacks SoC-isolation evidence" in report["failures"][0]
 
 
-def test_target_guard_plus_non_target_fallback_passes_generation_isolation(tmp_path: Path) -> None:
+def test_target_guard_plus_non_target_fallback_passes_generation_isolation(
+    tmp_path: Path,
+) -> None:
     baseline, candidate = roots(tmp_path)
     candidate_safety = SAFETY.validate_candidate_safety(baseline, candidate)
-    report = SAFETY.validate_scope(scope(routes=True), baseline, candidate, candidate_safety)
+    report = SAFETY.validate_scope(
+        scope(routes=True), baseline, candidate, candidate_safety
+    )
     assert report["decision"] == "pass"
     assert report["isolation_required"] is True
     assert not report["candidate_safety"]["changed_public_contract_files"]
+
+
+@pytest.fixture
+def standalone_project(tmp_path, monkeypatch):
+    baseline, candidate = roots(tmp_path)
+    value = scope(routes=False)
+    sku = "Ascend950PR_9579"
+    sdk = tmp_path / "sdk"
+    configs = sdk / f"{platform.machine()}-linux/data/platform_config"
+    for full, short, arch in [
+        (sku, "Ascend950", "3510"),
+        ("Ascend910A", "Ascend910", "1001"),
+        ("Ascend350_354f", "Ascend350", "3510"),
+        ("Ascend910B", "Ascend910", "1001"),
+        ("Ascend910B1", "Ascend910B", "2201"),
+        ("Ascend910_9392", "Ascend910_93", "2201"),
+    ]:
+        write(
+            configs,
+            full + ".ini",
+            f"[version]\nSoC_version={full}\nShort_SoC_version={short}\nNpuArch={arch}\n",
+        )
+    monkeypatch.delenv("ASCEND_HOME_PATH", raising=False)
+    preflight = tmp_path / "preflight.json"
+    preflight.write_text(
+        json.dumps(
+            {"checks": [{"name": "cann-env", "status": "ok", "detail": str(sdk)}]}
+        )
+    )
+    safety = SAFETY.validate_candidate_safety(baseline, candidate)
+
+    return baseline, candidate, value, preflight, safety
+
+
+def test_standalone_sku_and_arch_match(standalone_project):
+    baseline, candidate, value, preflight, safety = standalone_project
+    sku = "Ascend950PR_9579"
+
+    def check(target, declaration):
+        value.update(target_socs=[target], verified_socs=[target])
+        value["supported_socs"] = [
+            {"name": declaration, "evidence": ["CMakeLists.txt:1"]}
+        ]
+        for root in (baseline, candidate):
+            write(
+                root,
+                "CMakeLists.txt",
+                f"set(COMPILE_TARGET {declaration.replace('Ascend950', 'Ascend 950')})\n",
+            )
+        return SAFETY.validate_scope(
+            value, baseline, candidate, safety, [target], preflight=preflight
+        )
+
+    for target, declaration in (
+        (sku, "dav-3510"),
+        (sku, "Ascend950"),
+        ("Ascend910B1", "dav-2201"),
+        ("Ascend910B", "dav-1001"),
+    ):
+        result = check(target, declaration)
+        assert result["decision"] == "pass"
+        assert result["verified_socs"] == [target]
+        assert result["unverified_socs"] == []
+        assert not result["isolation_required"]
+    for target, declaration in (
+        (sku, "Ascend910B"),
+        ("Ascend910B1", "Ascend910B"),
+        ("Ascend910B", "dav-2201"),
+        ("UnknownSKU", "dav-3510"),
+    ):
+        with pytest.raises(SAFETY.ContractError, match="absent from supported_socs"):
+            check(target, declaration)
+
+
+def test_standalone_declaration_identity(standalone_project):
+    baseline, candidate, value, preflight, safety = standalone_project
+    value.update(target_socs=["Ascend910A"], verified_socs=["Ascend910A"])
+    for root in (baseline, candidate):
+        write(root, "decl.cpp", "auto a = SocVersion::ASCEND910B;\n")
+        write(root, "targets.txt", "Ascend910A\n")
+        write(root, "CMakeLists.txt", "set(SOC_VERSION Ascend910B1)\n")
+    value["supported_socs"] = [{"name": "Ascend910", "evidence": ["CMakeLists.txt:1"]}]
+    with pytest.raises(SAFETY.ContractError, match="does not name"):
+        SAFETY.validate_scope(value, baseline, candidate, safety, preflight=preflight)
+    value["supported_socs"] = [
+        {"name": "Ascend910A", "evidence": ["targets.txt:1"]},
+        {"name": "Ascend910B", "evidence": ["decl.cpp:1"]},
+    ]
+    assert SAFETY.validate_scope(
+        value, baseline, candidate, safety, preflight=preflight
+    )["isolation_required"]
+    value.update(target_socs=["Ascend910B"], verified_socs=["Ascend910B"])
+    value["supported_socs"] = value["supported_socs"][1:]
+    with pytest.raises(SAFETY.ContractError, match="absent from supported_socs"):
+        SAFETY.validate_scope(value, baseline, candidate, safety, preflight=preflight)
+    for target, accepted in (("Ascend910_9392", True), ("Ascend910B", False)):
+        value.update(target_socs=[target], verified_socs=[target])
+        if accepted:
+            assert (
+                SAFETY.validate_scope(
+                    value, baseline, candidate, safety, preflight=preflight
+                )["decision"]
+                == "pass"
+            )
+        else:
+            with pytest.raises(SAFETY.ContractError):
+                SAFETY.validate_scope(
+                    value, baseline, candidate, safety, preflight=preflight
+                )
+
+    write(baseline, "legacy.txt", "Ascend910B")
+    value["supported_socs"][0]["evidence"].append("legacy.txt:1")
+    for target in ("Ascend910B1", "Ascend910B"):
+        value.update(target_socs=[target], verified_socs=[target])
+        result = SAFETY.validate_scope(
+            value, baseline, candidate, safety, preflight=preflight
+        )
+        assert result["isolation_required"] and result["decision"] == "fail"
+
+
+def test_standalone_isolation_by_arch(standalone_project):
+    baseline, candidate, value, preflight, safety = standalone_project
+    sku = "Ascend950PR_9579"
+    value.update(target_socs=[sku], verified_socs=[sku])
+    write(baseline, "CMakeLists.txt", "set(ARCH dav-3510)")
+    value["supported_socs"] = [{"name": "dav-3510", "evidence": ["CMakeLists.txt:1"]}]
+    for root in (baseline, candidate):
+        write(root, "targets.txt", "Ascend350_354f\n")
+    value["supported_socs"].append(
+        {"name": "Ascend350_354f", "evidence": ["targets.txt:1"]}
+    )
+    result = SAFETY.validate_scope(
+        value, baseline, candidate, safety, [sku], preflight=preflight
+    )
+    assert result["unverified_socs"] == ["Ascend350_354f"]
+    assert not result["isolation_required"]
+    value["supported_socs"].append(
+        {"name": "Ascend910B", "evidence": ["op_host/config/ascend910b/op.json"]}
+    )
+    result = SAFETY.validate_scope(
+        value, baseline, candidate, safety, [sku], preflight=preflight
+    )
+    assert result["isolation_required"] and result["decision"] == "fail"
+
+
+def test_archived_review_does_not_shadow_registered_report(tmp_path):
+    from test_merge_equivalence_gate import equivalence, manifest, report, reused_gate
+    from workflow_state import _verify_stage_evidence, artifact_identity
+
+    manifest_path = manifest(tmp_path)
+    payload = json.loads(manifest_path.read_text())
+    payload["configuration"]["code_review_skill"] = "ascendc-code-review"
+    manifest_path.write_text(json.dumps(payload))
+    paths = [
+        report(tmp_path),
+        equivalence(tmp_path),
+        Path(reused_gate(tmp_path, manifest_path)),
+    ]
+    review = tmp_path / "integration/code-review.md"
+    archived = tmp_path / "archive/code-review.md"
+    for path in (review, archived):
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("Reviewed")
+    state = {
+        "manifest": artifact_identity(manifest_path),
+        "code_review_skill": "ascendc-code-review",
+    }
+    shadow_gate = archived.parent / paths[-1].name
+    shadow_gate.write_text("{}")
+    paths.append(shadow_gate)
+    for reports in ([review, archived], [archived, review], [archived]):
+        record = {
+            "status": "complete",
+            "artifacts": [artifact_identity(p) for p in paths + reports],
+        }
+        invalid = []
+        _verify_stage_evidence(state, "phase.integration", record, invalid)
+        assert bool(invalid) == (review not in reports)
 
 
 def test_cli_rejects_shared_helper_edit_outside_host_and_kernel(tmp_path: Path) -> None:
@@ -122,16 +309,32 @@ def test_cli_rejects_shared_helper_edit_outside_host_and_kernel(tmp_path: Path) 
     write(baseline, "common/helper.h", "constexpr int block = 128;\n")
     write(candidate, "common/helper.h", "constexpr int block = 256;\n")
     isolation_scope = {
-        "schema_version": 1, "target_socs": ["Ascend950"],
+        "schema_version": 1,
+        "target_socs": ["Ascend950"],
         "baseline_files": snapshot(baseline),
-        "editable_ranges": {"op_host/test_tiling.cpp": [{
-            "start": 1, "end": 1, "kind": "routing", "reason": "Target dispatch only",
-        }]},
+        "editable_ranges": {
+            "op_host/test_tiling.cpp": [
+                {
+                    "start": 1,
+                    "end": 1,
+                    "kind": "routing",
+                    "reason": "Target dispatch only",
+                }
+            ]
+        },
         "new_files": {},
     }
-    command = [sys.executable, str(SCRIPT), "--baseline", str(baseline), "--candidate", str(candidate)]
+    command = [
+        sys.executable,
+        str(SCRIPT),
+        "--baseline",
+        str(baseline),
+        "--candidate",
+        str(candidate),
+    ]
     for name, value in {
-        "scope": scope(routes=True), "isolation-scope": isolation_scope,
+        "scope": scope(routes=True),
+        "isolation-scope": isolation_scope,
         "manifest": {"configuration": {"target_socs": ["Ascend950"]}},
     }.items():
         path = tmp_path / f"{name}.json"
@@ -143,7 +346,9 @@ def test_cli_rejects_shared_helper_edit_outside_host_and_kernel(tmp_path: Path) 
     assert result.returncode == 1, result.stderr
     gate = json.loads(out.read_text())
     assert gate["decision"] == "fail"
-    assert any("common/helper.h" in error for error in gate["source_isolation"]["failures"])
+    assert any(
+        "common/helper.h" in error for error in gate["source_isolation"]["failures"]
+    )
     write(candidate, "common/helper.h", "constexpr int block = 128;\n")
     result = subprocess.run(command, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
@@ -187,7 +392,9 @@ def test_supported_soc_list_cannot_omit_uncommented_add_config(tmp_path: Path) -
         assert "ascend910b" in str(error)
         assert "commented_soc" not in str(error)
     else:
-        raise AssertionError("supported_socs cannot hide a declared non-target generation")
+        raise AssertionError(
+            "supported_socs cannot hide a declared non-target generation"
+        )
 
 
 def test_supported_soc_evidence_must_name_the_soc(tmp_path: Path) -> None:
@@ -215,7 +422,9 @@ def test_route_evidence_must_be_local_to_each_changed_file(tmp_path: Path) -> No
     except SAFETY.ContractError as error:
         assert "must point into changed file" in str(error)
     else:
-        raise AssertionError("unrelated target guards cannot justify a changed shared file")
+        raise AssertionError(
+            "unrelated target guards cannot justify a changed shared file"
+        )
 
 
 def test_integration_gate_rejects_interface_drift(tmp_path: Path) -> None:
@@ -234,9 +443,14 @@ def test_integration_gate_rejects_interface_drift(tmp_path: Path) -> None:
 
 def external_scope(tmp_path: Path) -> tuple[dict, dict]:
     declaration = tmp_path / "upstream-README.md"
-    declaration.write_text("Ascend910B and Ascend950 supported. ASCEND950 arch35 isolated route.\n")
-    receipt = {"kind": "external_dsl_declaration", "path": str(declaration),
-               "sha256": hashlib.sha256(declaration.read_bytes()).hexdigest()}
+    declaration.write_text(
+        "Ascend910B and Ascend950 supported. ASCEND950 arch35 isolated route.\n"
+    )
+    receipt = {
+        "kind": "external_dsl_declaration",
+        "path": str(declaration),
+        "sha256": hashlib.sha256(declaration.read_bytes()).hexdigest(),
+    }
     value = scope(routes=True)
     for entry in value["supported_socs"]:
         entry["evidence"] = [receipt]
@@ -248,11 +462,20 @@ def test_dsl_external_sha_declarations_preserve_route_gate(tmp_path: Path) -> No
     baseline, candidate = roots(tmp_path)
     value, receipt = external_scope(tmp_path)
     safety = SAFETY.validate_candidate_safety(baseline, candidate)
-    report = SAFETY.validate_scope(value, baseline, candidate, safety, backend="cannbot_dsl")
+    report = SAFETY.validate_scope(
+        value, baseline, candidate, safety, backend="cannbot_dsl"
+    )
     assert report["decision"] == "pass"
-    assert report["external_declaration_receipts"] == [{"path": receipt["path"], "sha256": receipt["sha256"]}]
+    assert report["external_declaration_receipts"] == [
+        {"path": receipt["path"], "sha256": receipt["sha256"]}
+    ]
     value["shared_file_routes"] = {}
-    assert SAFETY.validate_scope(value, baseline, candidate, safety, backend="cannbot_dsl")["decision"] == "fail"
+    assert (
+        SAFETY.validate_scope(
+            value, baseline, candidate, safety, backend="cannbot_dsl"
+        )["decision"]
+        == "fail"
+    )
 
 
 def test_external_declarations_require_manifest_dsl_backend(tmp_path: Path) -> None:
@@ -264,8 +487,12 @@ def test_external_declarations_require_manifest_dsl_backend(tmp_path: Path) -> N
         SAFETY.validate_scope(value, baseline, candidate, safety)
 
 
-@pytest.mark.parametrize("defect", ["modified", "missing", "relative", "digest", "kind", "unnamed"])
-def test_external_dsl_declaration_invalid_receipts_fail(tmp_path: Path, defect: str) -> None:
+@pytest.mark.parametrize(
+    "defect", ["modified", "missing", "relative", "digest", "kind", "unnamed"]
+)
+def test_external_dsl_declaration_invalid_receipts_fail(
+    tmp_path: Path, defect: str
+) -> None:
     baseline, candidate = roots(tmp_path)
     value, receipt = external_scope(tmp_path)
     path = Path(receipt["path"])

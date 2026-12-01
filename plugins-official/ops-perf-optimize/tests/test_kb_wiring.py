@@ -50,7 +50,10 @@ def test_install_declares_knowledge_repo_without_bundling_legacy_query() -> None
     sources = json.loads(read(ROOT / "plugin-sources.json"))["skills"]
     assert not any("cannbot-knowledge" in source for source in sources)
     manifest = json.loads(read(ROOT / ".claude-plugin" / "plugin.json"))
-    assert manifest["dependencies"] == ["ops-perf-optimize-skills", "gitcode-toolkit-skill"]
+    assert manifest["dependencies"] == [
+        "ops-perf-optimize-skills",
+        "gitcode-toolkit-skill",
+    ]
 
 
 def test_marketplace_does_not_reinstall_the_legacy_query_bundle() -> None:
@@ -66,55 +69,32 @@ def test_marketplace_does_not_reinstall_the_legacy_query_bundle() -> None:
     assert "discover --json" in installer
 
 
-def test_dispatch_envelope_carries_kb_root() -> None:
-    prompts = read(
-        ROOT / "skills" / "ops-perf-optimize-workflow" / "workflows" / "task-prompts.md"
-    )
-    assert (
-        "KB_ROOT: <absolute cannbot-knowledge repository root containing governance/ and knowledge/, or absent>"
-        in prompts
-    )
-    assert "按编排契约解析一次后全程复用" in prompts
+def test_default_dispatch_omits_optional_root_fields() -> None:
+    workflows = ENTRY_SKILL.parent / "workflows"
+    for path in (workflows / "task-prompts.md", *(workflows / "prompts").glob("*.md")):
+        prompt = read(path)
+        assert "KB_ROOT:" not in prompt, path
 
 
-def test_contract_defines_bootstrap_order_and_non_blocking_degradation() -> None:
+def test_workflow_supports_optional_local_knowledge() -> None:
     contract = read(CONTRACT)
-    assert "环境变量 `CANNBOT_KNOWLEDGE_ROOT`" in contract
+    assert "CANNBOT_KNOWLEDGE_ROOT" in contract
     assert ".cannbot/knowledge.env" in contract
-    assert ".cannbot/dependencies/*/cannbot-knowledge`" in contract
-    assert "不是 `knowledge/` Bundle 根" in contract
     assert "discover --json" in contract
-    assert "不在调优阶段自动重建或扫描全库兜底" in contract
-    assert "有效零命中" in contract
-    assert "KB_ROOT（或省略）" in contract
-    assert "信封省略 `KB_ROOT`" in contract
+    assert "`KB_ROOT`" in contract
     assert "kb_unavailable" in contract
-    assert "不降低精度与性能验收要求" in contract
-    entry = read(ENTRY_SKILL)
-    assert "解析一次 `KB_ROOT`" in entry
-    assert "kb_unavailable: true" in entry
 
 
 def test_analysis_records_actually_adopted_kb_cards() -> None:
     analysis = read(ANALYSIS)
     assert "`knowledge-query`" in analysis
-    assert "`KB_ROOT`" in analysis
-    assert "kb_unavailable" in analysis
     execution = read(ANALYSIS_EXEC)
-    assert "信封 `KB_ROOT`" in execution
-    assert '`--knowledge-root "$KB_ROOT"`' in execution
+    assert "`KB_ROOT`" in execution and "`--knowledge-root`" in execution
+    assert "$KB_ROOT" not in execution
     assert "`TARGET_SOCS`" in execution
     assert "`search`" in execution
     assert "`local_path` 阅读完整正文" in execution
-    assert "Concept `path`" in execution
-    assert "`card_sha256`" in execution
-    assert "receipt" in execution
-    # Retrieved cards are hypothesis-level evidence, not a replacement for the
-    # analysis standards or the shared Skill routes.
-    assert "不替代本文件的分析标准和共享 Skill 路由" in execution
-    assert "`kb_cards` 列出方案引用的 doc-id" in execution
-    assert "不虚构卡片" in execution
-    assert "知识卡引用" in execution
+    assert '"card_sha256"' in execution and "receipt" in execution
 
 
 def test_runtime_instructions_do_not_use_retired_query_commands_or_fields() -> None:

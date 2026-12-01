@@ -14,7 +14,7 @@
 from __future__ import annotations
 
 import argparse
-import difflib
+import configparser
 import hashlib
 import json
 import os
@@ -24,6 +24,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from sdk_products import runtime_family, sdk_product_names
 from cli_output import emit
 from git_tree import (
     GitTree,
@@ -38,9 +39,7 @@ from validate_implementation_conformance import (  # noqa: E402
     ContractError,
     IGNORED_DIRS,
     SOURCE_SUFFIXES,
-    file_bytes,
     is_public_contract_path,
-    relative_files,
     validate_candidate_safety,
 )
 from validate_source_isolation import (  # noqa: E402
@@ -80,7 +79,9 @@ def atomic_json(path: Path, value: dict[str, Any]) -> None:
 
 def string_list(value: Any, field: str, *, required: bool = True) -> list[str]:
     if not isinstance(value, list) or (required and not value):
-        raise ContractError(f"{field} must be a{' non-empty' if required else ''} array")
+        raise ContractError(
+            f"{field} must be a{' non-empty' if required else ''} array"
+        )
     if not all(isinstance(item, str) and item.strip() for item in value):
         raise ContractError(f"{field} must contain non-empty strings")
     result = [item.strip() for item in value]
@@ -101,12 +102,16 @@ def parse_location(location: str, *, require_line: bool) -> tuple[str, int | Non
     return raw_path, line_number
 
 
-def evidence_text(root: "TreeSource | Path", location: str, *, require_line: bool) -> str:
+def evidence_text(
+    root: "TreeSource | Path", location: str, *, require_line: bool
+) -> str:
     tree = as_tree(root)
     raw_path, line_number = parse_location(location, require_line=require_line)
     path = Path(raw_path)
     if hasattr(tree, "root"):  # directory tree: resolve and enforce containment
-        resolved = (tree.root / path).resolve() if not path.is_absolute() else path.resolve()
+        resolved = (
+            (tree.root / path).resolve() if not path.is_absolute() else path.resolve()
+        )
         try:
             resolved.relative_to(tree.root)
         except ValueError as error:
@@ -123,7 +128,9 @@ def evidence_text(root: "TreeSource | Path", location: str, *, require_line: boo
         return text
     lines = text.splitlines()
     if line_number < 1 or line_number > len(lines):
-        raise ContractError(f"evidence line is outside file: {location} (lines={len(lines)})")
+        raise ContractError(
+            f"evidence line is outside file: {location} (lines={len(lines)})"
+        )
     start = max(0, line_number - 3)
     end = min(len(lines), line_number + 2)
     return "\n".join(lines[start:end])
@@ -133,8 +140,39 @@ def normalize_soc(value: str) -> str:
     return re.sub(r"[^a-z0-9]", "", value.lower())
 
 
+def standalone_coverage(verified_socs, supported_socs, preflight, declarations):
+    measured = {soc.casefold() for soc in verified_socs}
+    declared = set().union(*declarations.values())
+    if declared == measured:
+        return [], False
+    sdk_versions, families = sdk_product_names(preflight)
+    covered = set()
+    measured_arches = set()
+    for soc in measured:
+        aliases = {soc}
+        if soc in sdk_versions:
+            arch, short = sdk_versions[soc]
+            measured_arches.add(arch)
+            aliases.update((f"dav-{arch}", f"dav_{arch}", arch))
+            aliases.add(f"socversion::{runtime_family(short)}")
+            if families.get(short) == {arch}:
+                aliases.add(short)
+        if aliases.isdisjoint(declared):
+            raise ContractError(f"target SoCs are absent from supported_socs: {soc}")
+        covered.update(aliases)
+    unverified = [soc for soc in supported_socs if declarations[soc] - covered]
+    needs_isolation = any(
+        not families.get(key, {None}).issubset(measured_arches)
+        for key in declared - covered
+    )
+    return unverified, needs_isolation
+
+
 def declaration_evidence(
-    value: Any, field: str, baseline: Path, backend: str,
+    value: Any,
+    field: str,
+    baseline: Path,
+    backend: str,
     external_receipts: list[dict[str, str]],
 ) -> list[tuple[str, str, bool]]:
     """Read source-local declarations or explicitly SHA-bound DSL documentation.
@@ -148,10 +186,14 @@ def declaration_evidence(
     for entry in value:
         if isinstance(entry, str) and entry.strip():
             location = entry.strip()
-            result.append((location, evidence_text(baseline, location, require_line=False), False))
+            result.append(
+                (location, evidence_text(baseline, location, require_line=False), False)
+            )
             continue
         if backend != "cannbot_dsl" or not isinstance(entry, dict):
-            raise ContractError(f"{field}: external declarations require manifest backend cannbot_dsl")
+            raise ContractError(
+                f"{field}: external declarations require manifest backend cannbot_dsl"
+            )
         if entry.get("kind") != "external_dsl_declaration":
             raise ContractError(f"{field}: invalid external declaration kind")
         raw_path, digest = entry.get("path"), entry.get("sha256")
@@ -163,9 +205,13 @@ def declaration_evidence(
         try:
             payload = path.read_bytes()
         except OSError as error:
-            raise ContractError(f"{field}: cannot read external declaration {path}: {error}") from error
+            raise ContractError(
+                f"{field}: cannot read external declaration {path}: {error}"
+            ) from error
         if hashlib.sha256(payload).hexdigest() != digest:
-            raise ContractError(f"{field}: external declaration SHA-256 mismatch: {path}")
+            raise ContractError(
+                f"{field}: external declaration SHA-256 mismatch: {path}"
+            )
         external_receipts.append({"path": str(path), "sha256": digest})
         # An external filename is not evidence of the declared architecture.
         result.append((str(path), payload.decode("utf-8", errors="replace"), True))
@@ -182,7 +228,9 @@ def discover_add_config_socs(root: "TreeSource | Path") -> dict[str, list[str]]:
         if Path(relative).suffix.lower() not in SOURCE_SUFFIXES:
             continue
         text = tree.read_text(relative) or ""
-        uncommented = CPP_COMMENT.sub(lambda match: "\n" * match.group(0).count("\n"), text)
+        uncommented = CPP_COMMENT.sub(
+            lambda match: "\n" * match.group(0).count("\n"), text
+        )
         for match in ADD_CONFIG_SOC.finditer(uncommented):
             name = match.group(1).strip()
             key = normalize_soc(name)
@@ -191,8 +239,9 @@ def discover_add_config_socs(root: "TreeSource | Path") -> dict[str, list[str]]:
     return discovered
 
 
-def changed_candidate_hunks(baseline: "TreeSource | Path", candidate: "TreeSource | Path",
-                           relative: str) -> list[tuple[int, int]]:
+def changed_candidate_hunks(
+    baseline: "TreeSource | Path", candidate: "TreeSource | Path", relative: str
+) -> list[tuple[int, int]]:
     """1-based inclusive candidate-side changed ranges for one shared file."""
     return candidate_ranges(as_tree(baseline), as_tree(candidate), relative)
 
@@ -203,44 +252,84 @@ def location_matches_file(location: str, relative: str) -> tuple[bool, int]:
     return normalized == Path(relative).as_posix(), int(line)
 
 
-def changed_source_files(baseline: "TreeSource | Path", candidate: "TreeSource | Path") -> list[str]:
+def changed_source_files(
+    baseline: "TreeSource | Path", candidate: "TreeSource | Path"
+) -> list[str]:
     """Source-suffixed paths whose content differs between the two trees."""
     baseline_tree, candidate_tree = as_tree(baseline), as_tree(candidate)
     before = baseline_tree.entries(IGNORED_DIRS)
     after = candidate_tree.entries(IGNORED_DIRS)
     if isinstance(baseline_tree, GitTree) and isinstance(candidate_tree, GitTree):
-        diffed = git_diff_name_status(baseline_tree.repo, baseline_tree.commit, candidate_tree.commit)
+        diffed = git_diff_name_status(
+            baseline_tree.repo, baseline_tree.commit, candidate_tree.commit
+        )
     else:
         diffed = None
     changed = []
     for relative in sorted(set(before) | set(after)):
         if Path(relative).suffix.lower() not in SOURCE_SUFFIXES:
             continue
-        content_changed = baseline_tree.read_bytes(relative) != candidate_tree.read_bytes(relative)
+        content_changed = baseline_tree.read_bytes(
+            relative
+        ) != candidate_tree.read_bytes(relative)
         if content_changed or (diffed is not None and relative in diffed):
             changed.append(relative)
     return changed
 
 
-def _supported_socs(scope: dict, baseline: Path, backend: str = "ascendc",
-                    external_receipts: list[dict[str, str]] | None = None) -> tuple[list[str], list[str], list[str]]:
+def declaration_names(name, evidence):
+    kinds = set()
+    token = re.escape(name)
+    if re.match(r"ascend\d", name, re.I):
+        token = r"ascend[ \t]*" + re.escape(name[6:])
+    elif re.fullmatch(r"dav[-_]\d+", name, re.I):
+        token = r"dav[-_]" + name[4:]
+    symbol = rf"(?<![\w-]){token}(?![\w-])"
+    enum = rf"\bSocVersion\s*::\s*{symbol}"
+    for location, text, external in evidence:
+        source = text if external else f"{location}\n{text}"
+        if not re.search(symbol, source, re.I):
+            raise ContractError(
+                f"supported SoC evidence does not name {name}: {location}"
+            )
+        if re.search(enum, source, re.I):
+            kinds.add(f"socversion::{name.casefold()}")
+        if re.search(symbol, re.sub(enum, "", source, flags=re.I), re.I):
+            kinds.add(name.casefold())
+    return kinds
+
+
+def _supported_socs(
+    scope: dict,
+    baseline: Path,
+    backend: str,
+    external_receipts: list[dict[str, str]],
+) -> tuple[list[str], list[str], dict, dict[str, set[str]]]:
     entries = scope.get("supported_socs")
     if not isinstance(entries, list) or not entries:
         raise ContractError("supported_socs must be a non-empty evidence array")
     supported_socs: list[str] = []
     supported_keys: list[str] = []
+    declarations = {}
     for index, entry in enumerate(entries):
-        if not isinstance(entry, dict) or not isinstance(entry.get("name"), str) or not entry["name"].strip():
+        if (
+            not isinstance(entry, dict)
+            or not isinstance(entry.get("name"), str)
+            or not entry["name"].strip()
+        ):
             raise ContractError(f"supported_socs[{index}] requires a non-empty name")
         name = entry["name"].strip()
         key = normalize_soc(name)
         if key in supported_keys:
             raise ContractError(f"duplicate supported SoC: {name}")
-        evidence = declaration_evidence(entry.get("evidence"), f"supported_socs[{index}].evidence",
-                                        baseline, backend, external_receipts if external_receipts is not None else [])
-        for location, text, external in evidence:
-            if key not in normalize_soc(text if external else f"{location}\n{text}"):
-                raise ContractError(f"supported SoC evidence does not name {name}: {location}")
+        evidence = declaration_evidence(
+            entry.get("evidence"),
+            f"supported_socs[{index}].evidence",
+            baseline,
+            backend,
+            external_receipts,
+        )
+        declarations[name] = declaration_names(name, evidence)
         supported_socs.append(name)
         supported_keys.append(key)
     discovered = discover_add_config_socs(baseline)
@@ -251,24 +340,37 @@ def _supported_socs(scope: dict, baseline: Path, backend: str = "ascendc",
             "supported_socs must exactly match uncommented AddConfig declarations; "
             f"missing={missing}, extra={extra}, discovered={discovered}"
         )
-    return supported_socs, supported_keys, discovered
+    return supported_socs, supported_keys, discovered, declarations
 
 
-def _isolation_style(scope: dict, baseline: Path, backend: str = "ascendc",
-                     external_receipts: list[dict[str, str]] | None = None) -> tuple[list[str], list[str]]:
+def _isolation_style(
+    scope: dict,
+    baseline: Path,
+    backend: str = "ascendc",
+    external_receipts: list[dict[str, str]] | None = None,
+) -> tuple[list[str], list[str]]:
     isolation = scope.get("project_isolation_style")
     if not isinstance(isolation, dict):
-        raise ContractError("project_isolation_style is required when supported SoCs remain unverified")
+        raise ContractError(
+            "project_isolation_style is required when supported SoCs remain unverified"
+        )
     kind = isolation.get("kind")
     if not isinstance(kind, str) or not kind.strip():
         raise ContractError("project_isolation_style.kind must be non-empty")
     markers = string_list(isolation.get("target_path_markers"), "target_path_markers")
     tokens = string_list(isolation.get("target_route_tokens"), "target_route_tokens")
-    style_evidence = declaration_evidence(isolation.get("evidence"), "project_isolation_style.evidence",
-                                          baseline, backend, external_receipts if external_receipts is not None else [])
+    style_evidence = declaration_evidence(
+        isolation.get("evidence"),
+        "project_isolation_style.evidence",
+        baseline,
+        backend,
+        external_receipts if external_receipts is not None else [],
+    )
     style_text = "\n".join(text for _location, text, _external in style_evidence)
     if not any(token.lower() in style_text.lower() for token in tokens):
-        raise ContractError("project isolation style evidence contains none of target_route_tokens")
+        raise ContractError(
+            "project isolation style evidence contains none of target_route_tokens"
+        )
     return markers, tokens
 
 
@@ -276,8 +378,9 @@ def _shared_changes(source_changes: list[str], markers: list[str]) -> list[str]:
     shared: list[str] = []
     for relative in source_changes:
         lowered = relative.lower()
-        if (Path(relative).suffix != ".py"
-                and not ({"op_host", "op_kernel"} & {part.lower() for part in Path(relative).parts})):
+        if Path(relative).suffix != ".py" and not (
+            {"op_host", "op_kernel"} & {part.lower() for part in Path(relative).parts}
+        ):
             continue
         if is_public_contract_path(relative):
             continue
@@ -287,28 +390,40 @@ def _shared_changes(source_changes: list[str], markers: list[str]) -> list[str]:
     return shared
 
 
-def _route_failure(relative: str, route: dict, baseline: Path, candidate: Path,
-                   tokens: list[str]) -> str | None:
+def _route_failure(
+    relative: str, route: dict, baseline: Path, candidate: Path, tokens: list[str]
+) -> str | None:
     target_guard = string_list(route.get("target_guard"), f"{relative}.target_guard")
-    fallback = string_list(route.get("non_target_fallback"), f"{relative}.non_target_fallback")
+    fallback = string_list(
+        route.get("non_target_fallback"), f"{relative}.non_target_fallback"
+    )
     guard_lines: list[int] = []
     for location in target_guard:
         same_file, line = location_matches_file(location, relative)
         if not same_file:
-            raise ContractError(f"target guard evidence must point into changed file {relative}: {location}")
+            raise ContractError(
+                f"target guard evidence must point into changed file {relative}: {location}"
+            )
         text = evidence_text(candidate, location, require_line=True)
         if not any(token.lower() in text.lower() for token in tokens):
-            raise ContractError(f"target guard evidence contains no route token for {relative}: {location}")
+            raise ContractError(
+                f"target guard evidence contains no route token for {relative}: {location}"
+            )
         guard_lines.append(line)
     for location in fallback:
         same_file, _line = location_matches_file(location, relative)
         if not same_file:
-            raise ContractError(f"fallback evidence must point into changed file {relative}: {location}")
+            raise ContractError(
+                f"fallback evidence must point into changed file {relative}: {location}"
+            )
         evidence_text(candidate, location, require_line=True)
     uncovered = []
     for start, end in changed_candidate_hunks(baseline, candidate, relative):
         if any(
-            all(abs(changed - guard) <= ROUTE_EVIDENCE_DISTANCE for changed in range(start, end + 1))
+            all(
+                abs(changed - guard) <= ROUTE_EVIDENCE_DISTANCE
+                for changed in range(start, end + 1)
+            )
             for guard in guard_lines
         ):
             continue
@@ -321,21 +436,73 @@ def _route_failure(relative: str, route: dict, baseline: Path, candidate: Path,
     return None
 
 
-def _validate_routes(scope: dict, paths: tuple[Path, Path], shared: list[str],
-                     tokens: list[str]) -> list[str]:
+def _validate_routes(
+    scope: dict, paths: tuple[Path, Path], shared: list[str], tokens: list[str]
+) -> list[str]:
     routes = scope.get("shared_file_routes")
     if not isinstance(routes, dict):
-        raise ContractError("shared_file_routes must be an object keyed by changed shared source path")
+        raise ContractError(
+            "shared_file_routes must be an object keyed by changed shared source path"
+        )
     failures = []
     for relative in shared:
         route = routes.get(relative)
         if not isinstance(route, dict):
-            failures.append(f"changed shared source lacks SoC-isolation evidence: {relative}")
+            failures.append(
+                f"changed shared source lacks SoC-isolation evidence: {relative}"
+            )
             continue
         failure = _route_failure(relative, route, paths[0], paths[1], tokens)
         if failure:
             failures.append(failure)
     return failures
+
+
+def scope_coverage(
+    scope, baseline_tree, backend, expected_target_socs, preflight, external_receipts
+):
+    if scope.get("schema_version") != SCHEMA_VERSION:
+        raise ContractError(
+            f"integration scope schema_version must be {SCHEMA_VERSION}"
+        )
+    target_socs = string_list(scope.get("target_socs"), "target_socs")
+    if expected_target_socs is not None and target_socs != expected_target_socs:
+        raise ContractError(
+            "scope target_socs must exactly match RUN_MANIFEST configuration.target_socs"
+        )
+    verified_socs = string_list(scope.get("verified_socs"), "verified_socs")
+    if set(target_socs) != set(verified_socs):
+        raise ContractError(
+            "verified_socs must exactly match the user-confirmed target_socs"
+        )
+    supported_socs, supported_keys, discovered, declarations = _supported_socs(
+        scope, baseline_tree, backend, external_receipts
+    )
+    if backend == "ascendc" and not discovered:
+        unverified, needs_isolation = standalone_coverage(
+            verified_socs, supported_socs, preflight, declarations
+        )
+    else:
+        verified_keys = {normalize_soc(soc) for soc in verified_socs}
+        missing = verified_keys.difference(supported_keys)
+        if missing:
+            raise ContractError(
+                f"target SoCs are absent from supported_socs: {sorted(missing)}"
+            )
+        unverified = [
+            soc
+            for soc, key in zip(supported_socs, supported_keys)
+            if key not in verified_keys
+        ]
+        needs_isolation = bool(unverified)
+    return {
+        "target_socs": target_socs,
+        "verified_socs": verified_socs,
+        "supported_socs": supported_socs,
+        "auto_discovered_add_config_socs": discovered,
+        "unverified_socs": unverified,
+        "isolation_required": needs_isolation,
+    }
 
 
 def validate_scope(
@@ -345,42 +512,35 @@ def validate_scope(
     candidate_safety: dict[str, Any],
     expected_target_socs: list[str] | None = None,
     backend: str = "ascendc",
+    preflight: Path | None = None,
 ) -> dict[str, Any]:
     baseline_tree, candidate_tree = as_tree(baseline), as_tree(candidate)
-    if scope.get("schema_version") != SCHEMA_VERSION:
-        raise ContractError(f"integration scope schema_version must be {SCHEMA_VERSION}")
-    target_socs = string_list(scope.get("target_socs"), "target_socs")
-    if expected_target_socs is not None and target_socs != expected_target_socs:
-        raise ContractError("scope target_socs must exactly match RUN_MANIFEST configuration.target_socs")
-    verified_socs = string_list(scope.get("verified_socs"), "verified_socs")
-    if set(target_socs) != set(verified_socs):
-        raise ContractError("verified_socs must exactly match the user-confirmed target_socs")
-    external_receipts: list[dict[str, str]] = []
-    supported_socs, supported_keys, discovered = _supported_socs(scope, baseline_tree, backend, external_receipts)
-    target_keys = {normalize_soc(soc) for soc in target_socs}
-    verified_keys = {normalize_soc(soc) for soc in verified_socs}
-    missing_targets = sorted(target_keys - set(supported_keys))
-    if missing_targets:
-        raise ContractError(f"target SoCs are absent from supported_socs: {missing_targets}")
-    unverified = [soc for soc, key in zip(supported_socs, supported_keys) if key not in verified_keys]
+    external_receipts = []
+    coverage = scope_coverage(
+        scope,
+        baseline_tree,
+        backend,
+        expected_target_socs,
+        preflight,
+        external_receipts,
+    )
     source_changes = changed_source_files(baseline_tree, candidate_tree)
     failures = list(candidate_safety["failures"])
     shared: list[str] = []
-    if unverified:
-        markers, tokens = _isolation_style(scope, baseline_tree, backend, external_receipts)
+    if coverage["isolation_required"]:
+        markers, tokens = _isolation_style(
+            scope, baseline_tree, backend, external_receipts
+        )
         shared = _shared_changes(source_changes, markers)
-        failures.extend(_validate_routes(scope, (baseline_tree, candidate_tree), shared, tokens))
+        failures.extend(
+            _validate_routes(scope, (baseline_tree, candidate_tree), shared, tokens)
+        )
     report = {
         "schema_version": SCHEMA_VERSION,
         "decision": "pass" if not failures else "fail",
         "baseline": baseline_tree.label(),
         "candidate": candidate_tree.label(),
-        "target_socs": target_socs,
-        "verified_socs": verified_socs,
-        "supported_socs": supported_socs,
-        "auto_discovered_add_config_socs": discovered,
-        "unverified_socs": unverified,
-        "isolation_required": bool(unverified),
+        **coverage,
         "changed_source_files": source_changes,
         "changed_shared_generation_files": shared,
         "candidate_safety": candidate_safety,
@@ -388,8 +548,13 @@ def validate_scope(
     }
     unique_receipts = {item["path"]: item for item in external_receipts}
     for receipt in unique_receipts.values():
-        if hashlib.sha256(Path(receipt["path"]).read_bytes()).hexdigest() != receipt["sha256"]:
-            raise ContractError(f"external declaration changed during validation: {receipt['path']}")
+        if (
+            hashlib.sha256(Path(receipt["path"]).read_bytes()).hexdigest()
+            != receipt["sha256"]
+        ):
+            raise ContractError(
+                f"external declaration changed during validation: {receipt['path']}"
+            )
     if unique_receipts:
         report["external_declaration_receipts"] = list(unique_receipts.values())
     return report
@@ -397,8 +562,12 @@ def validate_scope(
 
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description=__doc__)
-    result.add_argument("--baseline", type=Path, help="directory baseline (legacy mode)")
-    result.add_argument("--candidate", type=Path, help="directory candidate (legacy mode)")
+    result.add_argument(
+        "--baseline", type=Path, help="directory baseline (legacy mode)"
+    )
+    result.add_argument(
+        "--candidate", type=Path, help="directory candidate (legacy mode)"
+    )
     result.add_argument("--git-repo", type=Path, help="git repository (git mode)")
     result.add_argument("--baseline-rev", help="baseline revision (git mode)")
     result.add_argument("--candidate-rev", help="candidate revision (git mode)")
@@ -409,56 +578,73 @@ def parser() -> argparse.ArgumentParser:
     return result
 
 
+def run_validation(args):
+    if args.git_repo is not None:
+        baseline_tree = GitTree(args.git_repo.resolve(), args.baseline_rev)
+        candidate_tree = GitTree(args.git_repo.resolve(), args.candidate_rev)
+    else:
+        baseline_tree = as_tree(args.baseline.resolve())
+        candidate_tree = as_tree(args.candidate.resolve())
+    manifest = load_json(args.manifest.resolve())
+    candidate_safety = validate_candidate_safety(
+        baseline_tree,
+        candidate_tree,
+        manifest.get("configuration", {}).get("backend", "ascendc"),
+    )
+    expected_target_socs = string_list(
+        manifest.get("configuration", {}).get("target_socs"),
+        "RUN_MANIFEST configuration.target_socs",
+    )
+    report = validate_scope(
+        load_json(args.scope.resolve()),
+        baseline_tree,
+        candidate_tree,
+        candidate_safety,
+        expected_target_socs,
+        manifest.get("configuration", {}).get("backend", "ascendc"),
+        args.manifest.parent / "baseline/preflight-report.json",
+    )
+    if args.git_repo is not None:
+        isolation = validate_source_isolation_git(
+            load_json(args.isolation_scope.resolve()),
+            args.git_repo.resolve(),
+            args.baseline_rev,
+            args.candidate_rev,
+            expected_target_socs,
+        )
+    else:
+        isolation = validate_source_isolation(
+            load_json(args.isolation_scope.resolve()),
+            Path(baseline_tree.root),
+            Path(candidate_tree.root),
+            expected_target_socs,
+        )
+    return report, isolation
+
+
 def main() -> int:
     args = parser().parse_args()
     git_mode = args.git_repo is not None
     dir_mode = args.baseline is not None or args.candidate is not None
     if git_mode == dir_mode:
-        parser().error("choose either --baseline/--candidate or --git-repo/--baseline-rev/--candidate-rev")
+        parser().error(
+            "choose either --baseline/--candidate or --git-repo/--baseline-rev/--candidate-rev"
+        )
     if git_mode and (not args.baseline_rev or not args.candidate_rev):
         parser().error("git mode requires --baseline-rev and --candidate-rev")
     if dir_mode and (args.baseline is None or args.candidate is None):
         parser().error("legacy mode requires both --baseline and --candidate")
     try:
-        if git_mode:
-            baseline_tree = GitTree(args.git_repo.resolve(), args.baseline_rev)
-            candidate_tree = GitTree(args.git_repo.resolve(), args.candidate_rev)
-        else:
-            baseline_tree = as_tree(args.baseline.resolve())
-            candidate_tree = as_tree(args.candidate.resolve())
-        manifest = load_json(args.manifest.resolve())
-        candidate_safety = validate_candidate_safety(
-            baseline_tree, candidate_tree, manifest.get("configuration", {}).get("backend", "ascendc")
-        )
-        expected_target_socs = string_list(
-            manifest.get("configuration", {}).get("target_socs"),
-            "RUN_MANIFEST configuration.target_socs",
-        )
-        report = validate_scope(
-            load_json(args.scope.resolve()),
-            baseline_tree,
-            candidate_tree,
-            candidate_safety,
-            expected_target_socs,
-            manifest.get("configuration", {}).get("backend", "ascendc"),
-        )
-        if git_mode:
-            isolation = validate_source_isolation_git(
-                load_json(args.isolation_scope.resolve()), args.git_repo.resolve(),
-                args.baseline_rev, args.candidate_rev, expected_target_socs,
-            )
-        else:
-            isolation = validate_source_isolation(
-                load_json(args.isolation_scope.resolve()),
-                Path(baseline_tree.root), Path(candidate_tree.root), expected_target_socs,
-            )
+        report, isolation = run_validation(args)
         report["source_isolation"] = isolation
         isolation["scope_path"] = str(args.isolation_scope.resolve())
-        isolation["scope_sha256"] = hashlib.sha256(args.isolation_scope.read_bytes()).hexdigest()
+        isolation["scope_sha256"] = hashlib.sha256(
+            args.isolation_scope.read_bytes()
+        ).hexdigest()
         report["failures"].extend(isolation["failures"])
         if isolation["decision"] != "pass":
             report["decision"] = "fail"
-    except (ValueError, OSError, RuntimeError) as error:
+    except (ValueError, OSError, RuntimeError, configparser.Error) as error:
         emit(f"[ERROR] {error}", file=sys.stderr)
         return 2
     atomic_json(args.out.resolve(), report)

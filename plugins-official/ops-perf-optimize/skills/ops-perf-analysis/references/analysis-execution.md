@@ -4,7 +4,7 @@
 
 开始前读取派发输入视图、本阶段 Skill 和本角色输入；需要逐 case 选择记录等详细字段时再按路径读取 `RUN_MANIFEST`。按验证类型读取共享参考。输入不完整或身份不匹配时退回主 Agent，不猜测映射。
 
-性能分析固定按以下顺序执行：输入与证据校验 → 逐 case bound/瓶颈分析 → 特殊算子路由 → 族/模板与 API 核验 → 方案和实施契约。这里规定证据与交付的前置关系；本阶段 Skill「Agent 的参考输入」列出的各项资料概览、索引、检索方法和适用范围全部作为输入，各项之间没有固定优先顺序，按当前问题和证据自主选择并深读；平台、API、同步和特殊路线检查按实际源码及候选机制触发，不因参考资料的选择而豁免。
+性能分析固定按以下顺序执行：输入与证据校验 → 逐 case bound/瓶颈分析 → 特殊算子路由 → 族/模板与 API 核验 → 方案和实施契约。这里规定证据与交付的前置关系；本阶段 Skill「Agent 的参考输入」列出的适用资料的概览、索引、检索方法和范围作为输入，各项之间没有固定优先顺序，按当前问题和证据自主选择并深读；平台、API、同步和特殊路线检查按实际源码及候选机制触发，不因参考资料的选择而豁免。
 
 ## 输入
 
@@ -14,11 +14,8 @@
 - 上一轮 `analysis.md`、`selection.json`（round1 为 absent）；
 - `source-compatibility.md`：公开契约面、工程支持 SoC、目标工程代际隔离风格和证据；
 - `workspace-manifest.json`：仓库/基线 commit/worktree/构建入口/harness 身份与脏改动处置记录；
-- 本技能内置[板卡事实库](kb/README.md)及目标册索引（[910](kb/book-910/INDEX.md) / [950](kb/book-950/INDEX.md)）；
-- 信封 `KB_ROOT`（外部 cannbot-knowledge 仓根，包含 `governance/` 与 `knowledge/`；absent 时仍使用内置板卡事实库）；
-- 信封 `KB_ROOT` 下的 `distill/book`（cann-refinery 的 book 只读软链；用 `demand/`、`guides/`、`claims/`、`obs/`；absent 时记录 `distill_unavailable`）；
 - 目标 SocVersion 与可验证本地 SDK/参考路径；
-- 本阶段 Skill 列出的各项参考概览：用途、覆盖关键词、真实入口/索引、目标适用范围；缺失来源的原因同样随输入提供。
+- 本阶段 Skill 列出的适用参考概览：用途、覆盖关键词、真实入口/索引、目标适用范围；缺失来源的原因同样随输入提供。
 
 按共享 [performance-collection.md](../../ops-perf-acceptance-criteria/references/performance-collection.md) 校验协议、身份和覆盖。使用注册 case/variant 身份与明确选中的 summary 收据核对目标。工具内部 replay 不算独立采集，不得把采样 Group 当完整物理核覆盖。MC²/多 rank 缺适配器时 pending，不套用 application 协议。
 
@@ -27,9 +24,7 @@
 1. 逐 case 记录计算模式、dtype/shape/attrs、bound（VEC/MEM/SCALAR）、关键指标、`total_us` 和证据路径。每个冻结 case 必须恰好出现。按下文“效率与理论上限”计算逐 case 量化证据。聚合指标或 Duration 不足以归因时，按 `ops-profiling-report` 复用同身份有效流水图或补采，定位目标路径上的依赖、重叠、气泡和同步等待。缺图时记录缺口，可用已登记的阶段隔离实测补证。各段耗时差只说明边际影响，不能相加。必要证据仍缺时交主 Agent 补采。流水图用于诊断，验收仍用稳态计时。
 2. 按 case 计算模式判定算子族。选用 `ascendc-performance-best-practices` 时，按精确 `TARGET_SOCS` 和算子族查询目标适用的说明、模板与参考代码；实际采用的路线须核验其平台和接口约束。算子名不能锁定单一族；Broadcast、Elementwise、Reduction 分别按实际轴和计算结构判定，数据依赖读地址走 Gather，数据依赖写地址走 Scatter。
 3. **知识检索。** 资料不是每轮必读，按当前瓶颈和证据选择：
-   - 内置板卡事实库：按目标册 `INDEX.md` 检索条目，核对 `BOARD:`、版本和分层；引用按 [GOVERNANCE.md](kb/GOVERNANCE.md#1-引用)。
-   - 精炼区：`$KB_ROOT/distill/book` 是 cann-refinery 的 `book/` 只读软链；用 `demand/` 和 `guides/` 找问题与路线，`claims/` 作为知识索引读卡，`obs/` 查证据；引用卡 id、路径和 sha256；不可用时记 `distill_unavailable`。
-   - `knowledge-query` 用于补充缺口：加载其 Skill 与 `references/cli.md`，以 `--knowledge-root "$KB_ROOT"` 固定知识仓，按 `TARGET_SOCS` 确认平台后围绕瓶颈执行 `search`，按 `local_path` 阅读完整正文；方案 `kb_cards` 列出方案引用的 doc-id（Concept `path`）、绝对 `local_path` 和 `card_sha256`，并保存 receipt。检索结论是假设级证据，不替代本文件的分析标准和共享 Skill 路由；零命中记知识缺口，不可用时记 `kb_unavailable`，不虚构卡片。
+   - 收到 `KB_ROOT` 时，把派发的绝对路径作为 `--knowledge-root` 的参数，用 `knowledge-query` 按 `TARGET_SOCS` 和当前瓶颈执行 `search`。按 `local_path` 阅读完整正文，核对 SKU、证据分层和适用边界。零命中记知识缺口，不可用记 `kb_unavailable`。
 4. **理论建模估算。** 在搜索、比较方案时评估建模价值；粗粒度 roofline 不足以解释差距或需比较融合、驻留、tiling、分核收益时，按本阶段 Skill 的[参考输入](../SKILL.md#agent-的参考输入)选择工具，尽早尝试最小可用模型或复用已有模型。比较覆盖相同完整 case、目标硬件的关键路径与新增成本，核对成本来源、适用范围和已有实测偏差；未知成本不按零值排名，未经核对的预测仅作探索性假设，单点拟合不证明新结构预测准确。模型无法可靠区分方案、现有证据已足够或建模价值有限时，说明依据并结合源码、profiling 和按原协议取得的实测继续，不为校准反复采集。模型运行成功或预测精度不作为实施前置条件，也不凭单一预测淘汰合法方向；最终收益由实测判定。模型下界不得改写性能目标或填补实测缺口，BELOW_FLOOR 先核对口径。
 5. Agent 选用 `ascendc-perf-optimize` 的 4 步流程时，按该方法的适用条件执行：Step 1 Tiling 理论建模必选，产出理想 tiling data 作为后续修正对照，并结合标准 1 的 `compute_efficiency` 输出给出理论最优耗时（roofline 上限：`max(字节/带宽, FLOP/算力)`）与距该上限的可达 headroom，作为"值不值得调、最多能到哪"的定量上界；Step 2 仅命中 MC²/通信类算子时执行，按 `ascendc-mc2-best-practice` 的 `references/shared/profiling_mc2.md` 口径判定主导流水与通信隐藏率，只消费基线采集阶段已登记的 TilingData 与隔离测试证据（T_comm/T_compute/R 值），缺失时退回主 Agent 按协议补采，不得修改源码自行补采；Step 3 仅在跨核同步或共享目标写入时分析核间依赖、同步和负载；Step 4 单核流水 bound 诊断结论并入逐 case bound 证据。各步产出的 tiling 修正建议和优化策略直接映射为方案与实施契约 required features，不因流程推导重选 case 或重采性能。
 6. 只有族级终选仍使用 SIMT 时才读取 SIMT 指南。不得因为原源码有 `__simt_vf__` 就跳过族级选路。
@@ -40,7 +35,7 @@
 11. DAV_3510 目标的 RoPE/rotary 必查 `paired-segment-rotate`。DAV_3510 量化逐 case 给出 `quant_vf_route`：`shared-exponent-pack`、`two-pass-amax-cast` 或有证据的 `no_matching_vf_example`。
 12. 具体 AscendC API 参数必须用 `ascendc-docs-search` 和目标 SDK 验证，未经验证的参数不得进入方案。
 13. 静态检查点处于 `ready` 时，把适用 finding 作为 profiling 假设直接并入分析，逐条标 `adopted`、`refuted` 或 `deferred`；不再生成独立代码检视阶段或报告。
-14. 从 manifest 读取 `TARGET_SOCS`，不得把当前设备或 A5 工作基线扩大成全代际结论。A2/A3 共用同一套 arch22 实现，验证结果可互换，方案无需按二者拆分。方案不得修改公开 API、原约束或支持 dtype。按 `$WORKFLOW_ROOT/workflows/references/source-isolation.md` 追踪共享实现和模板使用者，将复制后独立路由、非目标代际及同代未涉及分支的原 fallback 作为 required feature；生成实施前冻结的文件/行范围，不能仅以架构目录命名证明隔离。
+14. 从 manifest 读取 `TARGET_SOCS`，不得把当前设备或 A5 工作基线扩大成全代际结论。A2/A3 可复用 arch22 方案，实测结论只覆盖实际验证的型号。方案不得修改公开 API、原约束或支持 dtype。按 `$WORKFLOW_ROOT/workflows/references/source-isolation.md` 追踪共享实现和模板使用者，将复制后独立路由、非目标代际及同代未涉及分支的原 fallback 作为 required feature；生成实施前冻结的文件/行范围，不能仅以架构目录命名证明隔离。
 
 ## 效率与理论上限
 
@@ -63,7 +58,7 @@
 不同模板、运行时分支互斥的路径可合入一个方案。同一分支的互斥策略每轮选择一种。相互依赖的架构修改写入同一契约，避免单独评估不可用的中间状态。方案必须包含：
 
 - 稳定 `scheme_id`、目标瓶颈、Tiling/流水/模板路径，按实际分派逐 case 核对受影响分支和沿用的原路径；
-- 采用知识卡时，`kb_cards` 列出方案引用的 doc-id（使用搜索结果的 Concept `path`）、绝对 `local_path`、`card_sha256` 及各自用途（方向约束/优化方法/反模式），与方案正文及检索 receipt 可对照；只登记实际阅读全文的卡片，不把 Concept ID 当作相对文件名。未采用知识卡时 `kb_cards` 留空，不要求为生成方案而补齐卡片数量；`KB_ROOT` 缺失时写 `kb_unavailable`，有效零命中则记录知识缺口，不虚构卡片；
+- 方案只登记实际采用的知识卡及用途，字段见下文 `knowledge-decision.json` 示例；未采用时 `kb_cards` 留空。
 - 可证伪的收益假设与复盘条件，写成一行：`预测 <指标+比较方向+数值+case 集>；若观测到 <一次具体观测> 则记录 prediction_missed，供后续方案复盘`；预测未命中不改变已实施候选的门禁与终选资格；
 - 模板/VF readiness、目标构建契约、最小预检与 API 证据；
 - 上一轮 deferred/落选手段的处置；区分策略机制被证伪、具体实现成本、正确性缺陷和采集无效，一次实现退化不能单独否定整类方向。
@@ -131,15 +126,12 @@ python3 "$WORKFLOW_SCRIPTS/search_kb_space.py" \
   "target_socs": ["Ascend950PR"],
   "kb_cards": [
     {
-      "path": "<knowledge-query Concept path>",
+      "path": "<Query 返回的 Concept path>",
       "local_path": "/abs/knowledge/full-card.md",
-      "card_sha256": "<sha256>",
+      "card_sha256": "<Query 返回的卡片指纹>",
       "decision": "adopted",
       "purpose": "方向约束"
     }
-  ],
-  "evidence": [
-    {"path": "/abs/ops-perf-analysis/references/kb/book-950/entries/entry.md", "sha256": "<sha256>"}
   ],
   "receipts": [
     {"path": "/abs/analysis/round1/query-receipt.json", "sha256": "<sha256>"}
@@ -147,7 +139,7 @@ python3 "$WORKFLOW_SCRIPTS/search_kb_space.py" \
 }
 ```
 
-`target_socs` 与冻结 manifest 一致；`kb_cards` 沿用上文外部卡字段，外部卡附原 Query 回执；内置条目通过 `evidence` 引用，沿用原编号与治理规则。适配器复用现有 SHA 引用验证器，传递证据及输入快照。无知识可用时这些引用列表可为空，继续记录 `kb_unavailable` 或 gap，候选轴仍须有分析依据。知识检索、索引和沉淀继续由原知识体系负责。
+`target_socs` 与冻结 manifest 一致。适配器按原回执和 Query 索引核对采用的卡片，并把原文件的 `file_sha256` 传给候选。
 
 ### 生成、预筛与选定
 
@@ -187,10 +179,6 @@ frontier 中其余节点保留为后续分析输入，本轮只派发选定方�
 
 `--no-go` 只审计覆盖，不要求仍有可选候选；缺排除依据时也输出 `axis_coverage`，指定 `--out` 可保存待处理项。分析阶段无就绪方案时，仍声明非空候选轴与明确 `mechanism`，交付 `candidate-frontier-audit.json`：保留 `schema_version: 1`、`round`、`parent`、`candidate_space`，增加冻结负载的 `workload: {path, sha256}`，令 `nodes: []`。平台和 backend 沿用 manifest；不创建实施契约。主 Agent 用原 `roundN.analysis` 保存点登记该前沿与分析证据，之后可省略 `--contract` 执行同一审计，并按原 `no_candidate` 流程保留基线。
 
-## 回流所需过程数据
-
-分析报告保留：逐 case 瓶颈与 bound、候选方案与预期效果、采用的精炼区卡/路径与排除理由、验证计划和知识缺口；实施契约保留 `required_features` 和 `expected_effect`。后处理直接使用这些文件整理回流材料，不另建知识文件。
-
 ## 输出与完成
 
 - `analysis/roundN/analysis.md`（《性能分析报告》，**由诊断分析阶段产出**）：一份自洽报告，报告头标注"诊断分析阶段（ops-perf-analysis）roundN"与当轮输入基线身份，依次包含：
@@ -199,7 +187,7 @@ frontier 中其余节点保留为后续分析输入，本轮只派发选定方�
   - 逐 case 瓶颈分析、该 case 采用的方案与优化手段、预期收益（收益区间或 unknown、目标差额贡献、证据可信度、处置）及 `MBU/MFU/mte2_util/cost_bound/ceiling_us/headroom_us/headroom_pct/verdict` 与所用峰值口径；
   - 理论建模的使用依据、结论可信度及其对方案与实施契约的影响；未采用时说明替代证据。实际运行或复用时引用 `analysis/roundN/theory/` 中的模型输入、报告、Skill/wheel 版本、硬件/成本来源及搜索/trace 证据，区分理论上限、调度合法性与性能预测；
   - 逐 case 前后对比：相对本轮开始前基线（round1 为冻结基线，roundN>1 为上一轮终选基线）的前后耗时、变化幅度和所用优化手段；无方案 case 显式标注 no-op 与原因；
-  - MC²/特殊算子路由、族/模板选路、检查点处置、内置板卡事实库检索与条目引用（含分层、适用范围、采用/排除理由或缺口）、精炼区卡引用（`[refinery:<id>@<label|unlabeled>]` 汇总或 `distill_unavailable`）、外部知识卡引用（`kb_cards` 汇总或 `kb_unavailable`）、覆盖表和风险；
+  - MC²/特殊算子路由、族/模板选路、检查点处置、实际采用的知识卡引用、覆盖表和风险；
 - `analysis/roundN/implementation-contract-<scheme_id>.json`：每方案一份。
 - `analysis/roundN/source-isolation-<scheme_id>.json`：每方案一份，记录基线源码和构建输入的 SHA、最小可修改行范围及新增/复制文件映射。`validate_source_isolation.py validate-git` 两端均取当前基线可预检行号、`kind` 和新增文件声明。主 Agent 审阅范围能否容纳方案，登记 scope SHA 后派发实施。
 

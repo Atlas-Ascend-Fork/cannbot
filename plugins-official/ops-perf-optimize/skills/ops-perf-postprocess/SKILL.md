@@ -24,24 +24,11 @@ description: 用于将验收后的性能优化 demo 回集成原工程，保护�
 
 启用 `CODE_REVIEW_SKILL` 时，按 `CONDITIONAL_SKILLS` 的绝对路径读取并执行该 Skill。AscendC 用本地文件检视模式，DSL 按修改的源码和 diff 检视。以集成前的版本与最终集成版本为准，只检视本次改动。将所用 Skill、版本范围、检视发现或无发现结论写入 `$OUTPUT_DIR/integration/code-review.md`，随阶段产物登记。若最终无代码差异，记录版本范围和空 diff 结论。
 
-## 知识回流（选中时）
-
-仅当启用 `EXPERIENCE_POLICY` 时执行本节。把既有产物（`analysis.md`、实施契约、`selection.json`、effect 摘要、构建/加载身份、原始测试/性能证据）整理成回流材料。两条路径均不 commit、不 push，不写 claims/obs/journal：
-
-先读取 [经验提炼与验收](references/experience-reflux.md)：覆盖所有已完成轮次，逐条写适用条件、具体改法及新增成本、观察与归因、采用/避免/重试条件、复核与证伪步骤。结果表和来源清单不足以完成回流。新请求启用 `experience_policy` 时交付 `experience-lessons.json`、由其生成的 `experience-material.md` 和独立阅读的 `experience-review.json`，主端机械重算后才能完成 integration；不改变算子精度或性能终选标准。历史冻结产物不回写。
-
-同时交付 `knowledge-reflux.json`，绑定实际原料卡、已评正文和评审的 SHA；实际回流卡保留完整经验内容。v2 按 [可移植回流交付](references/portable-reflux.md) 补齐脱敏公开副本及 `portable_delivery`，出口通过来源覆盖、脱敏与哈希检查；本地路径不能直接成为公开引用，原料投稿不夹带接收仓的工具/约定修改。
-
-- **本地沉淀**：未安装 CANNBOT_REFINERY 时，写入 `$OUTPUT_DIR/integration/knowledge-reflux/` 供观测。
-- **CANNBOT_REFINERY 回流**：已安装时（`REFINERY_ROOT` 可用），按该仓 README 的「整理原料」写入原料架位（四区 `yard/rough/`，旧布局 `rough/`）。
-
-`REFINERY_ROOT` 从 `CANNBOT_REFINERY_ROOT`、工程或祖先 `.cannbot/ops-perf-references.env`，或同级 `cann-refinery` 检出解析。
-
 ## AscendC 执行与交付
 
 1. 读取 [postprocessing.md](references/postprocessing.md)，核对最终保留 commit（final 标签）的全集证据、workspace-manifest、兼容矩阵和冻结集合。
 2. 按 [merge-protocol.md](references/merge-protocol.md) 执行合并交付：先用 `git_workspace.py merge-check` 判定条件①（fast-forward 等价）/条件②（并发变更）；条件①免两套全集重测（树哈希等价 + 原工程重建产物 SHA 比对 + 按冻结回归验收子集的回归验证 + 证据复用清单），条件②全量复验。发现原工程并发改动先返回冲突证据。计划提交主 Agent 冻结后实施，注册/直调均保持原入口。
-3. 加载 共享源码隔离路由（`$WORKFLOW_ROOT/workflows/references/source-isolation.md`）与 `ops-perf-acceptance-criteria` 的精度、性能采集与抖动路由；芯片族归类统一查询 `npu-arch` skill，在现有目标设备上验证并记录实际型号与 NpuArch；审阅同族泛化，不得新增具体型号专属门禁，回写 diff 中不得写死核数/UB/L2 等硬件参数（同族资源差异以实际平台查询处理）。
+3. 加载 共享源码隔离路由（`$WORKFLOW_ROOT/workflows/references/source-isolation.md`）与 `ops-perf-acceptance-criteria` 的精度、性能采集与抖动路由；按基线 `source-compatibility.md` 中的 NpuArch 归族，在目标设备上验证并记录实际型号；审阅同族泛化，不得新增具体型号专属门禁，回写 diff 中不得写死核数/UB/L2 等硬件参数（同族资源差异以实际平台查询处理）。
 4. 执行原工程前后功能全集、性能全集精度与逐 case 性能检查；冻结的预期报错行按参考文档检查前后错误语义，不编造 kernel 耗时。冻结策略要求回路由时按真实输入谓词回原代码，新身份完整复验。无优化时仍交付有覆盖证据的 no-op。
 5. 仅用户要求 CANN-Bench 时读取 `$WORKFLOW_ROOT/workflows/cannbench-a5-baseline-collection.md`。
 6. 交付安全/精度 gates、目标 SoC 的 `postprocess-performance-<soc>.json`、回路由证据和 `VERIFY_REPORT.md`。两个全集均须通过后处理门禁。快进合并时，复用已有全集结果须提交 `merge-equivalence.json`，证明合入版本与已验收版本等价。最终报告引用集成后的真实身份。阶段产物写入 `$OUTPUT_DIR/integration/`。

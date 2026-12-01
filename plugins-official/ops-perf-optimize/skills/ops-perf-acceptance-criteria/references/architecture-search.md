@@ -129,4 +129,4 @@ python3 "$WORKFLOW_SCRIPTS/workflow_state.py" search-replan \
 
 **失败记忆按 case 桶隔离**：frontier 节点、实施契约 `search` 块和 selection 观察可携带可选 `case_bucket`（shape 档位等稳定分桶键）。带桶观察只在同桶节点上计数（`attempts`/`prior` 等）；无桶观察保持原全集语义，作用于全部节点。对某档位失败的机制不得据此封锁其他档位或未分桶方向的重新尝试——跨桶重试不必推翻原失败记录，但须在 `retry.reason` 写明目标桶与原记录的负载差异。
 
-下一轮通过 `inspect.search.observations` 找到结论，再按历史合同/selection 路径读取原件。机制 verified 的实测记录才可整理为知识仓待入库材料，包含平台、触发症状、最小 probe、已知限制和证据引用；性能变快本身不认证解释。跨算子复用沿已有 cannbot-knowledge 流程，调优阶段保持其只读 consumer 边界。
+下一轮通过 `inspect.search.observations` 找到结论，再按历史合同/selection 路径读取原件。性能变快本身不能证明机制归因。

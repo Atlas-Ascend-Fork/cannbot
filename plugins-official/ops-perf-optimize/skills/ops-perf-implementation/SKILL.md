@@ -16,7 +16,7 @@ description: 实施已选定的 AscendC / CANNBot-DSL 优化方案，完成试�
 3. 对准备保留的版本完成冻结功能子集、变更相关的序列测试、实际构建/加载身份和符合性检查。
 4. 按冻结性能策略与当前基线比较，保存选择结果。身份、集合和协议一致的构建或采集结果直接复用。
 
-候选选择、工具接口和最终全集验收见 [selection-and-final.md](references/selection-and-final.md)。实施产物写入 `implementation/roundN/`，并直接作为知识回流素材；不额外维护知识文件。主 Agent 根据交接结果登记状态并决定下一步。
+候选选择、工具接口和最终全集验收见 [selection-and-final.md](references/selection-and-final.md)。实施产物写入 `implementation/roundN/`。主 Agent 根据交接结果登记状态并决定下一步。
 
 ## 按问题使用工具
 
@@ -25,7 +25,7 @@ description: 实施已选定的 AscendC / CANNBot-DSL 优化方案，完成试�
 | 功能、性能采集与效果判定 | `ops-perf-acceptance-criteria`；[精度规则](../ops-perf-acceptance-criteria/references/precision-policy.md) |
 | AscendC 构建与测试 | 基线已有 harness、TTK 标准技能；数值故障使用 `ascendc-precision-debug` |
 | DSL 编译、加载与测试 | [DSL 共享契约](../ops-perf-acceptance-criteria/references/cannbot-dsl.md)，原 pytest/checker/golden；保留 `dsl-compile-evidence.json` |
-| 实现或 API 证据缺口 | 方案已有 `kb_cards`、`knowledge-query`、目标 SDK 与 `ascendc-docs-search` |
+| 实现或 API 证据缺口 | 方案已有 `kb_cards`、已启用的 `knowledge-query`、目标 SDK 与 `ascendc-docs-search` |
 | 同步、资源复用问题 | `ascendc-sync-audit`，结合变更路径的实际测试 |
 | 流水、tiling 或优化写法 | `ascendc-perf-optimize`、`ascendc-performance-best-practices`；DSL 使用 `cannbot-dsl-best-practice` |
 

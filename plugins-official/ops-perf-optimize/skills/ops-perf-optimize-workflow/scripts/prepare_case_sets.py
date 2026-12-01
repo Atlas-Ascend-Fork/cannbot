@@ -34,8 +34,13 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from experience_reflux import POLICY as EXPERIENCE_POLICY
-from workflow_backend import BACKENDS, CODE_REVIEW_SKILLS, DSL_EXECUTION_MODES, validate_backend
+from sdk_products import frozen_short_names
+from workflow_backend import (
+    BACKENDS,
+    CODE_REVIEW_SKILLS,
+    DSL_EXECUTION_MODES,
+    validate_backend,
+)
 from search_policy import (
     POLICY as SEARCH_POLICY,
     validate_policy as validate_search_policy,
@@ -154,18 +159,25 @@ def _dirty_tree_sha(repo: Path) -> str:
     try:
         subprocess.run(
             ("git", "-C", str(repo), "add", "-A", "--", "."),
-            env=env, check=True, capture_output=True,
+            env=env,
+            check=True,
+            capture_output=True,
         )
         out = subprocess.run(
             ("git", "-C", str(repo), "write-tree"),
-            env=env, check=True, capture_output=True, text=True,
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True,
         )
         return out.stdout.strip()
     finally:
         shutil.rmtree(index_dir, ignore_errors=True)
 
 
-def code_identity(path: Path, *, recorded: dict[str, Any] | None = None) -> dict[str, Any]:
+def code_identity(
+    path: Path, *, recorded: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """Identity of a code directory.
 
     git repositories use git-tree-v1: the dirty working state is hashed via a
@@ -228,11 +240,13 @@ def _git_identity(resolved: Path) -> dict[str, Any] | None:
         status = run_git(resolved, "status", "--porcelain")
     except RuntimeError:
         return None
-    dirty = sorted({
-        line[3:].partition(" -> ")[2].strip() or line[3:].strip()
-        for line in status.splitlines()
-        if line.strip()
-    })
+    dirty = sorted(
+        {
+            line[3:].partition(" -> ")[2].strip() or line[3:].strip()
+            for line in status.splitlines()
+            if line.strip()
+        }
+    )
     return {"head_commit": head, "dirty_files": dirty}
 
 
@@ -768,7 +782,6 @@ def request_summary(request: dict[str, Any]) -> dict[str, Any]:
         "performance_effect_policy": request.get("performance_effect_policy"),
         "schedule_policy": request.get("schedule_policy"),
         "search_policy": request.get("search_policy"),
-        "experience_policy": request.get("experience_policy"),
         "code_review_skill": request.get("code_review_skill"),
         "python": request["environments"]["python"],
         "cann": request["environments"]["cann"],
@@ -806,9 +819,6 @@ def _validate_request_policies(request: dict[str, Any]) -> None:
         validate_schedule_policy(request["schedule_policy"])
     if "search_policy" in request:
         validate_search_policy(request["search_policy"])
-    if "experience_policy" in request:
-        from experience_reflux import validate_policy as validate_experience_policy
-        validate_experience_policy(request["experience_policy"])
 
 
 def _has_unique_target_socs(target_socs: Any) -> bool:
@@ -1229,10 +1239,16 @@ def _build_create_request(
             "version": 1,
         },
         "search_policy": dict(SEARCH_POLICY),
-        **({"experience_policy": dict(EXPERIENCE_POLICY)} if args.knowledge_reflux else {}),
-        **({"code_review_skill": CODE_REVIEW_SKILLS[args.backend]} if args.code_review else {}),
-        **({"schedule_policy": {"id": "schedule_contract_v1", "version": 1}}
-           if getattr(args, "schedule_policy", False) else {}),
+        **(
+            {"code_review_skill": CODE_REVIEW_SKILLS[args.backend]}
+            if args.code_review
+            else {}
+        ),
+        **(
+            {"schedule_policy": {"id": "schedule_contract_v1", "version": 1}}
+            if getattr(args, "schedule_policy", False)
+            else {}
+        ),
         "generalization": generalization,
         "environments": _environment_configuration(args, executable),
         "confirmation": {
@@ -1316,38 +1332,42 @@ def load_manifest(path: Path) -> dict[str, Any]:
         validate_schedule_policy(configuration["schedule_policy"])
     if "search_policy" in configuration:
         validate_search_policy(configuration["search_policy"])
-    if "experience_policy" in configuration:
-        from experience_reflux import validate_policy as validate_experience_policy
-        validate_experience_policy(configuration["experience_policy"])
     return payload
 
 
-def _reject_failed_preflight(output_dir: Path, request_source: Path) -> None:
+def _checked_preflight(output_dir: Path, request_source: Path) -> Path | None:
     """Defense in depth: refuse to freeze when a recorded preflight failed."""
     candidates = [
         output_dir / "baseline" / "preflight-report.json",
         request_source.parent / "preflight-report.json",
     ]
+    selected = None
     for report_path in candidates:
         if not report_path.is_file():
             continue
+        selected = selected or report_path
         try:
             payload = json.loads(report_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as error:
-            raise ValueError(f"cannot read preflight report {report_path}: {error}") from error
-        fail_count = payload.get("summary", {}).get("fail_count", payload.get("fail_count"))
+            raise ValueError(
+                f"cannot read preflight report {report_path}: {error}"
+            ) from error
+        fail_count = payload.get("summary", {}).get(
+            "fail_count", payload.get("fail_count")
+        )
         if isinstance(fail_count, int) and fail_count > 0:
             raise ValueError(
                 f"preflight failed with {fail_count} failure(s): {report_path}; "
                 "fix dependencies or re-confirm the environment before freeze"
             )
+    return selected
 
 
 def command_freeze(args: argparse.Namespace) -> int:
     output_dir = args.output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     request_source = args.request.resolve()
-    _reject_failed_preflight(output_dir, request_source)
+    preflight = _checked_preflight(output_dir, request_source)
     request = load_request(request_source)
     tuning_mode = request.get("tuning_mode", "standard")
     code_dir = Path(request["code_dir"])
@@ -1372,6 +1392,10 @@ def command_freeze(args: argparse.Namespace) -> int:
         performance_source,
         frozen_request,
     )
+    if preflight:
+        manifest["configuration"].update(
+            frozen_short_names(request["target_socs"], preflight)
+        )
     _freeze_dsl_environment(args, request, request_source, output_dir, manifest)
     if tuning_mode == "standard":
         confirmation = _freeze_standard(
@@ -1389,6 +1413,10 @@ def command_freeze(args: argparse.Namespace) -> int:
         )
         confirmation = "not_applicable"
 
+    return _write_frozen_manifest(output_dir, manifest, confirmation)
+
+
+def _write_frozen_manifest(output_dir, manifest, confirmation):
     path = output_dir / "run-manifest.json"
     atomic_json(path, manifest)
     payload = {"status": "frozen", "manifest": str(path), "confirmation": confirmation}
@@ -1498,9 +1526,8 @@ def _freeze_manifest(
         configuration["schedule_policy"] = request["schedule_policy"]
     if "search_policy" in request:
         configuration["search_policy"] = request["search_policy"]
-    for option in ("experience_policy", "code_review_skill"):
-        if option in request:
-            configuration[option] = request[option]
+    if "code_review_skill" in request:
+        configuration["code_review_skill"] = request["code_review_skill"]
     return {
         "schema_version": RUN_SCHEMA_VERSION,
         "created_at": now(),
@@ -1850,7 +1877,11 @@ def _add_create_parser(subparsers: Any) -> None:
         type=Path,
         help="JSON reference kind, target_ratio and source configuration",
     )
-    _add_create_postprocess_arguments(create)
+    create.add_argument(
+        "--code-review",
+        action="store_true",
+        help="review integrated changes with the backend's review skill",
+    )
     create.add_argument("--functional-mode", choices=FUNCTIONAL_MODES)
     create.add_argument("--functional-cases", type=Path)
     create.add_argument(
@@ -1868,19 +1899,6 @@ def _add_create_parser(subparsers: Any) -> None:
     )
     _add_create_objective_arguments(create)
     create.set_defaults(func=command_create_request)
-
-
-def _add_create_postprocess_arguments(create: argparse.ArgumentParser) -> None:
-    create.add_argument(
-        "--knowledge-reflux",
-        action="store_true",
-        help="extract and review reusable optimization lessons",
-    )
-    create.add_argument(
-        "--code-review",
-        action="store_true",
-        help="review integrated changes with the backend's review skill",
-    )
 
 
 def _add_create_dsl_arguments(create: argparse.ArgumentParser) -> None:
@@ -1927,23 +1945,23 @@ def _add_create_objective_arguments(create: argparse.ArgumentParser) -> None:
         "--schedule-policy",
         action="store_true",
         help="opt in to the async schedule contract (schedule_contract_v1); off by "
-             "default — enable it only when the candidate scheme involves cross-tile, "
-             "multi-engine or async buffer reuse",
+        "default — enable it only when the candidate scheme involves cross-tile, "
+        "multi-engine or async buffer reuse",
     )
     create.add_argument(
         "--dirty-policy",
         choices=DIRTY_POLICIES,
         default="b",
         help="uncommitted/staged changes handling at baseline finalize: "
-             "b keep them in the user worktree (default), d save an audit patch "
-             "then discard, c abort",
+        "b keep them in the user worktree (default), d save an audit patch "
+        "then discard, c abort",
     )
     create.add_argument(
         "--git-init",
         action=argparse.BooleanOptionalAction,
         default=None,
         help="consent for in-place git init when code_dir is not a git repository; "
-             "refusal aborts the run",
+        "refusal aborts the run",
     )
     create.add_argument(
         "--reference-perf",

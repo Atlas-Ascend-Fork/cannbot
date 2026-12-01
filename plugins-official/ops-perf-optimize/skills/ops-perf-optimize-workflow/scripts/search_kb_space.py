@@ -12,7 +12,7 @@
 """Attach adopted knowledge evidence to an analysis-authored candidate space.
 
 Discovery, retrieval, scope review and governance remain with ops-perf-analysis
-and its existing board facts / knowledge-query. This adapter only translates
+and knowledge-query. This adapter only translates
 kb_cards references and retains their receipts; it neither searches a second
 store nor infers axes or gains from prose.
 """
@@ -21,10 +21,121 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
+from sdk_products import sdk_product_names
 from search.candidates import load_space
-from search.policy import checked_refs, load, ref, require, verify_ref
+from search.policy import load, ref, require, verify_ref
+
+
+# Query registry IDs use product families; A2 and A3 share an architecture.
+QUERY_FAMILIES = {
+    "ascend910b": "a2",
+    "ascend910_93": "a3",
+    "ascend910": "910",
+    "ascend310p": "310p",
+    "ascend310b": "310b",
+    "ascend950": "950",
+    "ascend950pr": "950",
+    "ascend950dt": "950",
+    "kirinx90": "kirin_x90",
+    "kirin9030": "kirin_9030",
+}
+
+
+def query_platforms(configuration, manifest_path):
+    targets = configuration["target_socs"]
+    frozen = configuration.get("target_short_socs", {})
+    products = {}
+    if not all(target in frozen for target in targets):
+        products, _ = sdk_product_names(
+            Path(manifest_path).parent / "baseline/preflight-report.json"
+        )
+    platforms = set()
+    for target in targets:
+        name = target.casefold()
+        if target in frozen:
+            name = frozen[target].casefold()
+        elif name in products:
+            _, name = products[name]
+        elif name == "ascend910b":
+            name = ""  # Ambiguous without the task SDK's full SKU identity.
+        platforms.add(QUERY_FAMILIES.get(name, name))
+    return platforms
+
+
+def receipt_hits(receipts, platforms):
+    hits = {}
+    for item in receipts:
+        receipt = load(item["path"])
+        result = receipt.get("result")
+        if not isinstance(result, dict):
+            continue
+        requested = set(receipt.get("request", {}).get("platforms", []))
+        for hit in result.get("results", []):
+            shared = hit.get("profile") == "glossaries" or "agnostic" in (
+                hit.get("platforms") or []
+            )
+            if not shared and (not requested or not requested <= platforms):
+                continue
+            key = (hit["path"], hit["local_path"], hit["card_sha256"])
+            hits[key] = Path(receipt["knowledge_root"])
+    return hits
+
+
+def adopted_card(card, hits, platforms, dependencies):
+    key = (card.get("path"), card.get("local_path"), card.get("card_sha256"))
+    require(
+        key in hits,
+        "adopted card must match a query receipt hit for the frozen target platform",
+    )
+    concept, local_path, fingerprint = key
+    root = hits[key]
+    relative = Path(local_path).relative_to(root)
+    index = root / "artifacts/indexes/knowledge.sqlite3"
+    # Query's documents and manifest bind the normalized and byte hashes to one file.
+    with closing(sqlite3.connect(index.as_uri() + "?mode=ro", uri=True)) as db:
+        row = db.execute(
+            "SELECT file_sha256, metadata_json, profile FROM documents JOIN manifest USING (relative_path) "
+            "WHERE concept_id=? AND relative_path=? AND card_sha256=?",
+            (concept, relative.as_posix(), fingerprint),
+        ).fetchone()
+    require(row is not None, "query receipt no longer matches the indexed card")
+    digest, metadata, profile = row
+    applicable = set(json.loads(metadata).get("platforms") or [])
+    require(
+        profile == "glossaries" or "agnostic" in applicable or platforms <= applicable,
+        "card does not cover frozen target platforms",
+    )
+    require(
+        card.get("file_sha256", digest) == digest,
+        "stale evidence: card byte hash differs from index",
+    )
+    verify_ref({"path": local_path, "sha256": digest}, dependencies)
+    return {**card, "file_sha256": digest}
+
+
+def knowledge_evidence(knowledge, configuration, manifest_path):
+    dependencies = []
+    for item in knowledge.get("evidence", []):
+        verify_ref(item, dependencies)
+    cards = []
+    for card in knowledge.get("kb_cards", []):
+        require(isinstance(card, dict), "kb_cards entries must be objects")
+        if card.get("decision", "adopted") == "adopted":
+            cards.append(card)
+    adopted = bool(cards or dependencies)
+    receipts = knowledge.get("receipts", [])
+    for receipt in receipts:
+        verify_ref(receipt, dependencies)
+    if cards:
+        require(receipts, "adopted cards need query receipt evidence references")
+        platforms = query_platforms(configuration, manifest_path)
+        hits = receipt_hits(receipts, platforms)
+        cards = [adopted_card(card, hits, platforms, dependencies) for card in cards]
+    return cards, dependencies, adopted
 
 
 def build(space_path, knowledge_path, manifest_path):
@@ -36,25 +147,9 @@ def build(space_path, knowledge_path, manifest_path):
         knowledge.get("target_socs") == targets,
         "knowledge decision targets differ from frozen manifest",
     )
-    dependencies = []
-    # Existing adopted built-in facts and analysis evidence use ordinary refs.
-    for item in knowledge.get("evidence", []):
-        verify_ref(item, dependencies)
-    cards = []
-    for card in knowledge.get("kb_cards", []):
-        require(isinstance(card, dict), "kb_cards entries must be objects")
-        if card.get("decision", "adopted") != "adopted":
-            continue
-        # Concept path is an ID, never a filesystem location.
-        reference = {"path": card.get("local_path"), "sha256": card.get("card_sha256")}
-        verify_ref(reference, dependencies)
-        cards.append(card)
-    adopted = bool(dependencies)
-    receipts = knowledge.get("receipts", [])
-    if cards:
-        checked_refs(receipts, "adopted knowledge-query cards")
-    for receipt in receipts:
-        verify_ref(receipt, dependencies)
+    cards, dependencies, adopted = knowledge_evidence(
+        knowledge, manifest["configuration"], manifest_path
+    )
     result = dict(space)
     triggers = list(space.get("trigger", []))
     for item in triggers:
@@ -117,7 +212,7 @@ def main():
             )
         )
         return 0
-    except (OSError, ValueError, KeyError, TypeError) as error:
+    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as error:
         print(json.dumps({"status": "invalid", "reason": str(error)}))
         return 2
 

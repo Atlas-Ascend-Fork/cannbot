@@ -11,6 +11,7 @@
 """Use existing analysis knowledge references; no search-owned knowledge store."""
 
 import json
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -44,31 +45,74 @@ def inputs(tmp_path):
         },
     )
     manifest = write(
-        tmp_path / "manifest.json", {"configuration": {"target_socs": ["Ascend910B"]}}
+        tmp_path / "manifest.json", {"configuration": {"target_socs": ["Ascend950"]}}
     )
-    decision = {"target_socs": ["Ascend910B"], "kb_cards": [], "evidence": []}
+    decision = {"target_socs": ["Ascend950"], "kb_cards": [], "evidence": []}
     return space, manifest, decision
 
 
-def test_adapts_external_card_and_builtin_fact_without_copying_knowledge(tmp_path):
+@pytest.fixture
+def query_inputs(tmp_path):
     space, manifest, decision = inputs(tmp_path)
-    card = tmp_path / "query-card.md"
+    card = tmp_path / "knowledge/query-card.md"
+    card.parent.mkdir()
     card.write_text("full card already read by analysis")
     fact = tmp_path / "board-fact.md"
     fact.write_text("existing board fact")
-    receipt = write(tmp_path / "receipt.json", {"decision": "adopted"})
     decision["kb_cards"] = [
         {
             "path": "ops/tiling/concept",
             "local_path": str(card),
-            "card_sha256": ref(card)["sha256"],
+            "card_sha256": "a" * 64,
+            "file_sha256": ref(card)["sha256"],
             "purpose": "direction",
         }
     ]
+    entry = decision["kb_cards"][0]
+    hit = {k: entry[k] for k in ("path", "local_path", "card_sha256")}
+    receipt = write(
+        tmp_path / "receipt.json",
+        {
+            "knowledge_root": str(tmp_path),
+            "request": {"platforms": ["950"]},
+            "result": {"results": [{**hit, "platforms": ["950"]}]},
+        },
+    )
+    index = tmp_path / "artifacts/indexes/knowledge.sqlite3"
+    index.parent.mkdir(parents=True)
+    with sqlite3.connect(index) as db:
+        db.executescript(
+            "CREATE TABLE documents(concept_id, relative_path, card_sha256, metadata_json, profile);"
+            "CREATE TABLE manifest(relative_path, file_sha256);"
+        )
+        db.execute(
+            "INSERT INTO documents VALUES(?,?,?,?,?)",
+            (
+                hit["path"],
+                "knowledge/query-card.md",
+                hit["card_sha256"],
+                json.dumps({"platforms": ["950"]}),
+                "concepts",
+            ),
+        )
+        db.execute(
+            "INSERT INTO manifest VALUES(?,?)",
+            ("knowledge/query-card.md", entry.pop("file_sha256")),
+        )
     decision["evidence"] = [ref(fact)]
     decision["receipts"] = [ref(receipt)]
     knowledge = write(tmp_path / "knowledge.json", decision)
+    return space, manifest, decision, knowledge
+
+
+def test_adapts_query_fingerprint_and_raw_evidence_hash(tmp_path, query_inputs):
+    space, manifest, decision, knowledge = query_inputs
+    entry = decision["kb_cards"][0]
+    card = Path(entry["local_path"])
+    fact = Path(decision["evidence"][0]["path"])
+    receipt = Path(decision["receipts"][0]["path"])
     result = search_kb_space.build(space, knowledge, manifest)
+    assert result["provenance"]["kb_cards"][0]["file_sha256"] == ref(card)["sha256"]
     assert result["axes"] == json.loads(space.read_text())["axes"]
     assert result["prior"] == {"gain": [0.01, 0.1]}
     assert result["provenance"]["knowledge_status"] == "adopted"
@@ -81,6 +125,59 @@ def test_adapts_external_card_and_builtin_fact_without_copying_knowledge(tmp_pat
     card.write_text("changed")
     with pytest.raises(ValueError, match="stale evidence"):
         candidates.build(adapted, parent, receipt, "round1", 100, 3, 0.5, 64)
+
+
+def test_wrong_platform_or_changed_card_is_rejected(tmp_path, query_inputs):
+    space, manifest, decision, knowledge = query_inputs
+    entry = decision["kb_cards"][0]
+    card = Path(entry["local_path"])
+    fact = Path(decision["evidence"][0]["path"])
+    for key, wrong in (
+        ("path", "other/card"),
+        ("local_path", str(fact)),
+        ("card_sha256", "b" * 64),
+    ):
+        altered = {**decision, "kb_cards": [{**entry, key: wrong}]}
+        with pytest.raises(ValueError, match="receipt hit"):
+            search_kb_space.build(space, write(knowledge, altered), manifest)
+    other = ["a2"]
+    with pytest.raises(ValueError, match="receipt hit"):
+        search_kb_space.build(
+            space,
+            write(knowledge, {**decision, "target_socs": other}),
+            write(tmp_path / "other.json", {"configuration": {"target_socs": other}}),
+        )
+    card.write_text("changed")
+    with pytest.raises(ValueError, match="stale evidence"):
+        search_kb_space.build(space, write(knowledge, decision), manifest)
+    entry["file_sha256"] = ref(card)["sha256"]
+    with pytest.raises(ValueError, match="stale evidence"):
+        search_kb_space.build(space, write(knowledge, decision), manifest)
+
+
+def test_glossary_is_shared_and_may_appear_alongside_adopted_hits(query_inputs):
+    space, manifest, decision, knowledge = query_inputs
+    entry = decision["kb_cards"][0]
+    card = Path(entry["local_path"])
+    receipt = Path(decision["receipts"][0]["path"])
+    data = json.loads(receipt.read_text())
+    hit = data["result"]["results"][0]
+    data["result"]["results"].append(
+        {**hit, "path": "common/glossary", "profile": "glossaries", "platforms": None}
+    )
+    write(receipt, data)
+    decision["receipts"] = [ref(receipt)]
+    assert search_kb_space.build(space, write(knowledge, decision), manifest)[
+        "provenance"
+    ]["kb_cards"]
+    hit.update(profile="glossaries", platforms=None)
+    write(receipt, data)
+    decision["receipts"] = [ref(receipt)]
+    with sqlite3.connect(card.parents[1] / "artifacts/indexes/knowledge.sqlite3") as db:
+        db.execute("UPDATE documents SET profile='glossaries', metadata_json='{}'")
+    assert search_kb_space.build(space, write(knowledge, decision), manifest)[
+        "provenance"
+    ]["kb_cards"]
 
 
 @pytest.mark.parametrize("unavailable", [False, True])
@@ -112,9 +209,6 @@ def test_rejects_other_target_and_stale_card_and_missing_receipt(tmp_path):
     ]
     write(knowledge, decision)
     with pytest.raises(ValueError, match="evidence references"):
-        search_kb_space.build(space, knowledge, manifest)
-    card.write_text("new")
-    with pytest.raises(ValueError, match="stale evidence"):
         search_kb_space.build(space, knowledge, manifest)
 
 

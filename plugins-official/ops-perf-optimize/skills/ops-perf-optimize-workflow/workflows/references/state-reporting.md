@@ -34,7 +34,6 @@
 - implementation artifacts：`final-functional-regression.md`、`final-performance-comparison.md`、归档、全部候选及逐轮 gate/selection/effect 证据。
 - integration artifacts：`VERIFY_REPORT.md`、每 SoC `postprocess-performance-<soc>.json`、源码/构建/路由/精度门禁。状态脚本重算两类全集的性能 gate，拒绝缺失目标 SoC、回退和过期 CSV。
 - manifest 指定 `code_review_skill` 时，integration 登记 `$OUTPUT_DIR/integration/code-review.md`，随阶段产物核对哈希。
-- manifest 启用 experience_policy 时，integration 还必须显式登记 `experience-lessons.json`、`experience-material.md`、`experience-review.json` 和 `knowledge-reflux.json`；程序重算来源SHA、候选实测数值、完成轮次覆盖、正文一致性、独立阅读评分及实际回流卡完整正文，并登记来源闭包。`verify`/`finish` 重核，不接受只有自报pass的质量文件，也不接受缩水的导出卡。历史 manifest 缺字段时维持原完成语义。
 
 五阶段必须按顺序首次交接；缺少前置阶段或必要产物会拒绝完成。`finish --status success` 还校验五阶段均完成且 artifacts SHA 未变。旧 manifest 没有 layout 时继续保留旧键可恢复性，迁移审计须补齐新门禁后才按新版完成定义交付。
 

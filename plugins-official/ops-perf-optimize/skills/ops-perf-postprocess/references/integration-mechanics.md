@@ -50,7 +50,7 @@
 
 `supported_socs` 和项目风格证据相对 baseline root；双路由证据相对 candidate root。baseline/candidate 必须是同一份完整算子注册树的集成前后副本，不能用带其他脏改动的工作树。安全脚本会自动找出所有改动的共享 `op_host`/`op_kernel` 源文件，漏填任一文件即失败。
 
-scope 不是自报免责：脚本会忽略注释并扫描 baseline 中所有 `AICore().AddConfig("...")`，扫描有结果时 `supported_socs` 必须与之精确一致；每条支持证据的路径或内容也必须出现对应 SoC。每个 `target_guard`/`non_target_fallback` 必须指向它所解释的那个共享变更文件，且每个变更 hunk 必须紧邻包含 route token 的 guard 证据；不能拿其他文件或同文件无关分支充数。自动扫描不适用于非 `AddConfig` 工程时，仍须人工从 build config、`SocVersion` 和架构目录交叉审阅完整性，并把结论写入兼容矩阵。运行门禁还必须传 `--isolation-scope <source-isolation-integration.json>`，检查冻结的完整文件/行范围；guard 邻近和路径命名本身不证明控制流安全。
+scope 不是自报免责：脚本会忽略注释并扫描 baseline 中所有 `AICore().AddConfig("...")`，扫描有结果时 `supported_socs` 必须与之精确一致；每条支持证据的路径或内容也必须出现对应 SoC。每个 `target_guard`/`non_target_fallback` 必须指向它所解释的那个共享变更文件，且每个变更 hunk 必须紧邻包含 route token 的 guard 证据；不能拿其他文件或同文件无关分支充数。未使用 `AddConfig` 的 AscendC 工程，`supported_socs` 按构建配置或源码实际声明的架构、系列填写（如 `dav-3510`），`verified_socs` 填实测完整 SKU。架构和系列名通过任务 SDK 的 `platform_config` 与该 SKU 对照；系列名与另一架构的完整 SKU 重名时，请引用源码实际声明的架构。运行门禁还必须传 `--isolation-scope <source-isolation-integration.json>`，检查冻结的完整文件/行范围；guard 邻近和路径命名本身不证明控制流安全。
 
 ## 1. 模板参数轴 / TilingKey（`op_kernel/<arch>/*_struct.h`）
 

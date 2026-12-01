@@ -43,7 +43,6 @@ def _linked_targets(path: Path, root: Path, main: Path) -> list[Path]:
 
 
 def _check_skill(root: Path, entry: Path, main: Path, name: str) -> None:
-    bundled_kb = root / "references/kb"
     pending, reachable = [entry], set()
     while pending:
         path = pending.pop()
@@ -51,13 +50,9 @@ def _check_skill(root: Path, entry: Path, main: Path, name: str) -> None:
             continue
         require(path.is_file(), path)
         reachable.add(path)
-        # The bundled corpus contains historical source quotations and checker
-        # fixtures, not stage instructions. Validate its linked entrypoints here;
-        # kb/tools/check_entries.sh owns the entry format and negative fixtures.
-        if bundled_kb not in path.parents:
-            pending.extend(_linked_targets(path, root, main))
+        pending.extend(_linked_targets(path, root, main))
     # The intentionally unlinked knowledge template is an authoring asset.
-    docs = {path for path in root.rglob("*.md") if bundled_kb not in path.parents} - {
+    docs = set(root.rglob("*.md")) - {
         root / "references/perf-review-knowledge/_template.md"
     }
     require(docs <= reachable, (name, docs - reachable))
@@ -67,11 +62,14 @@ def _check_skill(root: Path, entry: Path, main: Path, name: str) -> None:
 
 def check_skill_layout(skills: Path, workflows: Path) -> None:
     main = skills / "ops-perf-optimize-workflow"
-    require({p.name for p in (main / "references").iterdir()} == {
-        "workflow-contract.md",
-        "request-intake.md",
-        "migration.md",
-    })
+    require(
+        {p.name for p in (main / "references").iterdir()}
+        == {
+            "workflow-contract.md",
+            "request-intake.md",
+            "migration.md",
+        }
+    )
     require((workflows / "references/state-reporting.md").is_file())
     for name in (
         *STAGE_SKILLS.values(),

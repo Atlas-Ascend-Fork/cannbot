@@ -20,9 +20,7 @@ python3 "$WORKFLOW_SCRIPTS/validate_implementation_conformance.py" \
 
 按 [采集协议](../../ops-perf-acceptance-criteria/references/performance-collection.md) 与 [效果策略](../../ops-perf-acceptance-criteria/references/performance-jitter-policy.md) 比较当前基线与候选。按整体净收益选择，保留逐例变化；局部回路由使用真实输入属性，并对组合后的代码身份验收。
 
-`selection.json` 记录候选与保留实现的 commit、parent、contract、scope、gate、effect_summary 和选择原因。`selection.json`、effect 摘要、构建/加载身份和原始测试/性能证据同时作为知识回流素材，不额外维护知识字段或文件。启用 search_policy 时按 [搜索决策](../../ops-perf-acceptance-criteria/references/architecture-search.md) 填写 `search`，正式实测使用 `outcome=measured`，引用已完成的 `roundN.impl.<scheme_id>` 与候选真实 effect。
-
-启用 experience_policy 时，在本轮既有 selection 的说明中保存可提炼的复盘：适用/不适用条件、实际改动与新增成本、观察及原件字段定位、尚未证实的因果解释、下一次采用/避免/重试所需证据。失败轮同样记录；没有正式计时就明确未测，不用保留基线的1.0替代失败候选。下一轮读取这些说明以避免无新证据的重复尝试；后处理再按 [经验提炼与验收](../../ops-perf-postprocess/references/experience-reflux.md) 综合，仍不新增每轮知识文件，不改变当前性能终选规则。
+`selection.json` 记录候选与保留实现的 commit、parent、contract、scope、gate、effect_summary 和选择原因。启用 search_policy 时按 [搜索决策](../../ops-perf-acceptance-criteria/references/architecture-search.md) 填写 `search`，正式实测使用 `outcome=measured`，引用已完成的 `roundN.impl.<scheme_id>` 与候选真实 effect。
 
 显式置信策略需要暂定参考时，按搜索决策中的 `provisional:true` 分支提交诊断报告与完整候选门禁；最终效果仍须确认。median 按冻结样本的中位数直接比较，不额外要求置信 proof。
 

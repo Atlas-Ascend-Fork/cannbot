@@ -18,6 +18,8 @@ description: 用于已接收的算子性能任务：检查环境/NPU、定稿基
 
 两条路径均执行冻结输入、源码隔离、精度、性能与阶段交接门禁；DSL 按其共享验证契约补齐编译及实际加载证据。语言选择只决定具体工具和执行步骤，不授予跳过验收的权限。客户端若自动预加载声明技能，仍按上述适用范围执行。
 
+在 `source-compatibility.md` 按目标记录工程声明的编译架构、实测设备型号及其 NpuArch，并引用依据。优先复用设备探测结果；需要确认型号映射时，核对 `npu-arch` 产品映射表或目标 SDK 的 `platform_config`；已启用本地知识库时也可查平台卡。
+
 ## AscendC 执行与交付（两次派发结构）
 
 **派发 1（定稿）**：确认主 Agent 已按本次启动方式定稿 REQUEST；读取 [input-freezing.md](references/input-freezing.md) 执行依赖预检、freeze 和集合接入。确认意图由主 Agent 完成，本阶段不重复询问已有信息。随后按 harness-git 协议（`$WORKFLOW_ROOT/workflows/references/harness-git.md`）定稿基线 commit：**基线 = 原工程已提交状态（HEAD，或用户显式选择的 upstream 状态），未提交/暂存区改动不进基线**；非 git 目录按 request 冻结的 `GIT_INIT` 处置（同意 → `git_workspace.py init` 原地初始化并以首 commit 作基线；拒绝 → 终止）；脏改动按 `DIRTY_POLICY` 处置（默认 (b) 留在用户工作树；可选 (d) 存 patch 丢弃 / (c) 终止）。定稿产物返回主 Agent 后，主 Agent 机械调用 `git_workspace.py worktree-add` 建立 run worktree（登记进事件流与 `workspace-manifest.json`），再派发派发 2。
@@ -25,7 +27,7 @@ description: 用于已接收的算子性能任务：检查环境/NPU、定稿基
 **派发 2（工作区构建、功能基线与采集）**：
 1. 读取 [baseline-evaluation.md](references/baseline-evaluation.md) 完成环境报告与逐 case 目标；按 [harness.md](references/harness.md) 在 worktree 基线 commit 上就绪构建入口与 runner，构建原实现。
 2. 原实现实测时，正式功能或性能采集之前先建立并验证 `execution-identity.json`，证明冻结源码、构建产物和实际加载产物属于同一实现。
-3. 加载 TTK 标准 skill（`ttk-how-run-test`，排障用 `ttk-how-diagnose`）在 worktree 基线 commit 上执行完整功能验收子集，按 `ops-perf-acceptance-criteria` 精度规则分类 strict/conditional；已知原始失败依工作流规则分类，不直接终止。盘点产出 `source-compatibility.md`（工程支持 SoC、公开契约面、共享文件/模板分支与使用者，只陈述源码事实）。
+3. 加载 TTK 标准 skill（`ttk-how-run-test`，排障用 `ttk-how-diagnose`）在 worktree 基线 commit 上执行完整功能验收子集，按 `ops-perf-acceptance-criteria` 精度规则分类 strict/conditional；已知原始失败依工作流规则分类，不直接终止。盘点产出 `source-compatibility.md`（工程支持 SoC、公开契约面、共享文件/模板分支与使用者）。
 4. 仅需要生成库存时读取 [case-generation.md](references/case-generation.md)，使用 `ascendc-st-design` 和 `ops-precision-standard`；generalization 另外读取 [generalization-inputs.md](references/generalization-inputs.md)。
 5. 竞品/其他算力卡性能由用户提供文件接入（见 [baseline-evaluation.md](references/baseline-evaluation.md)）；理论上限使用 `ops-theoretical-performance-estimation`（当前仅 Ascend950 纯 Vector）；原实现/小算子实测先加载 `ops-perf-acceptance-criteria` 的性能采集路由。
 6. 交付 `preflight-report.json`、`环境检查报告.md`、冻结集合、`performance-targets.json`、`性能目标.md`、`workspace-manifest.json`、`functional-acceptance.md`、`source-compatibility.md`；原实现实测另交 `execution-identity.json`。无 fail 且所有目标/库存就绪、strict_pass 或可信 conditional_pass 才能交接；缺来源或模型不支持则返回证据缺口。阶段产物写入 `$OUTPUT_DIR/baseline/`。
