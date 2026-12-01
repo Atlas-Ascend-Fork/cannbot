@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import yaml
@@ -80,8 +81,8 @@ class InventoryTests(unittest.TestCase):
         manifest = json.loads(
             (output / "run-manifest.json").read_text(encoding="utf-8")
         )
-        self.assertEqual(manifest["collections"]["functional_full"]["count"], 3)
-        self.assertEqual(manifest["collections"]["performance_full"]["count"], 3)
+        self.assertEqual(manifest["collections"]["functional_full"]["count"], len(self.rows))
+        self.assertEqual(manifest["collections"]["performance_full"]["count"], len(self.rows))
         frozen = Path(manifest["collections"]["functional_full"]["case_manifest"])
         self.assertEqual(
             (frozen.parent / "testcase.csv").read_bytes(),
@@ -171,6 +172,85 @@ class InventoryTests(unittest.TestCase):
             ["--sheet", "blackbox", "--case-id", "blackbox"],
         )
 
+    def test_optional_performance_group_preserves_cases_and_filters_excluded(self):
+        timed = dict(self.rows[0], sheet="performance", case_id="perf-17", seed="123")
+        self.rows.extend([timed, dict(timed, case_id="perf-skip", status="excluded")])
+        self.write_rows()
+        mapping = adapter.prepare(self.work)
+        folder = self.work / "perf-optimize/inputs"
+        for name in ("functional/cases.csv", "performance.csv"):
+            with (folder / name).open(encoding="utf-8") as stream:
+                rows = {row["case_id"]: row for row in csv.DictReader(stream)}
+            self.assertEqual(set(rows), {"blackbox", "whitebox", "tdd", "perf-17"})
+            self.assertEqual({key: rows["perf-17"][key] for key in timed}, timed)
+        self.assertEqual(mapping["cases"][-1]["arguments"][:4], ["--sheet", "performance", "--case-id", "perf-17"])
+
+    def test_unknown_and_missing_groups_identified(self):
+        self.rows.append(dict(self.rows[0], case_id="extra", sheet="performace"))
+        self.write_rows()
+        with self.assertRaisesRegex(ValueError, "unknown.*performace"):
+            adapter.prepare(self.work)
+        self.rows[-1].update(sheet="performance", status="excluded")
+        self.rows[0]["status"] = "excluded"
+        self.write_rows()
+        with self.assertRaisesRegex(ValueError, "missing.*blackbox"):
+            adapter.prepare(self.work)
+        self.rows[0]["status"] = "active"
+        self.write_rows()
+        self.assertEqual(len(adapter.prepare(self.work)["cases"]), 3)
+
+    def test_process_exit_during_write_and_retry(self):
+        # Exit without unwinding Python contexts to exercise both the leftover files and the lock.
+        program = """
+import os, runpy, sys
+from pathlib import Path
+prepare = runpy.run_path(sys.argv[1])["prepare"]
+write = Path.write_bytes
+def interrupt(path, data):
+    if path.name == "testcase.csv":
+        os._exit(71)
+    return write(path, data)
+Path.write_bytes = interrupt
+prepare(Path(sys.argv[2]))
+"""
+        result = subprocess.run([sys.executable, "-c", program, adapter.__file__, str(self.work)], check=False)
+        self.assertEqual(result.returncode, 71)
+        parent = self.work / "perf-optimize"
+        self.assertFalse((parent / "inputs").exists())
+        self.assertTrue(any(path.is_file() for path in (parent / ".inputs.pending").rglob("*")))
+        mapping = adapter.prepare(self.work)
+        self.assertEqual(json.loads((parent / "inputs/execution-map.json").read_text()), mapping)
+        self.assertFalse((parent / ".inputs.pending").exists())
+
+    def test_empty_and_partial_legacy_snapshots_can_be_completed(self):
+        output = self.work / "perf-optimize/inputs"
+        for has_file in (False, True):
+            with self.subTest(has_file=has_file):
+                output.mkdir(parents=True)
+                if has_file:
+                    first = sorted(self.tests.iterdir())[0]
+                    (output / "functional").mkdir()
+                    shutil.copyfile(first, output / "functional" / first.name)
+                self.assertEqual(adapter.prepare(self.work), adapter.prepare(self.work))
+                shutil.rmtree(output)
+
+    def test_concurrent_freezes_preserve_the_first_published_payload(self):
+        def freeze(value):
+            payload = {"functional/cases.csv": value, "execution-map.json": value}
+            try:
+                adapter.write_frozen_inputs(self.work, payload, {})
+            except ValueError as error:
+                self.assertIn("stale", str(error))
+                return None
+            return value
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(freeze, [b"a", b"b", b"a", b"b"]))
+        winner = (self.work / "perf-optimize/inputs/execution-map.json").read_bytes()
+        self.assertEqual(results.count(winner), 2)
+        self.assertEqual(results.count(None), 2)
+        self.assertEqual((self.work / "perf-optimize/inputs/functional/cases.csv").read_bytes(), winner)
+
     def test_separate_code_root_preserves_workflow_and_freezes_actual_tests(self):
         code = self.work / "code"
         code.mkdir()
@@ -232,6 +312,8 @@ class InventoryTests(unittest.TestCase):
                 self.rows = original
 
     def test_real_request_creator_and_validator_accept_adapter_inventory(self):
+        self.rows.append(dict(self.rows[0], sheet="performance", case_id="user-perf"))
+        self.write_rows()
         adapter.prepare(self.work)
         request = self.work / "perf-optimize/optimization-request.json"
         args = [sys.executable, str(PERF / "scripts/prepare_case_sets.py")]

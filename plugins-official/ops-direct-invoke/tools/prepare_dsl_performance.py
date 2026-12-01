@@ -17,34 +17,83 @@ import hashlib
 import io
 import json
 import logging
+import os
 import re
+import shutil
 import sys
+from contextlib import contextmanager
+from itertools import islice
 from pathlib import Path
 
 import yaml
 
-SHEETS = {"blackbox", "whitebox", "tdd"}
+REQUIRED_SHEETS = {"blackbox", "whitebox", "tdd"}
 IGNORED = {"__pycache__", ".pytest_cache", "testcase_output", ".git"}
+
+
+@contextmanager
+def inputs_lock(parent):
+    # The OS releases the lock if the writer exits during staging.
+    with (parent / ".inputs.lock").open("a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def snapshot_complete(output, payload):
+    if output.is_symlink() or not output.is_dir():
+        raise ValueError(f"expected a frozen input directory: {output}")
+    existing = {}
+    for path in output.rglob("*"):
+        if path.is_symlink() or not (path.is_dir() or path.is_file()):
+            raise ValueError(f"unexpected entry in frozen inputs: {path}")
+        if path.is_file():
+            existing[path.relative_to(output).as_posix()] = path.read_bytes()
+    if existing == payload:
+        return True
+    # Older writers published files in payload order, with execution-map.json last.
+    prefix = dict(islice(payload.items(), len(existing)))
+    if "execution-map.json" in existing or existing != prefix:
+        raise ValueError("stale performance inputs; restore the original test inputs or start a new run")
+    return False
+
+
+def publish_staged_inputs(staging, output, payload):
+    for name, data in payload.items():
+        target = staging / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+    try:
+        staging.rename(output)
+    except OSError:
+        # A writer outside this lock may have published first.
+        if not output.is_dir() or not snapshot_complete(output, payload):
+            raise
 
 
 def write_frozen_inputs(work, payload, mapping):
     output = work / "perf-optimize/inputs"
-    # Compare the entire snapshot before writing; a retry must never replace frozen input.
-    if output.exists():
-        existing = {
-            path.relative_to(output).as_posix(): path.read_bytes()
-            for path in output.rglob("*")
-            if path.is_file()
-        }
-        if existing != payload:
-            raise ValueError(
-                "stale performance inputs; preserve the run and resolve changed inputs"
-            )
-        return mapping
-    for name, data in payload.items():
-        target = output / name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    staging = output.with_name(".inputs.pending")
+    with inputs_lock(output.parent):
+        if staging.exists():
+            shutil.rmtree(staging)
+        if output.exists():
+            if snapshot_complete(output, payload):
+                return mapping
+            output.rename(staging)
+        try:
+            publish_staged_inputs(staging, output, payload)
+        finally:
+            if staging.exists():
+                shutil.rmtree(staging)
     return mapping
 
 
@@ -90,8 +139,13 @@ def read_casebook(tests):
     ):
         raise ValueError("casebook missing required DSL columns")
     active = [row for row in rows if row["status"] == "active"]
-    if {row["sheet"] for row in active} != SHEETS:
-        raise ValueError("active blackbox, whitebox and tdd groups are required")
+    groups = {row["sheet"] for row in active}
+    unknown = groups - REQUIRED_SHEETS - {"performance"}
+    if unknown:
+        raise ValueError(f"unknown active case groups: {', '.join(sorted(unknown))}")
+    missing = REQUIRED_SHEETS - groups
+    if missing:
+        raise ValueError(f"missing required active case groups: {', '.join(sorted(missing))}")
     ids = [row["case_id"] for row in active]
     if any(not item for item in ids) or len(set(ids)) != len(ids):
         raise ValueError("case IDs must be nonempty and globally unique")
