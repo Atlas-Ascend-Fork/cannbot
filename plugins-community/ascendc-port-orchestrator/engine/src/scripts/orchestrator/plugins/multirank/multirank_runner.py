@@ -1253,14 +1253,7 @@ def run_all_groups(
             return err_res
     if feasible == [] and cases is None:
         # single declared ws + explicit matching lanes → the run() path
-        return run(
-            ctx.workspace,
-            ctx.op,
-            lanes,
-            run_only=ctx.run_only,
-            perf=ctx.perf,
-            remote=ctx.remote,
-        )
+        return run(ctx, lanes)
     details: list[str] = []
     outcome, err_res = _run_feasible_groups(ctx, lanes, by_ws, feasible, details)
     if err_res is not None:

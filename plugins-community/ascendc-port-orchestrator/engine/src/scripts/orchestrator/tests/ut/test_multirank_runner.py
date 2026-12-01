@@ -480,6 +480,24 @@ def test_measured_result_carries_campaign_extras_always(tmp_path):
     assert res.multirank_case_verdicts is None
 
 
+def test_run_all_groups_single_ws_fast_path_calls_run(tmp_path, monkeypatch):
+    """Single declared world_size with explicit matching lanes delegates to run(ctx, lanes)."""
+    ws = _make_ws(tmp_path)
+    _write_spec(ws, [2])
+    _provision_fake_golden(ws, [2])
+    seq = [(0, _rank_json(0)), (0, _rank_json(1))]
+    monkeypatch.setattr(multirank_runner.subprocess, "Popen", _fake_popen(seq))
+    monkeypatch.setattr(multirank_runner, "_free_port", lambda: 29500)
+    res = multirank_runner.run_all_groups(
+        multirank_runner.CampaignContext(workspace=ws, op="op"), [0, 1]
+    )
+    assert res.runner_error is None
+    assert res.pass_a["status"] == "PASS"
+    vj = json.loads((ws / "verification.json").read_text())
+    assert vj["multirank"]["world_sizes"] == [2]
+    assert len(vj["multirank"]["rank_verdicts"]["2"]) == 2
+
+
 def test_run_all_groups_partial_coverage_is_loud(tmp_path, monkeypatch):
     """Feasible groups RUN (their verdicts are computed), but skipped declared
 
