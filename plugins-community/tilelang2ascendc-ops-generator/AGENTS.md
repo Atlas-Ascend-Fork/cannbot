@@ -17,6 +17,8 @@ skills:
   - tilelang2ascend-trace-recorder
   - tilelang-op-design
   - tilelang-op-develop
+  - tilelang-api-best-practices
+  - tilelang-programming-model-guide
   - tilelang-perf-optimization
   - ascendc-perf-optimize
   - tilelang2ascendc-knowledge

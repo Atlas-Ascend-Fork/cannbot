@@ -11,6 +11,8 @@ skills:
   - tilelang-perf-optimization
   - tilelang-op-design
   - tilelang-op-develop
+  - tilelang-api-best-practices
+  - tilelang-programming-model-guide
   - tilelang2ascend-operator-project-init
   - tilelang2ascend-translator
   - tilelang2ascend-case-simplifier
