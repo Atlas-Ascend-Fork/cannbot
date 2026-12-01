@@ -191,7 +191,8 @@ Subagent 返回
   ├─ 步骤 1: 读取 {output_dir}/trace.md
   │     确认 Phase 4 (AscendC 生成与验证) 的最终结果
   │
-  ├─ 步骤 2: 读取 .claude/hooks/state/precision_gate.json
+  ├─ 步骤 2: 读取门禁状态文件 precision_gate.json
+  │     Claude Code: .claude/hooks/state/；OpenCode: .cannbot/state/
   │     交叉验证 d_class_active 状态
   │
   ├─ 步骤 3: 判定
@@ -247,7 +248,7 @@ Subagent 返回
 - AscendC Phase 4 迭代: A 类（编译/运行时错误）上限 5 次（a_retry），D 类（精度不匹配）上限 D1 7 次 + D2 5 次 = 12 次（d_retry）。A/D 计数器相互独立，A 类用完后若转入 D 类则 D 类从 0 开始有完整 12 次机会。
 - 禁止修改 `{output_dir}/` 之外的任何文件
 - TileLang 功能验证（evaluate_tilelang.sh）默认必须执行且精度必须通过——精度通过是 Phase 3 Step 4 性能迭代的强制前置；仅当对照实验证明属 TileLang 编译器/框架底层不支持时才可跳过（需记录证据）并继续 Phase 4，其余失败必须迭代修复
-- 禁止手动修改或删除 `.claude/hooks/state/precision_gate.json`（由 Hook 自动管理，绕过即违规）
+- 禁止手动修改或删除门禁状态文件 `precision_gate.json`（Claude Code: `.claude/hooks/state/`；OpenCode: `.cannbot/state/`；由 Hook 自动管理，绕过即违规）
 
 ---
 

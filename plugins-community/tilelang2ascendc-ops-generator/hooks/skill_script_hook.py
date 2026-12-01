@@ -31,7 +31,6 @@ import shlex
 import subprocess
 import sys
 import time
-from pathlib import Path
 
 
 _protocol_logger = logging.getLogger("skill_script_hook.protocol")
@@ -231,9 +230,11 @@ def _run_command(argv, cwd: str, env=None):
     return exit_code, stdout, stderr, duration_ms, started
 
 # ── Precision Gate (D-class enforcement) ────────────────────
+# 状态目录可用 CANNBOT_STATE_DIR 覆盖（OpenCode 等没有 .claude 的场景）；未设置时保持原路径。
 _PRECISION_GATE_STATE = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    ".claude", "hooks", "state", "precision_gate.json",
+    os.environ.get("CANNBOT_STATE_DIR")
+    or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".claude", "hooks", "state"),
+    "precision_gate.json",
 )
 
 # Patterns for D-class detection in evaluate_ascendc.sh output

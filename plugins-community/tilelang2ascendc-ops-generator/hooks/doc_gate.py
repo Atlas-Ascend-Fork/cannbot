@@ -15,7 +15,7 @@ Mode: --mode pre       (PreToolUse):  gates Edit/Write to kernel/**/*.{cpp,h}
       --mode post      (PostToolUse): tracks Read calls to asc-devkit/docs/ and asc-devkit/examples/
       --mode skill_post (PostToolUse): tracks precision Skill calls, grants precision edit budget
 
-State file: .claude/hooks/state/doc_gate.json
+State file: $CANNBOT_STATE_DIR/doc_gate.json (default .claude/hooks/state/doc_gate.json)
 
 Protocol: reads tool invocation JSON from stdin, outputs PreToolUse/PostToolUse response JSON to stdout.
 """
@@ -25,6 +25,15 @@ import sys
 import logging
 
 LOGGER = logging.getLogger(__name__)
+LOGGER.propagate = False
+LOGGER.setLevel(logging.INFO)
+# 协议响应必须写到 stdout；未配置 handler 时 LOGGER.info 会被丢弃。
+# 仅在 OpenCode 下挂载（桥接插件 cannbot-gate.ts 设置 CANNBOT_STATE_DIR）；
+# Claude Code 不设置该变量，保持基线行为（不输出决策，等同放行）。
+if os.environ.get("CANNBOT_STATE_DIR"):
+    _handler = logging.StreamHandler(sys.stdout)
+    _handler.setFormatter(logging.Formatter("%(message)s"))
+    LOGGER.addHandler(_handler)
 
 
 # ── constants ────────────────────────────────────────────────
@@ -32,7 +41,8 @@ PROJECT_ROOT = os.environ.get(
     "CLAUDE_PLUGIN_ROOT",
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
 )
-STATE_DIR = os.path.join(PROJECT_ROOT, ".claude", "hooks", "state")
+# 状态目录可用 CANNBOT_STATE_DIR 覆盖（OpenCode 等没有 .claude 的场景）；未设置时保持原路径。
+STATE_DIR = os.environ.get("CANNBOT_STATE_DIR") or os.path.join(PROJECT_ROOT, ".claude", "hooks", "state")
 STATE_FILE = os.path.join(STATE_DIR, "doc_gate.json")
 PRECISION_GATE_FILE = os.path.join(STATE_DIR, "precision_gate.json")
 

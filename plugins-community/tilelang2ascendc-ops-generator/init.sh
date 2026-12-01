@@ -450,6 +450,49 @@ fi
 
 CANNBOT_DIR="$CONFIG_ROOT"
 
+# ── Agent 定义渲染（各工具共用）──────────────────────────────
+# 直接软链仓库内的 agent 定义会让其中的相对路径（workflows/…、
+# .claude/skills/…）在用户项目里解析失败：安装后 workflows 与 skills
+# 落在配置根下，而不是项目根。这里在安装时把路径替换成真实位置。
+CANNBOT_RENDERED_MARKER="<!-- cannbot-rendered-agent -->"
+
+sed_escape_replacement() {
+    printf '%s' "$1" | sed 's/[&|\\]/\\&/g'
+}
+
+is_rendered_agent_file() {
+    [ -f "$1" ] && grep -qF "$CANNBOT_RENDERED_MARKER" "$1" 2>/dev/null
+}
+
+render_agent_definition() {
+    local src="$1" dest="$2" tmpdir tmp config_abs skill_abs hooks_abs
+    config_abs="$(sed_escape_replacement "$(realpath -m "$CONFIG_ROOT")")"
+    skill_abs="$(sed_escape_replacement "$(realpath -m "$SKILL_DISCOVERY_ROOT")")"
+    hooks_abs="$(sed_escape_replacement "$(realpath "$PLUGIN_ROOT/hooks")")"
+    tmpdir="$(dirname "$dest")"
+    mkdir -p "$tmpdir" || return 1
+    # 临时文件建在目标同目录：mv 即 rename，替换是原子的，也不会跨文件系统退化复制
+    tmp="$(mktemp "$tmpdir/.cannbot-render.XXXXXX")" || return 1
+    # workflows/ 只在后面紧跟路径段时替换，避免把说明性文字（如 "workflows/ 目录"）改坏
+    if ! sed \
+        -e "s|\.claude/skills/|${skill_abs}/|g" \
+        -e "s|\.claude/hooks/|${hooks_abs}/|g" \
+        -e "s|\.claude/settings\.json|${config_abs}/settings.json|g" \
+        -e "s|workflows/\([A-Za-z]\)|${config_abs}/workflows/\1|g" \
+        "$src" > "$tmp"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    printf '\n%s\n' "$CANNBOT_RENDERED_MARKER" >> "$tmp"
+    # 发布前校验产物非空且带标记，避免把半截内容换上去
+    if [ ! -s "$tmp" ] || ! grep -qF "$CANNBOT_RENDERED_MARKER" "$tmp"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    chmod 644 "$tmp"
+    mv -f "$tmp" "$dest"
+}
+
 # --- Discovery roots (Codex uses a skill root separate from its config root) ---
 SKILL_DISCOVERY_ROOT="$CANNBOT_DIR/skills"
 AGENT_DISCOVERY_ROOT="$CANNBOT_DIR/agents"
@@ -933,7 +976,9 @@ if [ "$TOOL" = "opencode" ]; then
     step1_summary="skills(${skill_count}) "
     [ "$skill_skipped" -gt 0 ] && step1_warns="${step1_warns}\n  ${YELLOW}⚠${NC} 保留 ${skill_skipped} 个非本安装器创建的 skill 条目"
 
-    # OpenCode: per-item symlinks for agents (from local agents/, whitelist filtered)
+    # OpenCode: per-item rendered definitions for agents (from local agents/, whitelist filtered)
+    # OpenCode 没有 .claude/ 目录，软链原始定义会让其中的 .claude/skills/… 路径失效，
+    # 因此与其余工具一样渲染成含安装后绝对路径的真实文件。
     mkdir -p "$CANNBOT_DIR/agents"
     agent_count=0
     agent_skipped=0
@@ -944,15 +989,23 @@ if [ "$TOOL" = "opencode" ]; then
         [[ "$base_name" != $INCLUDED_AGENT_PATTERN ]] && continue
         target="$CANNBOT_DIR/agents/$name"
         if [ -e "$target" ] || [ -L "$target" ]; then
-            if is_installer_link "$target"; then
-                rm -f "$target"
-            else
+            if ! { is_installer_link "$target" || is_rendered_agent_file "$target"; }; then
                 warn "保留已存在条目（非本安装器创建）: $target"
                 agent_skipped=$((agent_skipped + 1)); continue
             fi
         fi
-        ln -sfn "$(realpath "$agent_entry")" "$target"
+        if ! render_agent_definition "$agent_entry" "$target"; then
+            warn "渲染失败，保留原 Agent 定义: $target"
+            agent_skipped=$((agent_skipped + 1)); continue
+        fi
         agent_count=$((agent_count + 1))
+    done
+    # 清理已移除 agent 的旧渲染产物（只动带本安装器标记的文件）
+    for existing in "$CANNBOT_DIR/agents"/*; do
+        is_rendered_agent_file "$existing" || continue
+        existing_base=$(basename "$existing")
+        existing_base="${existing_base%.md}"
+        [[ "$existing_base" == $INCLUDED_AGENT_PATTERN ]] || rm -f "$existing"
     done
     step1_summary="${step1_summary}agents(${agent_count}) "
     [ "$agent_skipped" -gt 0 ] && step1_warns="${step1_warns}\n  ${YELLOW}⚠${NC} 保留 ${agent_skipped} 个非本安装器创建的 agent 条目"
@@ -978,6 +1031,21 @@ if [ "$TOOL" = "opencode" ]; then
     done
     step1_summary="${step1_summary}hooks(${hook_count})"
     [ "$hook_skipped" -gt 0 ] && step1_warns="${step1_warns}\n  ${YELLOW}⚠${NC} 保留 ${hook_skipped} 个非本安装器创建的 hook 条目"
+
+    # OpenCode: 门禁桥接插件；源文件在插件仓 opencode/plugin 下
+    # OpenCode 没有 hooks.json，门禁由 cannbot-gate.ts 转调同一批 Python 钩子。
+    # 只复制普通文件、目标目录先建、拷贝后用 find 报告（避免解析 ls 输出）。
+    copy_dir() {
+        local src="$1" dst="$2"
+        [ -d "$src" ] || return 0
+        mkdir -p "$dst"
+        for f in "$src"/*; do
+            [ -f "$f" ] || continue
+            cp -f "$f" "$dst/$(basename "$f")"
+        done
+        ok "Installed $(basename "$src"): $(find "$dst" -maxdepth 1 -type f -printf '%f ')"
+    }
+    copy_dir "$PLUGIN_ROOT/opencode/plugin" "$CANNBOT_DIR/plugin"
     ok "Linked: $step1_summary"
 else
     # Trae/Claude/Cursor/Copilot/CodeArts/Codex/DSH: create discovery directories
@@ -1179,49 +1247,7 @@ else
 
     ok "Skills: $link_count discovery symlinks"
 
-    # ── Agent 定义渲染 ──────────────────────────────────────────
-    # 直接软链仓库内的 agent 定义会让其中的相对路径（workflows/…、
-    # .claude/skills/…）在用户项目里解析失败：安装后 workflows 与 skills
-    # 落在配置根下，而不是项目根。这里在安装时把路径替换成真实位置。
-    CANNBOT_RENDERED_MARKER="<!-- cannbot-rendered-agent -->"
-
-    sed_escape_replacement() {
-        printf '%s' "$1" | sed 's/[&|\\]/\\&/g'
-    }
-
-    is_rendered_agent_file() {
-        [ -f "$1" ] && grep -qF "$CANNBOT_RENDERED_MARKER" "$1" 2>/dev/null
-    }
-
-    render_agent_definition() {
-        local src="$1" dest="$2" tmpdir tmp config_abs skill_abs hooks_abs
-        config_abs="$(sed_escape_replacement "$(realpath -m "$CONFIG_ROOT")")"
-        skill_abs="$(sed_escape_replacement "$(realpath -m "$SKILL_DISCOVERY_ROOT")")"
-        hooks_abs="$(sed_escape_replacement "$(realpath "$PLUGIN_ROOT/hooks")")"
-        tmpdir="$(dirname "$dest")"
-        mkdir -p "$tmpdir" || return 1
-        # 临时文件建在目标同目录：mv 即 rename，替换是原子的，也不会跨文件系统退化复制
-        tmp="$(mktemp "$tmpdir/.cannbot-render.XXXXXX")" || return 1
-        # workflows/ 只在后面紧跟路径段时替换，避免把说明性文字（如 "workflows/ 目录"）改坏
-        if ! sed \
-            -e "s|\.claude/skills/|${skill_abs}/|g" \
-            -e "s|\.claude/hooks/|${hooks_abs}/|g" \
-            -e "s|\.claude/settings\.json|${config_abs}/settings.json|g" \
-            -e "s|workflows/\([A-Za-z]\)|${config_abs}/workflows/\1|g" \
-            "$src" > "$tmp"; then
-            rm -f "$tmp"
-            return 1
-        fi
-        printf '\n%s\n' "$CANNBOT_RENDERED_MARKER" >> "$tmp"
-        # 发布前校验产物非空且带标记，避免把半截内容换上去
-        if [ ! -s "$tmp" ] || ! grep -qF "$CANNBOT_RENDERED_MARKER" "$tmp"; then
-            rm -f "$tmp"
-            return 1
-        fi
-        chmod 644 "$tmp"
-        mv -f "$tmp" "$dest"
-    }
-
+    # Agent 定义渲染函数在 Step 1 之前已统一定义（OpenCode 分支同样使用）
     AGENT_DISCOVERY="$AGENT_DISCOVERY_ROOT"
 
     if [ "$TOOL" = "codex" ]; then
@@ -1398,9 +1424,21 @@ if [ -d "$ASC_DEVKIT_DIR" ]; then
     python3 "$SKILL_ROOT_OPS/ascendc-docs-search/scripts/clean_markdown.py" --dir "$ASC_DEVKIT_DIR" --no-backup --quiet > /dev/null 2>&1 || warn "markdown cleanup failed"
 fi
 
-if [ "$LEVEL" = "global" ] && [ -d "$ASC_DEVKIT_DIR" ]; then
-    ln -sfn "$(realpath "$ASC_DEVKIT_DIR")" "$CONFIG_ROOT/asc-devkit"
-    ok "asc-devkit → $CONFIG_ROOT/"
+# asc-devkit 软链：AGENTS.md / Agent 正文里的 asc-devkit/docs/zh/api/ 是相对工程根的路径。
+# 全局安装维持原行为；项目级仅 OpenCode 需要（其余工具保持基线布局不变）。
+if [ -d "$ASC_DEVKIT_DIR" ]; then
+    if [ "$LEVEL" = "global" ]; then
+        ln -sfn "$(realpath "$ASC_DEVKIT_DIR")" "$CONFIG_ROOT/asc-devkit"
+        ok "asc-devkit → $CONFIG_ROOT/"
+    elif [ "$TOOL" = "opencode" ]; then
+        DEVKIT_LINK="$TARGET_DIR/asc-devkit"
+        if [ -L "$DEVKIT_LINK" ] || [ -e "$DEVKIT_LINK" ]; then
+            info "asc-devkit 已存在，跳过：$DEVKIT_LINK"
+        else
+            ln -sfn "$(realpath "$ASC_DEVKIT_DIR")" "$DEVKIT_LINK"
+            ok "asc-devkit → $TARGET_DIR/"
+        fi
+    fi
 fi
 echo ""
 
@@ -1444,6 +1482,13 @@ if [ ! -d "$ASC_DEVKIT_DIR" ]; then
 fi
 if [ "$LEVEL" = "global" ] && [ ! -d "$CONFIG_ROOT/asc-devkit" ]; then
   health_errors="${health_errors}\n  ${YELLOW}⚠${NC} asc-devkit symlink missing in $CONFIG_ROOT"
+fi
+
+if [ "$LEVEL" = "project" ] && [ "$TOOL" = "opencode" ] && [ ! -e "$TARGET_DIR/asc-devkit" ]; then
+  health_errors="${health_errors}\n  ${YELLOW}⚠${NC} asc-devkit symlink missing in $TARGET_DIR"
+fi
+if [ "$TOOL" = "opencode" ]; then
+  [ -f "$CANNBOT_DIR/plugin/cannbot-gate.ts" ] || health_errors="${health_errors}\n  ${YELLOW}⚠${NC} gate plugin cannbot-gate.ts missing"
 fi
 
 # 知识不可用只降级，不改变安装退出码（--strict-knowledge 已在 setup 阶段 exit 2）。
