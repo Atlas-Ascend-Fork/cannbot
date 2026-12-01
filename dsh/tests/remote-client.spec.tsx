@@ -20,7 +20,7 @@ const clients: ReturnType<typeof createRemoteClient>[] = []
 afterEach(() => localStorage.clear())
 Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, value() { this.setAttribute('open', '') } })
 afterEach(() => { cleanup(); clients.splice(0).forEach(client => client.dispose()); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); native.create.mockReset(); native.dispose.mockReset(); native.reload.mockReset() })
-function fixture(connected = true, hostName?: string) {
+function fixture(connected = true, hostName?: string, localModels = false) {
   if (!vi.isMockFunction(window.confirm)) vi.spyOn(window, 'confirm').mockReturnValue(false)
   const slots = new Map<string, () => React.ReactNode>(), listeners = new Set<() => void>()
   let activePanelId: string | null = null
@@ -32,7 +32,7 @@ function fixture(connected = true, hostName?: string) {
   Object.defineProperty(window, 'dshDesktop', { configurable: true, value: { protocolVersion: 1, browser: { acquire: vi.fn(), release: vi.fn() } } })
   const server = { id: 'dev', alias: 'DevEnv950', label: 'DevEnv950', hostName, connected, url: 'http://127.0.0.1:17633/?token=private' }
   const fetcher = vi.fn(async (address: URL, _init?: RequestInit) => {
-    if (address.pathname.endsWith('/servers')) return new Response(JSON.stringify({ servers: [server] }))
+    if (address.pathname.endsWith('/servers')) return Response.json({ servers: [server], config: { localModels } })
     if (address.pathname.endsWith('/tree')) return new Response(JSON.stringify({ mode: 'cannbot', workspaces: [], sessions: [{ sessionId: 'C1', workspaceId: 'W1', title: '远程对话' }] }))
     throw new Error('unexpected route')
   })
@@ -353,6 +353,23 @@ describe('embedded remote navigation', () => {
     expect(await connect('host-one', true)).toEqual({ flag: '1', asked: 1 })
     expect(await connect('host-one', false)).toEqual({ flag: '1', asked: 0 })
     expect(await connect('host-two', false)).toEqual({ flag: '0', asked: 1 })
+  })
+  it('asks for model forwarding on each connection independently of login sync', async () => {
+    for (const allow of [true, false]) {
+      const f = fixture(false, 'compute.example', true)
+      await waitFor(() => expect(f.client.getSnapshot().localModelsAvailable).toBe(true))
+      const confirm = vi.mocked(window.confirm)
+      confirm.mockClear().mockImplementation(message => String(message).includes('本机自定义模型') && allow)
+      f.fetcher.mockImplementation(async url => url.pathname.endsWith('/connect-stream')
+        ? new Response('data: ' + JSON.stringify({ phase: 'done', ok: true, url: f.server.url }) + '\n\n')
+        : Response.json({ servers: [f.server] }))
+      await f.client.connect('dev')
+      expect(confirm).toHaveBeenCalledWith(expect.stringContaining('compute.example:22）在本次 SSH 连接中使用本机自定义模型'))
+      const [url] = f.fetcher.mock.calls.find(([url]) => url.pathname.endsWith('/connect-stream'))!
+      expect(url.searchParams.get('syncLogin')).toBe('0')
+      expect(url.searchParams.get('forwardModels')).toBe(allow ? '1' : null)
+      f.client.dispose()
+    }
   })
   it('does not reopen an old remote page after switching to the DeepSeek main page during connection', async () => {
     const f = fixture(false); await waitFor(() => expect(f.client.getSnapshot().servers).toHaveLength(1))

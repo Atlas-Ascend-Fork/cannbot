@@ -79,27 +79,30 @@ test('registered Fetch handlers return JSON state and read a POST body without N
   assert.equal((await response.json()).ok, true)
 })
 
-test('registered POST connection requires explicit login-sync consent and defaults off', async () => {
-  for (const [body, expected] of [
-    [{ id: 'npu-01', syncLogin: false }, false],
-    [{ id: 'npu-01' }, false],
-    [{ id: 'npu-01', syncLogin: true }, true],
+test('registered POST connection requires independent opt-ins for login sync and model forwarding', async () => {
+  for (const [body, syncLogin, forwardModels] of [
+    [{ id: 'npu-01' }, false, false],
+    [{ id: 'npu-01', syncLogin: true }, true, false],
+    [{ id: 'npu-01', forwardModels: true }, false, true],
+    [{ id: 'npu-01', forwardModels: 'true', syncLogin: false }, false, false],
   ]) {
     const calls = []
     const routes = captureRoutes({ connect: async (id, options) => { calls.push({ id, options }); return { ok: true } } })
     const route = routes.find((entry) => entry.path === `${ROUTE}/connect`)
     const response = await route.fetch(new Request(`http://dsh.invalid${route.path}`, { method: 'POST', body: JSON.stringify(body) }))
     assert.equal((await response.json()).ok, true)
-    assert.deepEqual(calls, [{ id: 'npu-01', options: { syncLogin: expected } }])
+    assert.deepEqual(calls, [{ id: 'npu-01', options: { syncLogin, forwardModels } }])
   }
 })
 
-test('registered SSE connection requires syncLogin=1 and defaults off', async () => {
-  for (const [query, expected] of [['&syncLogin=0', false], ['', false], ['&syncLogin=1', true]]) {
+test('registered SSE connection parses both opt-ins independently', async () => {
+  for (const [query, syncLogin, forwardModels] of [
+    ['', false, false], ['&syncLogin=0', false, false], ['&syncLogin=1', true, false], ['&forwardModels=1', false, true],
+  ]) {
     const calls = []
     const routes = captureRoutes({
       connect: async (id, options) => {
-        calls.push({ id, syncLogin: options.syncLogin })
+        calls.push({ id, syncLogin: options.syncLogin, forwardModels: options.forwardModels })
         options.progress({ phase: 'probe', message: '检查连接' })
         return { ok: true, loginSync: { status: options.syncLogin ? 'unsupported' : 'skipped' } }
       },
@@ -107,10 +110,10 @@ test('registered SSE connection requires syncLogin=1 and defaults off', async ()
     const route = routes.find((entry) => entry.path === `${ROUTE}/connect-stream`)
     const response = await route.fetch(new Request(`http://dsh.invalid${route.path}?id=npu-01${query}`))
     const events = (await response.text()).trim().split('\n\n').map((event) => JSON.parse(event.replace(/^data: /, '')))
-    assert.deepEqual(calls, [{ id: 'npu-01', syncLogin: expected }])
+    assert.deepEqual(calls, [{ id: 'npu-01', syncLogin, forwardModels }])
     assert.equal(events.at(-1).phase, 'done')
     assert.equal(events.at(-1).ok, true)
-    assert.equal(events.at(-1).loginSync.status, expected ? 'unsupported' : 'skipped')
+    assert.equal(events.at(-1).loginSync.status, syncLogin ? 'unsupported' : 'skipped')
   }
 })
 

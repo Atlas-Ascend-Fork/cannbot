@@ -81,6 +81,19 @@
 
 .cb-create-field select option:disabled{color:var(--dsw-alias-label-dimmed,GrayText)}
 
+.cb-workflow-hint {
+  margin-inline-start: 8px;
+  color: var(--dsw-alias-state-error-primary, #c7000b);
+}
+.cb-workspace-details {
+  min-inline-size: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+/* Route clicks on locked controls to their wrapper, including in Chromium. */
+.cb-workflow-gate > :disabled { pointer-events: none; }
+
 .cb-workspace-connection{box-sizing:border-box;width:min(680px,calc(100vw - 48px))}.cb-workspace-connection pre{box-sizing:border-box;max-height:320px;min-height:160px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;padding:16px;border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:12px/1.6 ui-monospace,Consolas,monospace}.cb-workspace-connection>p{font-size:13px;color:var(--dsw-alias-label-secondary)}
 .cb-workspace-connection>header{display:flex;align-items:center;justify-content:space-between;gap:16px}.cb-workspace-connection>header h2{margin:0}.cb-connection-progress[open]{display:flex;flex-direction:column;height:min(480px,calc(100vh - 48px));max-height:calc(100vh - 48px)}.cb-connection-progress pre{flex:1;min-height:0;max-height:none;margin:8px 0;overflow:auto}.cb-connection-progress>p,.cb-connection-progress>footer{flex:none}.cb-connection-progress .cwb-error{max-height:44px;overflow:auto}
 .cb-create-workspace{overflow:visible}.cb-parent-picker{position:relative}.cb-parent-browser{position:absolute;top:100%;left:0;right:0;z-index:5;box-sizing:border-box;margin:4px 0 0;padding:12px;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-1);box-shadow:0 8px 24px #0002}.cb-parent-browser nav{display:flex;flex-wrap:wrap;gap:4px}.cb-parent-browser footer{display:flex;justify-content:flex-end;border-top:1px solid var(--dsw-alias-border-l2);padding-top:8px;margin-top:8px}.cb-parent-browser p{font-size:13px}.cb-parent-browser .cwb-directory-list{max-height:min(180px,25vh);overflow:auto}

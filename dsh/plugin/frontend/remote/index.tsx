@@ -31,6 +31,7 @@ export function createRemoteClient(ctx: Context, options: { onReturnLocal?(): vo
   let state: RemoteSnapshot = { servers: [], busy: false, error: '', progress: [], syncLogin: true, revision: 0, target: null, status: 'idle', notice: '' }
   const loginConsent = new Map<string, boolean>()
   const consentKey = (s: RemoteServer) => 'cannbot.ssh.model-login.v1.' + JSON.stringify([s.id, s.alias, s.hostName || s.alias, s.user || '', String(s.port || 22), s.proxyJump || ''])
+  const destination = (s: RemoteServer) => (s.user ? s.user + '@' : '') + (s.hostName || s.alias) + ':' + (s.port || 22)
   const rememberLogin = (server: RemoteServer, allowed: boolean) => {
     const key = consentKey(server)
     loginConsent.set(key, allowed)
@@ -46,8 +47,7 @@ export function createRemoteClient(ctx: Context, options: { onReturnLocal?(): vo
         if (saved === '1' || saved === '0') return saved === '1'
       } catch { /* Ask for this destination when storage is unavailable. */ }
     }
-    const destination = (server.user ? server.user + '@' : '') + (server.hostName || server.alias) + ':' + (server.port || 22)
-    const allowed = window.confirm(`向 ${server.label}（${destination}）同步本机模型登录？\n授权将保存在此服务器，服务器管理员可以使用该账号额度。\n确定后每次连接时同步；取消则仅建立 SSH 连接。可在服务器菜单中更改。`)
+    const allowed = window.confirm(`向 ${server.label}（${destination(server)}）同步本机模型登录？\n授权将保存在此服务器，服务器管理员可以使用该账号额度。\n可在服务器菜单中更改同步选择。`)
     rememberLogin(server, allowed === true)
     return allowed === true
   }
@@ -98,7 +98,8 @@ export function createRemoteClient(ctx: Context, options: { onReturnLocal?(): vo
           hostName: item.hostName, user: item.user, port: item.port, proxyJump: item.proxyJump,
           localPort: item.localPort, remotePort: item.remotePort, loginSync: item.loginSync }
       })
-      publish({ servers: state.orderingServers ? inOrder(servers, state.servers.map(server => server.id)) : servers, loginSyncAvailable: result.config?.syncLogin !== false })
+      publish({ servers: state.orderingServers ? inOrder(servers, state.servers.map(server => server.id)) : servers,
+        loginSyncAvailable: result.config?.syncLogin !== false, localModelsAvailable: result.config?.localModels === true })
     } catch (error) { if (!disposed && sequence === pullSequence) publish({ error: safeMessage(error instanceof Error ? error.message : '无法读取服务器列表，请重试。') }) }
   }
   function stopGuest() { const old = guest; guest = null; if (old) void old.dispose() }
@@ -148,6 +149,9 @@ export function createRemoteClient(ctx: Context, options: { onReturnLocal?(): vo
     address.searchParams.set('id', id)
     const server = state.servers.find(item => item.id === id)
     address.searchParams.set('syncLogin', server && chooseLogin(server) ? '1' : '0')
+    if (server && state.localModelsAvailable && window.confirm(`允许 ${server.label}（${destination(server)}）在本次 SSH 连接中使用本机自定义模型吗？\n模型请求由本机发出，使用本机的授权和额度。API Key 保存在本机。断开连接后停止转发。`)) {
+      address.searchParams.set('forwardModels', '1')
+    }
     address.searchParams.set('requestId', attempt.requestId)
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
     let done = false

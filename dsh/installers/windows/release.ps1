@@ -38,9 +38,47 @@ if (-not $runtime) {
         finally { $client.Dispose() }
     }
 }
+function Find-InstalledNpm([string]$NodePath) {
+    $commands = @(Get-Command npm -CommandType Application -All -ErrorAction SilentlyContinue |
+        Where-Object { [IO.Path]::GetExtension($_.Source) -in @('.cmd', '.exe', '.bat') })
+    foreach ($command in $commands) {
+        $entry = Join-Path (Split-Path -Parent $command.Source) 'node_modules\npm\bin\npm-cli.js'
+        try {
+            if (-not (Test-Path -LiteralPath $entry -PathType Leaf)) {
+                # Version managers can put just a launcher on PATH. npm supplies its
+                # own JS entry to an explicitly invoked local package script.
+                $probe = [IO.Directory]::CreateDirectory((Join-Path $releaseDirectory ('npm-probe-' + [guid]::NewGuid().ToString('N'))))
+                $pkg = Join-Path $probe.FullName 'package.json'
+                $script = Join-Path $probe.FullName 'locate.cjs'
+                $result = Join-Path $probe.FullName 'entry.txt'
+                try {
+                    [IO.File]::WriteAllText($pkg, '{"name":"cannbot-npm-probe","private":true,"scripts":{"locate":"node locate.cjs"}}')
+                    [IO.File]::WriteAllText($script, "require('fs').writeFileSync('entry.txt', process.env.npm_execpath, 'utf8')")
+                    Push-Location -LiteralPath $probe.FullName
+                    try { & $command.Source --offline --silent --ignore-scripts run locate 2>$null | Out-Null }
+                    finally { Pop-Location }
+                    if ($LASTEXITCODE -ne 0 -or -not [IO.File]::Exists($result)) { continue }
+                    $entry = [IO.File]::ReadAllText($result)
+                    if ([IO.Path]::GetFileName($entry) -ne 'npm-cli.js' -or -not (Test-Path -LiteralPath $entry -PathType Leaf)) { continue }
+                } finally {
+                    [IO.File]::Delete($pkg)
+                    [IO.File]::Delete($script)
+                    [IO.File]::Delete($result)
+                    if ($probe.GetFileSystemInfos().Length -eq 0) { $probe.Delete() }
+                }
+            }
+            $version = & $NodePath $entry --version 2>$null
+            if ($LASTEXITCODE -eq 0 -and "$version" -match '^\d+\.\d+\.\d+') {
+                Write-Host "[setup] Using local npm $version."
+                return $entry
+            }
+        } catch { continue }
+    }
+}
 if ($Action -eq 'stage') {
     $manifest = Get-Content -LiteralPath (Join-Path $releaseDirectory 'manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-    $npm = Join-Path (Split-Path -Parent $runtime) 'node_modules\npm\bin\npm-cli.js'
+    $npm = Find-InstalledNpm $runtime
+    if (-not $npm) { $npm = Join-Path (Split-Path -Parent $runtime) 'node_modules\npm\bin\npm-cli.js' }
     if (-not (Test-Path -LiteralPath $npm -PathType Leaf)) {
         $npm = Join-Path $releaseDirectory 'npm\bin\npm-cli.js'
         if (-not (Test-Path -LiteralPath (Join-Path $releaseDirectory 'npm.ready'))) {

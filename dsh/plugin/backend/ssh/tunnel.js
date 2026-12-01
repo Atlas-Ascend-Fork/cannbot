@@ -60,6 +60,10 @@ export class TunnelSupervisor {
     return this.entries.has(id)
   }
 
+  lifetime(id) {
+    return this.entries.get(id)?.lifetime.signal
+  }
+
   status(id) {
     const entry = this.entries.get(id)
     if (!entry) return null
@@ -104,7 +108,7 @@ export class TunnelSupervisor {
       target,
     ]
 
-    const entry = { child: null, localPort, remotePort, startedAt: Date.now(), stderr: '' }
+    const entry = { child: null, localPort, remotePort, startedAt: Date.now(), stderr: '', lifetime: new AbortController() }
     let child
     try {
       child = spawn(this.binary, args, {
@@ -122,10 +126,12 @@ export class TunnelSupervisor {
       if (entry.stderr.length > 8192) entry.stderr = entry.stderr.slice(-8192)
     })
     child.on('exit', (code) => {
+      entry.lifetime.abort()
       this.logger(`tunnel ${id} exited (${code})${entry.stderr ? `: ${entry.stderr.trim().split(/\r?\n/).slice(-1)[0]}` : ''}`)
       if (this.entries.get(id) === entry) this.entries.delete(id)
     })
     child.on('error', (error) => {
+      entry.lifetime.abort()
       this.logger(`tunnel ${id} failed to spawn: ${error.message}`)
       if (this.entries.get(id) === entry) this.entries.delete(id)
     })
@@ -153,6 +159,7 @@ export class TunnelSupervisor {
     const entry = this.entries.get(id)
     if (!entry) return false
     this.entries.delete(id)
+    entry.lifetime.abort()
     try { entry.child.kill() } catch { /* already gone */ }
     return true
   }

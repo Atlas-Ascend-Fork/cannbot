@@ -170,6 +170,38 @@ test('a failed source deployment never reads credentials or opens a tunnel', asy
 
 const PROBE_OK = { code: 0, stdout: 'CANNBOT_SSH_OK\n', stderr: '', timedOut: false }
 
+test('opens an approved model relay on the live tunnel independently of account sync', async () => {
+  const paths = setup('local-model-forwarding')
+  const { exec } = fakeExecFactory({ probe: PROBE_OK, bootstrap: BOOTSTRAP_OK })
+  const tunnel = fakeTunnel()
+  const lifetime = new AbortController()
+  tunnel.lifetime = () => lifetime.signal
+  const stop = tunnel.stop
+  tunnel.stop = id => { lifetime.abort(); return stop(id) }
+  let calls = 0
+  const progress = []
+  const manager = createManager({ ...paths, exec, tunnel, config: { syncLogin: false },
+    getLocalModels: () => ({
+      available: () => true,
+      async open({ localPort, token, signal }) {
+        calls++
+        assert.equal(localPort, tunnel.status('npu-01').localPort)
+        assert.equal(token, 'tok_123')
+        const completion = new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
+        return { close() {}, completion }
+      },
+    }),
+  })
+  assert.equal(manager.hasLocalModels(), true)
+  assert.equal((await manager.connect('npu-01')).ok, true)
+  assert.equal(calls, 0)
+  assert.equal((await manager.connect('npu-01', { forwardModels: true, progress: event => progress.push(event) })).ok, true)
+  assert.equal(calls, 1)
+  assert.ok(progress.some(event => event.phase === 'local-models' && event.level === 'ok'))
+  manager.disconnect('npu-01')
+  assert.equal(lifetime.signal.aborted, true)
+})
+
 test('bootstrap renews its idle timer only on progress and cleans its own attempt before retry', async () => {
   const paths = setup('bootstrap-idle-retry'), controls = [], cleaned = []
   let attempt, runs = 0

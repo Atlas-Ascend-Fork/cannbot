@@ -1,12 +1,12 @@
 # CANNBot DSH
 
-`cannbot-dsh@1.0.0-alpha.5` 是 `@cannbot-plugin/cannbot-dsh@1.0.0-alpha.5` 的短包名入口，为昇腾 / CANN 项目提供开发工作台，作为插件运行在 DSH 宿主中。
+`cannbot-dsh` 是 `@cannbot-plugin/cannbot-dsh` 的短包名入口，为昇腾 / CANN 项目提供开发工作台，作为插件运行在 DSH 宿主中。
 
-在 **插件 → 添加插件** 中输入 `cannbot-dsh@1.0.0-alpha.5`。新版本受安装源同步及发布时间观察期影响时，请明确指定版本号。
+在 **插件 → 添加插件** 中输入 `cannbot-dsh`，即可安装当前安装源上的最新版。
 Linux 也可执行：
 
 ```sh
-dsh plugin --profile web add cannbot-dsh@1.0.0-alpha.5
+dsh plugin --profile web add cannbot-dsh
 dsh web
 ```
 

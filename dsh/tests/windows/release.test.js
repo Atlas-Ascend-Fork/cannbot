@@ -14,6 +14,50 @@ import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import { spawnSync } from 'node:child_process'
 
+test('Windows dependency preparation prefers a usable PATH npm and falls back when it cannot run', { skip: process.platform !== 'win32', timeout: 60000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'cannbot npm 中文-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const windows = join(root, 'installers/windows'), common = join(root, 'installers/common')
+  const release = join(root, 'release'), bin = join(root, 'system npm')
+  const host = join(root, 'desktop/DSH.exe')
+  const node = join(dirname(host), 'resources/runtime/primary-runtime/dependencies/node/bin/node.exe')
+  const bundled = join(dirname(node), 'node_modules/npm/bin/npm-cli.js')
+  const local = join(bin, 'node_modules/npm/bin/npm-cli.js')
+  const shimTarget = join(root, 'version manager/npm-cli.js')
+  await Promise.all([common, windows, release, dirname(bundled), dirname(local), dirname(shimTarget)].map(p => mkdir(p, { recursive: true })))
+  await copyFile(process.execPath, node)
+  await copyFile(new URL('../../installers/windows/release.ps1', import.meta.url), join(windows, 'release.ps1'))
+  await writeFile(join(common, 'release-source.json'), '{"manifestUrl":"https://release.test/manifest.json"}')
+  await writeFile(join(release, 'manifest.json'), '{"version":"1.0.0","buildId":"fixture"}')
+  await writeFile(join(windows, 'ensure-workbench.mjs'), "import {writeFileSync} from 'node:fs';writeFileSync(process.env.TEST_ENTRY,process.argv.at(-1))")
+  const chosen = join(root, 'selected.txt'), shim = join(bin, 'npm.cmd')
+  const cli = "if(process.argv[2]==='--version')console.log('11.6.2');else process.exit(1)"
+  await writeFile(bundled, cli)
+  await writeFile(local, cli)
+  await writeFile(shimTarget, cli)
+  await writeFile(shim, '@echo off\r\nexit /b 1\r\n')
+  const run = async (expected, reuse) => {
+    const directory = process.env.SystemRoot
+    const result = spawnSync(join(directory, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', join(windows, 'release.ps1'), '-Action', 'stage', '-DshExecutable', host], {
+        windowsHide: true, encoding: 'utf8', timeout: 15000,
+        env: { ...process.env, PATH: [bin, dirname(node), join(directory, 'System32')].join(';'), TEST_ENTRY: chosen, TEST_SHIM_TARGET: shimTarget },
+      })
+    assert.ifError(result.error)
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(result.stdout.includes('Using local npm'), reuse)
+    assert.equal(await readFile(chosen, 'utf8'), expected)
+  }
+  await run(local, true)
+  await writeFile(local, 'process.exit(1)')
+  await run(bundled, false)
+  await rm(local)
+  await writeFile(shim, '@echo off\r\nif not "%~5"=="locate" exit /b 1\r\nset "npm_execpath=%TEST_SHIM_TARGET%"\r\nnode locate.cjs\r\n')
+  await run(shimTarget, true)
+  await rm(shim)
+  await run(bundled, false)
+})
+
 test('Windows release reader displays the selected legal text and installs exactly the revision accepted before the feed changes', {skip:process.platform !== 'win32'}, async t => {
   const root = await mkdtemp(join(tmpdir(), 'cannbot-release-'))
   t.after(() => rm(root, {recursive:true, force:true}))

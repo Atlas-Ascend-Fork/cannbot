@@ -9,13 +9,27 @@
 import { createManager } from './manager.js'
 import { registerWebGuests } from './web-guest.js'
 import { createRouter, registerRoutes } from './routes.js'
+import { connectLocalModels } from '../model-relay/client.mjs'
+import { registeredCustomProviders } from '../model-relay/wire.mjs'
 
 // Optional services are scoped so Linux workbench/Skills remain usable even
 // where desktop credentials or the authenticated Fetch channel are absent.
 export function registerRemote(ctx, config = {}) {
   let credentials
   ctx.inject(['credentials'], scoped => { credentials = scoped.credentials; scoped.effect(() => () => { credentials = undefined }) })
-  const manager = createManager({ config, readLocalRecord: key => credentials?.readRecord?.(key) })
+  let models
+  ctx.inject(['llm'], scoped => scoped.effect(() => {
+    const scope = new AbortController()
+    models = {
+      available: () => registeredCustomProviders(scoped.llm).length > 0,
+      open: options => connectLocalModels({ ...options, llm: scoped.llm,
+        signal: AbortSignal.any([options.signal, scope.signal]),
+        onCatalogChange: refresh => scoped.on('llm/adapters-updated', refresh),
+      }),
+    }
+    return () => { models = undefined; scope.abort() }
+  }))
+  const manager = createManager({ config, readLocalRecord: key => credentials?.readRecord?.(key), getLocalModels: () => models })
   ctx.inject(['connection'], scoped => { registerRoutes(scoped, createRouter({ manager })); registerWebGuests(scoped, manager) })
   ctx.effect(() => () => manager.tunnel.stopAll())
   return manager

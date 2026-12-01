@@ -129,6 +129,7 @@ export function createRouter({ manager, logger = () => {} }) {
             pluginVersion: manager.config.pluginVersion,
             profile: manager.config.profile,
             syncLogin: manager.config.syncLogin !== false,
+            localModels: manager.hasLocalModels?.() ?? false,
           },
         })
       }
@@ -179,7 +180,7 @@ export function createRouter({ manager, logger = () => {} }) {
         const id = body.id || ''
         if (!id) return json({ ok: false, error: 'missing id' }, 400)
         if (inflight.has(id)) return json({ ok: false, error: '该服务器正在连接中' }, 409)
-        const task = manager.connect(id, { syncLogin: body.syncLogin === true })
+        const task = manager.connect(id, { syncLogin: body.syncLogin === true, forwardModels: body.forwardModels === true })
         inflight.set(id, task)
         try {
           return json(await task)
@@ -200,7 +201,7 @@ export function createRouter({ manager, logger = () => {} }) {
             return
           }
           attempts.set(id, requestId)
-          const task = manager.connect(id, { requestId, passwordPrompt: /^[\da-f-]{36}$/i.test(requestId), syncLogin: url.searchParams.get('syncLogin') === '1', progress: (event) => send(event) })
+          const task = manager.connect(id, { requestId, passwordPrompt: /^[\da-f-]{36}$/i.test(requestId), syncLogin: url.searchParams.get('syncLogin') === '1', forwardModels: url.searchParams.get('forwardModels') === '1', progress: (event) => send(event) })
           inflight.set(id, task)
           try {
             const result = await task

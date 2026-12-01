@@ -67,6 +67,7 @@ export function createManager(deps = {}) {
   const bus = new EventEmitter()
   const activeConnections = new Map()
   const cancelledOperations = new Map()
+  const modelRelays = new Map()
 
   function snapshotState() {
     return loadState(statePath)
@@ -139,7 +140,7 @@ export function createManager(deps = {}) {
   /**
    * Connect: probe, bootstrap (idempotent), start tunnel, return the URL.
    * @param {string} id
-   * @param {{progress?: (event: any) => void, syncLogin?: boolean}} [options]
+   * @param {{progress?: (event: any) => void, syncLogin?: boolean, forwardModels?: boolean, requestId?: string, passwordPrompt?: boolean}} [options]
    */
   function connect(id, options = {}) {
     const key = String(id).toLowerCase()
@@ -317,6 +318,23 @@ export function createManager(deps = {}) {
     }
     emit({ phase: 'tunnel', level: 'ok', message: '隧道就绪' })
 
+    modelRelays.get(id)?.close()
+    const localModels = deps.getLocalModels?.()
+    if (options.forwardModels && localModels) {
+      try {
+        const link = await localModels.open({ localPort, token: parsed.token,
+          signal: AbortSignal.any([signal, tunnel.lifetime(id)]) })
+        modelRelays.set(id, link)
+        void link.completion.finally(() => {
+          if (modelRelays.get(id) === link) modelRelays.delete(id)
+        }).catch(() => {})
+        emit({ phase: 'local-models', level: 'ok', message: '本机自定义模型已接入远端模型菜单' })
+      } catch {
+        emit({ phase: 'local-models', level: 'warning', message: '本机模型转发未就绪，请重新连接；服务器已有模型仍可使用。' })
+      }
+      assertActive()
+    }
+
     const url = `${tunnelResult.url}${parsed.token ? `?token=${encodeURIComponent(parsed.token)}` : ''}`
     const record = {
       localPort,
@@ -443,6 +461,7 @@ export function createManager(deps = {}) {
 
   return {
     config,
+    hasLocalModels: () => deps.getLocalModels?.()?.available() ?? false,
     tunnel,
     inventory,
     serverStatus,

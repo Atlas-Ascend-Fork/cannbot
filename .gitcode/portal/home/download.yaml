@@ -60,7 +60,7 @@ install:
         label: DSH
         marketHint: 在 DSH 插件市场打开「添加插件」，粘贴以下包名。
         tutorialLabel: DSH 插件安装教程
-        packageName: cannbot-dsh@1.0.0-alpha.4
+        packageName: cannbot-dsh
         tutorial: /docs/workflows/dsh-plugin-install.html
   cliTitle: 插件安装
   cliDescription: 安装CANNBot插件到宿主harness

@@ -6,7 +6,7 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from 'react'
 import { GENERAL_WORKSPACE, CANNBOT_WORKSPACES_PATH } from '../contracts/workspace-mode-types.ts'
 import type { CANNBotWorkspace } from '../contracts/workspace-mode-types.ts'
 import type { WorkspaceCreationRequest } from '../contracts/workspace-creation-contract.ts'
@@ -45,8 +45,11 @@ export function WorkspaceForm({ modes, workflows, close, location }: WorkspaceFo
   const dialog = useRef<HTMLDialogElement>(null), reading = useRef<AbortController | null>(null), alive = useRef(true)
   const parentPicker = useRef<HTMLDivElement>(null), typing = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [name, setName] = useState(''), [parent, setParent] = useState(''), [pluginId, setPluginId] = useState('')
+  const hasWorkflow = pluginId !== ''
+  const workflowSelect = useRef<HTMLSelectElement>(null), workflowHintId = useId()
+  const [showWorkflowHint, setShowWorkflowHint] = useState(false)
   const [listing, setListing] = useState<Listing>(), [browseOpen, setBrowseOpen] = useState(false)
-  const [loading, setLoading] = useState(true), [saving, setSaving] = useState(false), [error, setError] = useState('')
+  const [loading, setLoading] = useState(false), [saving, setSaving] = useState(false), [error, setError] = useState('')
   const [initialization, setInitialization] = useState<InitializationOperation>()
   const workflowNotice = !!pluginId && pluginId !== GENERAL_WORKSPACE
   const submission = useRef({ key: '', requestId: '' })
@@ -73,10 +76,10 @@ export function WorkspaceForm({ modes, workflows, close, location }: WorkspaceFo
   useEffect(() => { alive.current = true; return () => { alive.current = false; reading.current?.abort(); clearTimeout(typing.current) } }, [])
   useEffect(() => { if (!initialization) dialog.current?.showModal() }, [initialization])
   useEffect(() => {
-    reading.current?.abort(); clearTimeout(typing.current); setBrowseOpen(false); setListing(undefined); setParent(connected && remoteLocation ? '/' : ''); setError(''); setLoading(false)
-    if (connected) void browse()
+    reading.current?.abort(); clearTimeout(typing.current); setBrowseOpen(false); setListing(undefined); setParent(hasWorkflow && connected && remoteLocation ? '/' : ''); setError(''); setLoading(false)
+    if (hasWorkflow && connected) void browse()
     return () => reading.current?.abort()
-  }, [serverId, connected])
+  }, [hasWorkflow, serverId, connected])
   const confirmParent = () => {
     clearTimeout(typing.current); setBrowseOpen(false)
     if (connected && listing?.path !== parent) void browse(parent)
@@ -89,7 +92,13 @@ export function WorkspaceForm({ modes, workflows, close, location }: WorkspaceFo
   }, [browseOpen, parent, listing, connected])
   const chooseType = (value: string) => {
     if (value !== GENERAL_WORKSPACE && !remoteLocation && !localWorkflowAllowed) location?.clearSelection()
-    setError(''); setPluginId(value)
+    setShowWorkflowHint(false); setError(''); setPluginId(value)
+  }
+  const promptForWorkflow = (event: MouseEvent) => {
+    event.preventDefault()
+    event.stopPropagation()
+    setShowWorkflowHint(true)
+    workflowSelect.current?.focus()
   }
   const invalidName = !name.trim() || /[<>:"/\\|?*\x00-\x1f]/.test(name) || /[. ]$/.test(name) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name)
   const create = async () => {
@@ -121,31 +130,46 @@ export function WorkspaceForm({ modes, workflows, close, location }: WorkspaceFo
   }} />
   return <dialog ref={dialog} className="cwb-directory cb-create-workspace" aria-label="创建工作区" onCancel={event => { event.preventDefault(); if (!saving && !location?.connecting) close() }}>
     <h2>创建工作区</h2>
-    <label className="cb-create-field">工作流<select autoFocus aria-label="工作流" value={pluginId} required disabled={saving} onChange={event => chooseType(event.target.value)}><option value="" disabled>选择一个工作流</option><option value={GENERAL_WORKSPACE}>空白工作区：不安装工作流</option>{workflows.map(workflow => <option key={workflow.id} value={workflow.id}>{workflow.id}：{workflow.description?.trim() || zh[WORKFLOWS.find(item => item.id === workflow.id)?.description ?? 'flashDescription']}</option>)}</select></label>
-    {location ? location.field({ saving, workflowNotice, localWorkflowAllowed }) : <label className="cb-create-field">服务器<input aria-label="服务器" readOnly value={modes.embedded ? '此服务器' : '本机'} /></label>}
-    {workflowNotice && !connected && <p role="alert" className="cwb-error">本工作流需要在连接了NPU环境的Linux服务器上创建</p>}
-    <div ref={parentPicker} className="cb-parent-picker">
-      <label className="cb-create-field">父目录<input aria-label="父目录" aria-expanded={browseOpen} aria-controls="cb-parent-directories" autoComplete="off" value={parent} disabled={saving || !connected}
-        onClick={() => setBrowseOpen(true)} onChange={event => {
-          const value = event.target.value; reading.current?.abort(); clearTimeout(typing.current)
-          setParent(value); setBrowseOpen(true); setError(''); setLoading(true)
-          typing.current = setTimeout(() => { void browse(value, true) }, 250)
-        }} onKeyDown={event => {
-          if (event.key === 'Enter') { event.preventDefault(); setBrowseOpen(true); void browse(parent, true) }
-          if (event.key === 'Escape' && browseOpen) { event.preventDefault(); event.stopPropagation(); confirmParent() }
-          if (event.key === 'Tab' && !event.shiftKey && browseOpen && parent !== listing?.path) {
-            event.preventDefault(); void browse(parent, true).then(value => { if (value?.partial && value.entries.length) void browse(value.entries[0].path) })
-          }
-        }} /></label>
-      {browseOpen && <div id="cb-parent-directories" className="cb-parent-browser" style={{ maxHeight: Math.max(120, window.innerHeight - (parentPicker.current?.getBoundingClientRect().bottom ?? 0) - 16) }}>
-        {loading && <p role="status">正在读取目录…</p>}
-        {!loading && listing && <><nav aria-label="目录层级">{listing.crumbs.map(crumb => <button type="button" className="cwb-text-button" key={crumb.path} disabled={saving} onClick={() => void browse(crumb.path)}>{crumb.name}</button>)}</nav><ul className="cwb-directory-list">{listing.entries.map(entry => <li key={entry.path}><button type="button" disabled={saving} onClick={() => void browse(entry.path)}><WorkbenchIcon name="folder" size={16} />{entry.name}</button></li>)}</ul>{!listing.entries.length && <p>{listing.partial ? '没有匹配的文件夹。' : '此目录下没有子文件夹。'}</p>}{listing.truncated && <p>仅显示部分目录，可输入完整路径。</p>}</>}
-        <footer><button type="button" className="cwb-text-button" disabled={loading || saving || !listing || parent !== listing.path} onClick={confirmParent}>确认</button></footer>
-      </div>}
+    <label className="cb-create-field">
+      <span>工作流{showWorkflowHint && <span id={workflowHintId} className="cb-workflow-hint" role="alert">请先选择工作流！</span>}</span>
+      <select ref={workflowSelect} autoFocus aria-label="工作流" aria-invalid={showWorkflowHint || undefined} aria-describedby={showWorkflowHint ? workflowHintId : undefined} value={pluginId} required disabled={saving} onChange={event => chooseType(event.target.value)}>
+        <option value="" disabled>选择一个工作流</option><option value={GENERAL_WORKSPACE}>空白工作区：不安装工作流</option>
+        {workflows.map(workflow => <option key={workflow.id} value={workflow.id}>{workflow.id}：{workflow.description?.trim() || zh[WORKFLOWS.find(item => item.id === workflow.id)?.description ?? 'flashDescription']}</option>)}
+      </select>
+    </label>
+    <div className="cb-workflow-gate" onClickCapture={hasWorkflow ? undefined : promptForWorkflow}>
+      <fieldset className="cb-workspace-details" disabled={!hasWorkflow}>
+        {location ? location.field({ saving, workflowNotice, localWorkflowAllowed }) : <label className="cb-create-field">服务器<input aria-label="服务器" readOnly value={modes.embedded ? '此服务器' : '本机'} /></label>}
+        {workflowNotice && !connected && <p role="alert" className="cwb-error">本工作流需要在连接了NPU环境的Linux服务器上创建</p>}
+        <div ref={parentPicker} className="cb-parent-picker">
+          <label className="cb-create-field">父目录<input aria-label="父目录" aria-expanded={browseOpen} aria-controls="cb-parent-directories" autoComplete="off" value={parent} disabled={saving || !connected}
+            onClick={() => setBrowseOpen(true)} onChange={event => {
+              const value = event.target.value; reading.current?.abort(); clearTimeout(typing.current)
+              setParent(value); setBrowseOpen(true); setError(''); setLoading(true)
+              typing.current = setTimeout(() => { void browse(value, true) }, 250)
+            }} onKeyDown={event => {
+              if (event.key === 'Enter') { event.preventDefault(); setBrowseOpen(true); void browse(parent, true) }
+              if (event.key === 'Escape' && browseOpen) { event.preventDefault(); event.stopPropagation(); confirmParent() }
+              if (event.key === 'Tab' && !event.shiftKey && browseOpen && parent !== listing?.path) {
+                event.preventDefault(); void browse(parent, true).then(value => { if (value?.partial && value.entries.length) void browse(value.entries[0].path) })
+              }
+            }} /></label>
+          {browseOpen && <div id="cb-parent-directories" className="cb-parent-browser" style={{ maxHeight: Math.max(120, window.innerHeight - (parentPicker.current?.getBoundingClientRect().bottom ?? 0) - 16) }}>
+            {loading && <p role="status">正在读取目录…</p>}
+            {!loading && listing && <><nav aria-label="目录层级">{listing.crumbs.map(crumb => <button type="button" className="cwb-text-button" key={crumb.path} disabled={saving} onClick={() => void browse(crumb.path)}>{crumb.name}</button>)}</nav><ul className="cwb-directory-list">{listing.entries.map(entry => <li key={entry.path}><button type="button" disabled={saving} onClick={() => void browse(entry.path)}><WorkbenchIcon name="folder" size={16} />{entry.name}</button></li>)}</ul>{!listing.entries.length && <p>{listing.partial ? '没有匹配的文件夹。' : '此目录下没有子文件夹。'}</p>}{listing.truncated && <p>仅显示部分目录，可输入完整路径。</p>}</>}
+            <footer><button type="button" className="cwb-text-button" disabled={loading || saving || !listing || parent !== listing.path} onClick={confirmParent}>确认</button></footer>
+          </div>}
+        </div>
+        {loading && !browseOpen && <p role="status">正在读取目录…</p>}
+        <label className="cb-create-field">工作区名<input aria-label="工作区名" placeholder="新工作区名称" value={name} disabled={saving} onChange={event => setName(event.target.value)} /></label>
+      </fieldset>
     </div>
-    {loading && !browseOpen && <p role="status">正在读取目录…</p>}
-    <label className="cb-create-field">工作区名<input aria-label="工作区名" placeholder="新工作区名称" value={name} disabled={saving} onChange={event => setName(event.target.value)} /></label>
     {error && <p role="alert" className="cwb-error">{error}</p>}
-    <footer><button type="button" className="cwb-text-button" disabled={saving} onClick={close}>取消</button><button type="button" className="cwb-primary" disabled={saving || loading || !connected || invalidName || !pluginId || !listing || parent !== listing.path} onClick={() => void create()}>{saving ? '正在创建…' : '创建工作区'}</button></footer>
+    <footer>
+      <button type="button" className="cwb-text-button" disabled={saving} onClick={close}>取消</button>
+      <span className="cb-workflow-gate" onClickCapture={hasWorkflow ? undefined : promptForWorkflow}>
+        <button type="button" className="cwb-primary" disabled={saving || loading || !connected || invalidName || !hasWorkflow || !listing || parent !== listing.path} onClick={() => void create()}>{saving ? '正在创建…' : '创建工作区'}</button>
+      </span>
+    </footer>
   </dialog>
 }

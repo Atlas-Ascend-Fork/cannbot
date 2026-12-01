@@ -52,6 +52,7 @@ export interface RemoteSnapshot {
   progress: string[]
   syncLogin: boolean
   loginSyncAvailable?: boolean
+  localModelsAvailable?: boolean
   revision: number
   target: RemoteTarget | null
   status: 'idle' | 'loading' | 'ready' | 'error'

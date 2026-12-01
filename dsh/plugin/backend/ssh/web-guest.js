@@ -16,6 +16,16 @@ const wsFields = ['sec-websocket-key', 'sec-websocket-version', 'sec-websocket-p
 const pick = (headers, names) => Object.fromEntries(names.filter(name => headers[name] !== undefined).map(name => [name, headers[name]]))
 const local = host => ['localhost', '127.0.0.1', '[::1]'].includes(host)
 
+export async function exchangeRemoteCookie(upstream, token, signal) {
+  const login = new URL(upstream)
+  login.searchParams.set('token', token)
+  const response = await fetch(login, { redirect: 'manual', signal })
+  const cookies = response.headers.getSetCookie().map(row => row.split(';', 1)[0]).filter(row => /^[A-Za-z0-9_-]+=[A-Za-z0-9_.-]+$/.test(row))
+  await response.body?.cancel()
+  if (response.status !== 303 || !cookies.length) throw new Error('远端工作台认证未完成，请重新连接。')
+  return cookies.join('; ')
+}
+
 /** One origin and one short-lived browser ticket per embedded view. Upstream
  * credentials stay in this process. No browser-supplied URL is a proxy target. */
 export async function openWebGuest(manager, id, parentOrigin) {
@@ -24,11 +34,7 @@ export async function openWebGuest(manager, id, parentOrigin) {
   const connection = manager.getConnection(id)
   if (!connection?.connected || !connection.token || !Number.isInteger(connection.localPort) || connection.localPort < 1 || connection.localPort > 65535) throw new Error('请先连接服务器。')
   const upstream = new URL('http://127.0.0.1:' + connection.localPort)
-  const login = new URL(upstream); login.searchParams.set('token', connection.token)
-  const response = await fetch(login, { redirect: 'manual', signal: AbortSignal.timeout(15000) })
-  const cookies = response.headers.getSetCookie().map(row => row.split(';', 1)[0]).filter(row => /^[A-Za-z0-9_-]+=[A-Za-z0-9_.-]+$/.test(row))
-  await response.body?.cancel()
-  if (response.status !== 303 || !cookies.length) throw new Error('远端工作台认证未完成，请重新连接。')
+  const cookie = await exchangeRemoteCookie(upstream, connection.token, AbortSignal.timeout(15000))
 
   const view = randomUUID(), host = 'cannbot-' + view + '.localhost'
   const session = secret(), cookieName = '__Host-cannbot-session'
@@ -49,7 +55,7 @@ export async function openWebGuest(manager, id, parentOrigin) {
   }
   function forward(req, extra = {}) {
     return request({ hostname: '127.0.0.1', port: connection.localPort, method: req.method, path: req.url, headers: {
-      ...pick(req.headers, requestFields), ...extra, host: upstream.host, cookie: cookies.join('; '), ...(req.headers.origin && { origin: upstream.origin }),
+      ...pick(req.headers, requestFields), ...extra, host: upstream.host, cookie, ...(req.headers.origin && { origin: upstream.origin }),
     } })
   }
   const server = createServer((req, res) => {

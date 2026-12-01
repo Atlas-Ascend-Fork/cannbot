@@ -8,6 +8,8 @@
 | Linux x64 / arm64 | 在终端运行 `sh CANNBot-Setup.sh`，阅读协议并输入 `AGREE` | 运行 `~/.local/share/cannbot/bin/cannbot` |
 | macOS Intel / Apple 芯片 | 双击 `CANNBot-Setup.pkg`，阅读并确认协议 | 从个人“应用程序”打开 CANNBot |
 
+Windows 安装依赖时优先使用本机 PATH 中可用的 npm，缺少时使用随运行环境提供或由安装器下载的 npm。
+
 首次使用按界面提示配置模型账号。客户端可在 **服务器** 中建立 SSH 连接，使用与当前客户端匹配的服务器版。
 
 **单独部署 Linux 服务器版**

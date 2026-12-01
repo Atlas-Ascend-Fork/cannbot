@@ -1,6 +1,6 @@
 {
   "name": "cannbot-dsh",
-  "version": "1.0.0-alpha.6",
+  "version": "1.0.0-alpha.7",
   "description": "CANNBot: Ascend/CANN development workbench with operator workflows and embedded remote development",
   "type": "module",
   "license": "SEE LICENSE IN LICENSE",
@@ -39,6 +39,6 @@
   ],
   "scripts": { "pack:plugin": "node ../../tools/package.mjs --short" },
   "dependencies": {
-    "@cannbot-plugin/cannbot-dsh": "1.0.0-alpha.6"
+    "@cannbot-plugin/cannbot-dsh": "1.0.0-alpha.7"
   }
 }
