@@ -8,7 +8,7 @@
 
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('prepare','download','host-version','receipt')][string]$Action,
+    [Parameter(Mandatory)][ValidateSet('prepare','download','stage','host-version','receipt')][string]$Action,
     [string]$DshExecutable,
     [string]$HostVersion
 )
@@ -29,10 +29,35 @@ if (-not $runtime) {
     $runtime = Join-Path $releaseDirectory 'node.exe'
     if (-not (Test-Path -LiteralPath $runtime -PathType Leaf)) {
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        if ($Action -ne 'prepare') { throw 'Prepared Node runtime is unavailable. Restart setup.' }
         $client = New-Object Net.WebClient
-        try { $client.DownloadFile('https://nodejs.org/dist/v24.22.3/win-x64/node.exe', $runtime) }
+        try {
+            $client.DownloadFile('https://nodejs.org/dist/v24.22.3/win-x64/node.exe', $runtime + '.partial')
+            [IO.File]::Move($runtime + '.partial', $runtime)
+        }
         finally { $client.Dispose() }
     }
+}
+if ($Action -eq 'stage') {
+    $manifest = Get-Content -LiteralPath (Join-Path $releaseDirectory 'manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $npm = Join-Path (Split-Path -Parent $runtime) 'node_modules\npm\bin\npm-cli.js'
+    if (-not (Test-Path -LiteralPath $npm -PathType Leaf)) {
+        $npm = Join-Path $releaseDirectory 'npm\bin\npm-cli.js'
+        if (-not (Test-Path -LiteralPath (Join-Path $releaseDirectory 'npm.ready'))) {
+            $tar = Get-Command tar.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1
+            $archive = Join-Path $releaseDirectory 'npm.tgz'
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+            $client = New-Object Net.WebClient
+            try { $client.DownloadFile('https://registry.npmjs.org/npm/-/npm-11.6.2.tgz', $archive) }
+            finally { $client.Dispose() }
+            $directory = [IO.Directory]::CreateDirectory((Join-Path $releaseDirectory 'npm'))
+            & $tar.Source -xzf $archive --strip-components=1 -C $directory.FullName
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot unpack npm for dependency preparation.' }
+            [IO.File]::WriteAllText((Join-Path $releaseDirectory 'npm.ready'), '')
+        }
+    }
+    & $runtime (Join-Path $PSScriptRoot 'ensure-workbench.mjs') --prepare (Join-Path $releaseDirectory 'workbench') (Join-Path $releaseDirectory 'client.tgz') $manifest.version $manifest.buildId $npm
+    exit $LASTEXITCODE
 }
 $arguments = @((Join-Path $common 'release.mjs'), $Action, $releaseDirectory)
 if ($Action -in @('host-version','receipt')) { $arguments += $HostVersion }

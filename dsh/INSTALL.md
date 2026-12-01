@@ -4,7 +4,7 @@
 
 | 系统 | 安装 | 启动 |
 | --- | --- | --- |
-| Windows x64 | 双击 `CANNBot-Setup.exe`，阅读协议并按向导安装 | 从桌面快捷方式或开始菜单打开 |
+| Windows x64 | 双击 `CANNBot-Setup.exe`，确认协议和安装目录，点一次「开始安装」即可安装 DSH 和工作台 | 从桌面快捷方式或开始菜单打开 |
 | Linux x64 / arm64 | 在终端运行 `sh CANNBot-Setup.sh`，阅读协议并输入 `AGREE` | 运行 `~/.local/share/cannbot/bin/cannbot` |
 | macOS Intel / Apple 芯片 | 双击 `CANNBot-Setup.pkg`，阅读并确认协议 | 从个人“应用程序”打开 CANNBot |
 

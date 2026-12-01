@@ -17,9 +17,11 @@ vi.mock('../plugin/frontend/remote/native-guest.mjs', async original => ({
   createNativeGuest: native.create,
 }))
 const clients: ReturnType<typeof createRemoteClient>[] = []
+afterEach(() => localStorage.clear())
 Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, value() { this.setAttribute('open', '') } })
 afterEach(() => { cleanup(); clients.splice(0).forEach(client => client.dispose()); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); native.create.mockReset(); native.dispose.mockReset(); native.reload.mockReset() })
-function fixture(connected = true) {
+function fixture(connected = true, hostName?: string) {
+  if (!vi.isMockFunction(window.confirm)) vi.spyOn(window, 'confirm').mockReturnValue(false)
   const slots = new Map<string, () => React.ReactNode>(), listeners = new Set<() => void>()
   let activePanelId: string | null = null
   const selectPanel = vi.fn((panel: string | null) => { activePanelId = panel; for (const listener of listeners) listener() })
@@ -28,7 +30,7 @@ function fixture(connected = true) {
     layout: { selectPanel, panelInfo: { getSnapshot: () => ({ activePanelId }), subscribe: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener) } } },
   } as unknown as Context
   Object.defineProperty(window, 'dshDesktop', { configurable: true, value: { protocolVersion: 1, browser: { acquire: vi.fn(), release: vi.fn() } } })
-  const server = { id: 'dev', alias: 'DevEnv950', label: 'DevEnv950', connected, url: 'http://127.0.0.1:17633/?token=private' }
+  const server = { id: 'dev', alias: 'DevEnv950', label: 'DevEnv950', hostName, connected, url: 'http://127.0.0.1:17633/?token=private' }
   const fetcher = vi.fn(async (address: URL, _init?: RequestInit) => {
     if (address.pathname.endsWith('/servers')) return new Response(JSON.stringify({ servers: [server] }))
     if (address.pathname.endsWith('/tree')) return new Response(JSON.stringify({ mode: 'cannbot', workspaces: [], sessions: [{ sessionId: 'C1', workspaceId: 'W1', title: '远程对话' }] }))
@@ -325,7 +327,7 @@ describe('embedded remote navigation', () => {
     expect(f.fetcher.mock.calls.filter(([address]) => address.pathname.endsWith('/connect-stream'))).toHaveLength(1)
     expect(JSON.stringify(f.client.getSnapshot())).not.toContain('private')
   })
-  it('deduplicates concurrent connect calls and defaults to login synchronization', async () => {
+  it('deduplicates concurrent connect calls and respects declining login synchronization', async () => {
     const f = fixture(false); await waitFor(() => expect(f.client.getSnapshot().servers).toHaveLength(1))
     f.fetcher.mockImplementation(async address => address.pathname.endsWith('/connect-stream')
       ? new Response('data: ' + JSON.stringify({ phase: 'done', ok: true, url: f.server.url }) + '\n\n')
@@ -333,6 +335,24 @@ describe('embedded remote navigation', () => {
     await Promise.all([f.client.connect('dev'), f.client.connect('dev')])
     const calls = f.fetcher.mock.calls.filter(([address]) => address.pathname.endsWith('/connect-stream'))
     expect(calls).toHaveLength(1); expect(calls[0][0].searchParams.get('syncLogin')).toBe('0')
+  })
+  it('remembers consent only for the approved SSH destination across client restarts', async () => {
+    const connect = async (hostName: string, allow: boolean) => {
+      const f = fixture(false, hostName)
+      await waitFor(() => expect(f.client.getSnapshot().servers).toHaveLength(1))
+      f.fetcher.mockImplementation(async address => address.pathname.endsWith('/connect-stream')
+        ? new Response('data: ' + JSON.stringify({ phase: 'done', ok: true, url: f.server.url }) + '\n\n')
+        : Response.json({ servers: [f.server] }))
+      const prompt = vi.mocked(window.confirm)
+      prompt.mockClear().mockReturnValue(allow)
+      await f.client.connect('dev')
+      const stream = f.fetcher.mock.calls.find(([url]) => url.pathname.endsWith('/connect-stream'))!
+      f.client.dispose()
+      return { flag: stream[0].searchParams.get('syncLogin'), asked: prompt.mock.calls.length }
+    }
+    expect(await connect('host-one', true)).toEqual({ flag: '1', asked: 1 })
+    expect(await connect('host-one', false)).toEqual({ flag: '1', asked: 0 })
+    expect(await connect('host-two', false)).toEqual({ flag: '0', asked: 1 })
   })
   it('does not reopen an old remote page after switching to the DeepSeek main page during connection', async () => {
     const f = fixture(false); await waitFor(() => expect(f.client.getSnapshot().servers).toHaveLength(1))
@@ -518,14 +538,15 @@ describe('embedded remote navigation', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it('defaults to a structured SSH form and does not opt into credential synchronization', async () => {
+  it('shows the SSH destination and lets the user opt out before saving it', async () => {
     const f = fixture(); await waitFor(() => expect(f.client.getSnapshot().servers).toHaveLength(1))
     const added = { ...f.server, id: 'new', alias: 'worker' }
     f.fetcher.mockImplementation(async (_address, init) => Response.json(init?.method === 'POST' ? { ok: true, server: added } : { servers: [f.server, added] }))
     render(f.slots.get('cannbot-add-server')!()); act(() => f.client.showConnections())
     expect(screen.getByRole('tab', { name: '填写连接信息' }).getAttribute('aria-selected')).toBe('true')
     expect((screen.getByLabelText('端口') as HTMLInputElement).value).toBe('22')
-    expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(false)
+    expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(true)
+    fireEvent.click(screen.getByRole('checkbox'))
     fireEvent.change(screen.getByLabelText('服务器地址'), { target: { value: '10.0.0.2' } })
     fireEvent.change(screen.getByLabelText('用户名'), { target: { value: 'worker' } })
     fireEvent.click(screen.getByRole('button', { name: '保存并连接' }))

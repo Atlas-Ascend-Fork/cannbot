@@ -117,7 +117,11 @@ export async function getPackage(manifest, edition, dir, download = getBytes) {
   if (!Object.hasOwn(packages, edition)) throw new Error('Invalid edition')
   const bytes = await download(pkg.url, 256 * 1024 * 1024)
   const path = join(dir, edition + '.tgz')
-  await writeFile(path, bytes)
+  const temporary = path + '.partial'
+  try {
+    await writeFile(temporary, bytes)
+    await rename(temporary, path)
+  } finally { await rm(temporary, { force: true }) }
   return path
 }
 export async function recordInstallation(manifest, edition, profile) {

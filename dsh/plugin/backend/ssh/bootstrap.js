@@ -138,6 +138,6 @@ export function parseBootstrapOutput(text) {
 export function failureHint(result, exitCode) {
   if (result && result.error) return result.error
   if (exitCode === -1) return 'ssh 无法启动（检查 OpenSSH Client 是否安装）'
-  if (exitCode === -2) return '远端引导超时'
+  if (exitCode === -2) return '远端环境准备超时：连续 15 分钟没有新进度，请检查服务器网络后重试。'
   return `远端引导失败（exit ${exitCode}）`
 }

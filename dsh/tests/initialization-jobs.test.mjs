@@ -44,3 +44,21 @@ test('initialization requests cannot forward arbitrary commands', () => {
   assert.equal(initializationRequest({ action: 'start-initialization', requestId: randomUUID(), operation: { action: 'exec', command: 'anything' } }), undefined)
   assert.equal(initializationRequest({ action: 'initialization-input', jobId: randomUUID(), sequence: -1, data: 'bad' }), undefined)
 })
+
+test('an open questionnaire can outlast the disconnect timeout and an abandoned one is cancelled', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const jobs = new InitializationJobs(async () => {
+    const { signal } = initializationIO.getStore()
+    await new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+  })
+  const job = await jobs.handle({ action: 'start-initialization', requestId: randomUUID(), operation: { action: 'switch-workflow', workspaceId: 'W', pluginId: 'flow' } })
+  for (let elapsed = 0; elapsed < 3; elapsed++) {
+    t.mock.timers.tick(15 * 60000)
+    assert.equal((await jobs.handle(status(job.jobId))).phase, 'running')
+  }
+  t.mock.timers.tick(20 * 60000)
+  await turn()
+  const disconnected = await jobs.handle(status(job.jobId))
+  assert.equal(disconnected.phase, 'error')
+  assert.match(disconnected.message, /连接已超时/)
+})

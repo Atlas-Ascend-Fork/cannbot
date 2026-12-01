@@ -28,8 +28,29 @@ function guestBridge() {
 }
 
 export function createRemoteClient(ctx: Context, options: { onReturnLocal?(): void; onSelectServer?(id: string): void; onCreateWorkspace?(id: string): void } = {}): RemoteClient {
-  let state: RemoteSnapshot = { servers: [], busy: false, error: '', progress: [], syncLogin: false, revision: 0, target: null, status: 'idle', notice: '' }
-  const loginConsent = new Set<string>()
+  let state: RemoteSnapshot = { servers: [], busy: false, error: '', progress: [], syncLogin: true, revision: 0, target: null, status: 'idle', notice: '' }
+  const loginConsent = new Map<string, boolean>()
+  const consentKey = (s: RemoteServer) => 'cannbot.ssh.model-login.v1.' + JSON.stringify([s.id, s.alias, s.hostName || s.alias, s.user || '', String(s.port || 22), s.proxyJump || ''])
+  const rememberLogin = (server: RemoteServer, allowed: boolean) => {
+    const key = consentKey(server)
+    loginConsent.set(key, allowed)
+    try { localStorage.setItem(key, allowed ? '1' : '0') } catch { /* Keep the choice for this window. */ }
+  }
+  function chooseLogin(server: RemoteServer, edit = false): boolean {
+    if (state.loginSyncAvailable === false) return false
+    const key = consentKey(server)
+    if (!edit) {
+      if (loginConsent.has(key)) return loginConsent.get(key)!
+      try {
+        const saved = localStorage.getItem(key)
+        if (saved === '1' || saved === '0') return saved === '1'
+      } catch { /* Ask for this destination when storage is unavailable. */ }
+    }
+    const destination = (server.user ? server.user + '@' : '') + (server.hostName || server.alias) + ':' + (server.port || 22)
+    const allowed = window.confirm(`向 ${server.label}（${destination}）同步本机模型登录？\n授权将保存在此服务器，服务器管理员可以使用该账号额度。\n确定后每次连接时同步；取消则仅建立 SSH 连接。可在服务器菜单中更改。`)
+    rememberLogin(server, allowed === true)
+    return allowed === true
+  }
   const listeners = new Set<() => void>()
   const urls = new Map<string, string>()
   const connecting = new Map<string, Promise<void>>()
@@ -74,9 +95,10 @@ export function createRemoteClient(ctx: Context, options: { onReturnLocal?(): vo
         if (item.connected && item.url) { try { urls.set(item.id, remoteUrl(item.url)) } catch { urls.delete(item.id) } }
         else urls.delete(item.id)
         return { id: item.id, alias: item.alias, label: item.label || item.alias, connected: !!item.connected,
+          hostName: item.hostName, user: item.user, port: item.port, proxyJump: item.proxyJump,
           localPort: item.localPort, remotePort: item.remotePort, loginSync: item.loginSync }
       })
-      publish({ servers: state.orderingServers ? inOrder(servers, state.servers.map(server => server.id)) : servers })
+      publish({ servers: state.orderingServers ? inOrder(servers, state.servers.map(server => server.id)) : servers, loginSyncAvailable: result.config?.syncLogin !== false })
     } catch (error) { if (!disposed && sequence === pullSequence) publish({ error: safeMessage(error instanceof Error ? error.message : '无法读取服务器列表，请重试。') }) }
   }
   function stopGuest() { const old = guest; guest = null; if (old) void old.dispose() }
@@ -101,6 +123,14 @@ export function createRemoteClient(ctx: Context, options: { onReturnLocal?(): vo
     const ownsSelection = state.selectedServerId === id
     const visible = ctx.layout.panelInfo.getSnapshot().activePanelId === PANEL
       && (ownsTarget || (!state.target && ownsRequest && ownsSelection))
+    if (remove) {
+      const server = state.servers.find(item => item.id === id)
+      if (server) {
+        const key = consentKey(server)
+        loginConsent.delete(key)
+        try { localStorage.removeItem(key) } catch { /* Optional browser storage. */ }
+      }
+    }
     if (ownsTarget) stopGuest()
     if (ownsRequest) requestedTarget = null
     publish({ servers: remove ? state.servers.filter(server => server.id !== id) : state.servers.map(server => server.id === id ? { ...server, connected: false } : server),
@@ -116,7 +146,8 @@ export function createRemoteClient(ctx: Context, options: { onReturnLocal?(): vo
     publish({ busy: true, error: '', progress: [] })
     const address = endpoint('connect-stream')
     address.searchParams.set('id', id)
-    address.searchParams.set('syncLogin', loginConsent.has(id) ? '1' : '0')
+    const server = state.servers.find(item => item.id === id)
+    address.searchParams.set('syncLogin', server && chooseLogin(server) ? '1' : '0')
     address.searchParams.set('requestId', attempt.requestId)
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
     let done = false
@@ -220,8 +251,9 @@ export function createRemoteClient(ctx: Context, options: { onReturnLocal?(): vo
           guestBridge()
           const result = await json('servers', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...entry, ...(label && { label }) }) })
           if (typeof result.server?.id !== 'string' || !result.server.id) throw new Error('服务器已保存，但未返回可用标识，请重新打开新增服务器。')
-          if (state.syncLogin) loginConsent.add(result.server.id); else loginConsent.delete(result.server.id)
           await pull()
+          const server = state.servers.find(item => item.id === result.server.id)
+          if (server) rememberLogin(server, state.loginSyncAvailable !== false && state.syncLogin)
           const onAdded = serverAdded; serverAdded = undefined
           publish({ addingServer: false })
           if (onAdded) {
@@ -404,7 +436,11 @@ export function createRemoteClient(ctx: Context, options: { onReturnLocal?(): vo
       ctx.layout.selectPanel(PANEL)
     },
     returnLocal: back,
-    showConnections(onAdded) { serverAdded = onAdded; publish({ addingServer: true }) },
+    configureLoginSync(id) {
+      const server = state.servers.find(item => item.id === id)
+      if (server) chooseLogin(server, true)
+    },
+    showConnections(onAdded) { serverAdded = onAdded; publish({ addingServer: true, syncLogin: state.loginSyncAvailable !== false }) },
     dispose() {
       if (disposed) return
       // Closing the UI must also release a Host waiting for password input.
@@ -480,7 +516,7 @@ function AddServer({ client, close, setSync, save }: { client: RemoteClient; clo
   const valid = method === 'form' ? !!hostName.trim() && !!user.trim() && /^\d{1,5}$/.test(port) && +port > 0 && +port <= 65535 : !!command.trim()
   useEffect(() => {
     if (!state.addingServer) return
-    setMethod('form'); setHostName(''); setUser(''); setPort('22'); setIdentityFile(''); setProxyJump(''); setCommand(''); setLabel(''); setError(''); setSync(false)
+    setMethod('form'); setHostName(''); setUser(''); setPort('22'); setIdentityFile(''); setProxyJump(''); setCommand(''); setLabel(''); setError('')
     dialog.current?.showModal(); input.current?.focus()
   }, [state.addingServer])
   const submit = async () => {
@@ -506,8 +542,8 @@ function AddServer({ client, close, setSync, save }: { client: RemoteClient; clo
       <datalist id="cann-ssh-aliases">{state.servers.map(server => <option key={server.id} value={server.alias}>{server.label}</option>)}</datalist>
       </>}
       <label className="cann-add-field">备注（可选）<input value={label} onChange={event => setLabel(event.target.value)} placeholder="例如：开发服务器" maxLength={80} disabled={saving} /></label>
-      <label className="cann-add-sync"><input type="checkbox" checked={state.syncLogin} disabled={saving || state.busy} onChange={event => setSync(event.target.checked)} />将本机模型账号授权同步至此服务器</label>
-      {state.syncLogin && <p>授权凭据将保存在此服务器，服务器管理员可能访问并使用该授权。请仅向可信服务器同步；断开连接不会删除远端授权，可在远端账号设置中退出或由模型服务商撤销。</p>}
+      {state.loginSyncAvailable !== false && <label className="cann-add-sync"><input type="checkbox" checked={state.syncLogin} disabled={saving || state.busy} onChange={event => setSync(event.target.checked)} />将本机模型账号授权同步至此服务器</label>}
+      {state.loginSyncAvailable !== false && state.syncLogin && <p>保存并连接即同意将模型授权保存在此服务器，之后重连时也会同步。服务器管理员可以使用该授权。可在服务器菜单中更改，在远端账号设置中退出或由模型服务商撤销。</p>}
       {error && <p role="alert" className="cann-add-error">{error}</p>}
       {state.busy && <p role="status">另一台服务器正在连接，请稍后保存。</p>}
       <footer><button type="button" onClick={close} disabled={saving}>取消</button><button className="cann-add-submit" type="submit" disabled={saving || state.busy || !valid}>{saving ? '正在保存…' : '保存并连接'}</button></footer>

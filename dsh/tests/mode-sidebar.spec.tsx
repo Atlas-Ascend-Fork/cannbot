@@ -19,7 +19,17 @@ import type { RemoteClient, RemoteSnapshot } from '../plugin/frontend/remote/typ
 import type { WorkflowSelection } from '../plugin/frontend/workflow-selection.ts'
 import { WORKFLOWS } from '../plugin/contracts/workflows.ts'
 
-vi.mock('@xterm/xterm', () => ({ Terminal: class { options = {}; open() {} onData() { return { dispose() {} } } write() {} writeln() {} reset() {} dispose() {} } }))
+vi.mock('@xterm/xterm', () => ({ Terminal: class {
+  options = {}
+  input = document.createElement('textarea')
+  open(element: HTMLElement) { element.appendChild(this.input) }
+  focus() { this.input.focus() }
+  onData(send: (data: string) => void) {
+    this.input.onkeydown = event => send(event.key === 'Enter' ? '\r' : event.key)
+    return { dispose: () => { this.input.onkeydown = null } }
+  }
+  write() {} writeln() {} reset() {} dispose() { this.input.remove() }
+} }))
 
 vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
   // Isolate the documented public contracts. The validation suite also runs
@@ -115,7 +125,15 @@ describe('mode sidebar', () => {
   it('hides environment notice once connected and opens the created remote workspace with permission recommendation', async () => {
     const f = fixture(); await f.modes.refresh(); f.modes.setCreating(true)
     await f.remote.connect('S')
-    f.fetch.mockImplementation(async (_url, init) => { const body = init?.body && JSON.parse(String(init.body)); return Response.json(body?.action === 'start-initialization' ? { jobId: 'job', phase: 'ready', output: '', offset: 0, nextOffset: 0, inputSequence: 0, interactive: false, result: { workspace: owned } } : { path: '/', crumbs: [], entries: [], truncated: false }) })
+    let answered = false
+    const answers: string[] = []
+    f.fetch.mockImplementation(async (url, init) => {
+      const body = JSON.parse(String(init?.body))
+      if (body.action === 'browse-directory') return Response.json({ path: '/', crumbs: [], entries: [], truncated: false })
+      expect(String(url)).toContain('api/cannbot-remote/tree?id=S')
+      if (body.action === 'initialization-input') { answers.push(body.data); answered = body.data === '\r' }
+      return Response.json({ jobId: 'job', phase: answered ? 'ready' : 'running', output: '请选择环境', offset: 0, nextOffset: 5, inputSequence: answers.length, interactive: !answered, result: { workspace: owned } })
+    })
     render(<ModeWorkspaceCreation {...f} />)
     fireEvent.change(screen.getByRole('combobox', { name: '工作流' }), { target: { value: 'ops-direct-invoke' } })
     fireEvent.change(screen.getByRole('combobox', { name: '服务器' }), { target: { value: 'S' } })
@@ -124,7 +142,16 @@ describe('mode sidebar', () => {
     fireEvent.change(screen.getByRole('textbox', { name: '工作区名' }), { target: { value: 'new-project' } })
     await waitFor(() => expect(screen.getByRole('button', { name: '创建工作区' })).toHaveProperty('disabled', false))
     fireEvent.click(screen.getByRole('button', { name: '创建工作区' }))
+    const terminal = await screen.findByRole('dialog', { name: '工作流初始化' })
+    expect(terminal.parentElement).toBe(document.body)
+    expect(screen.queryByRole('dialog', { name: '创建工作区' })).toBeNull()
+    const input = within(terminal).getByRole('textbox')
+    await waitFor(() => expect(document.activeElement).toBe(input))
+    expect(f.remote.open).not.toHaveBeenCalled()
+    fireEvent.keyDown(input, { key: '2' }); fireEvent.keyDown(input, { key: 'Enter' })
     await waitFor(() => expect(f.remote.open).toHaveBeenCalledWith({ serverId: 'S', workspaceId: owned.workspaceId, recommendPermissions: true }))
+    expect(answers).toEqual(['2', '\r'])
+    expect(screen.queryByRole('dialog', { name: '工作流初始化' })).toBeNull()
     f.modes.dispose()
   })
   it('confirms a disconnected selection, streams setup logs and returns to the draft on success', async () => {
@@ -768,6 +795,36 @@ it('replaces a committed rename confirmation with read-only refresh and closes o
 
 
 describe('native sidebar layout and retained session boundaries', () => {
+  it('keeps the local switch questionnaire in the foreground until the new workflow commits', async () => {
+    const f = fixture()
+    let answered = false, committed = false
+    f.fetch.mockImplementation(async (url, init) => {
+      if (!init?.body) return Response.json({ ...wire, platform: 'linux' })
+      const body = JSON.parse(String(init.body))
+      expect(String(url)).toContain('api/cannbot-dsh/workspaces')
+      if (body.action === 'start-initialization') expect(body.operation).toEqual({ action: 'switch-workflow', workspaceId: owned.workspaceId, pluginId: 'ops-registry-invoke' })
+      if (body.action === 'initialization-input') answered = body.data === '\r'
+      return Response.json({ jobId: 'switch', phase: committed ? 'ready' : 'running', interactive: !answered,
+        offset: 0, nextOffset: 0, output: '', inputSequence: Number(answered), result: { ok: true } })
+    })
+    await f.modes.refresh(); f.modes.setMode('cannbot')
+    render(<ModeWorkspaceTree {...f} />)
+    fireEvent.click(screen.getByRole('button', { name: '算子项目的工作区操作' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '切换工作流' }))
+    fireEvent.change(screen.getByRole('combobox', { name: '工作流' }), { target: { value: 'ops-registry-invoke' } })
+    fireEvent.click(screen.getByRole('button', { name: '切换并冻结旧会话' }))
+    const terminal = await screen.findByRole('dialog', { name: '工作流初始化' })
+    expect(terminal.parentElement).toBe(document.body)
+    expect(screen.queryByRole('dialog', { name: '切换工作流' })).toBeNull()
+    const input = within(terminal).getByRole('textbox')
+    await waitFor(() => expect(document.activeElement).toBe(input))
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(answered).toBe(true))
+    expect(terminal.isConnected).toBe(true)
+    committed = true
+    await waitFor(() => expect(terminal.isConnected).toBe(false))
+    f.modes.dispose()
+  })
   it('uses native action order and keeps project operations in hover clusters', async () => {
     const f = fixture(); await f.modes.refresh(); f.modes.setMode('cannbot')
     f.workspaceList.set({ ...f.workspaceList.getSnapshot(), pinnedSessionIds: ['C1'] })

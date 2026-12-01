@@ -132,11 +132,40 @@ if [ "$NODE_OK" != "1" ]; then
   esac
   log "installing Node.js v${NODE_VER} (${ARCH}) into \$HOME/.local"
   tmp="$(mktemp -d)" || die "could not prepare temporary directory"
-  trap 'rm -rf -- "$tmp"' EXIT
-  curl -fsSL --retry 3 "https://nodejs.org/dist/v${NODE_VER}/node-v${NODE_VER}-linux-${ARCH}.tar.xz" -o "$tmp/node.tar.xz" || die "Node.js download failed"
+  download_pid=''
+  cleanup_download() {
+    if [ -n "$download_pid" ]; then
+      kill "$download_pid" 2>/dev/null || :
+      wait "$download_pid" 2>/dev/null || :
+    fi
+    rm -rf -- "$tmp"
+  }
+  trap cleanup_download EXIT
+  trap 'exit 1' HUP INT TERM PIPE
+  curl -fsSL --connect-timeout 30 --speed-limit 1 --speed-time 120 --retry 3 \
+    "https://nodejs.org/dist/v${NODE_VER}/node-v${NODE_VER}-linux-${ARCH}.tar.xz" -o "$tmp/node.tar.xz" &
+  download_pid=$!
+  previous_bytes=0
+  transferred_bytes=0
+  while kill -0 "$download_pid" 2>/dev/null; do
+    sleep 3
+    bytes=$(stat -c %s -- "$tmp/node.tar.xz" 2>/dev/null || echo 0)
+    if [ "$bytes" -lt "$previous_bytes" ]; then previous_bytes=0; fi
+    if [ "$bytes" -gt "$previous_bytes" ]; then
+      transferred_bytes=$((transferred_bytes + bytes - previous_bytes))
+      printf 'CANNBOT_DOWNLOAD_BYTES=%s\n' "$transferred_bytes" || exit 1
+    fi
+    previous_bytes=$bytes
+  done
+  wait "$download_pid"
+  download_status=$?
+  download_pid=''
+  [ "$download_status" = 0 ] || die "Node.js download failed"
   mkdir -p "$HOME/.local" || die "cannot create ~/.local"
   tar -xJf "$tmp/node.tar.xz" -C "$tmp" || die "Node.js extract failed"
   cp -a "$tmp/node-v${NODE_VER}-linux-${ARCH}/." "$HOME/.local/" || die "Node.js copy failed"
+  cleanup_download
+  trap - EXIT HUP INT TERM PIPE
   export PATH="$HOME/.local/bin:$PATH"
 fi
 command -v node >/dev/null 2>&1 || die "node still not on PATH"

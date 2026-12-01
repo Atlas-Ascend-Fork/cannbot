@@ -26,6 +26,7 @@ if (!source || !target || existsSync(target)) throw new Error('An existing sourc
 const project = fileURLToPath(new URL('..', import.meta.url));
 const known = JSON.parse(readFileSync(join(project, 'official-plugins.json'), 'utf8'));
 const json = path => JSON.parse(readFileSync(path, 'utf8'));
+const selected = process.argv[4] ? new Set(json(process.argv[4]).workflows.map(item => item.id)) : null;
 const git = (root, ...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
 const skillsSource = join(source, 'vendor/cannbot-skills');
 const config = {
@@ -143,11 +144,20 @@ for (const plugin of config.plugins) {
   }
   if (plugin.id === 'ops-registry-invoke') {
     const dependencies = json(join(upstream, 'skills/ops-registry-invoke/skills.json'))
-    for (const name of dependencies.skills.external.map(skillId)) copyTree(join(skillsSource, 'ops', name), join(output, 'skills', name))
+    const categories = readdirSync(skillsSource, { withFileTypes: true }).filter(item => item.isDirectory() && !item.name.startsWith('.'))
+    for (const name of dependencies.skills.external.map(skillId)) {
+      const matches = categories.map(category => join(skillsSource, category.name, name))
+        .filter(path => existsSync(join(path, 'SKILL.md')))
+      if (matches.length !== 1) throw new Error(`Expected one shared Skill named ${name}, found ${matches.length}`)
+      copyTree(matches[0], join(output, 'skills', name))
+    }
     for (const name of [...dependencies.skills.native, ...dependencies.skills.external].map(skillId)) {
       if (!existsSync(join(output, 'skills', name, 'SKILL.md'))) throw new Error(`Unbundled registry workflow dependency: ${name}`)
     }
   }
+  // Native adapters can bundle other official plugins as private resources.
+  // Only the published workflow entries need a public DSH Skill descriptor.
+  if (selected && !selected.has(plugin.id)) continue
   const declaredEntry = (manifest.skills ?? []).map(path => resolve(output, path, 'SKILL.md')).find(path => {
     within(output, path)
     return existsSync(path) && skillInfo(path).name === entrySkill

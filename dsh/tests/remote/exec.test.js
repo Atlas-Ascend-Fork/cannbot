@@ -96,3 +96,25 @@ test('the existing terminal-marker onLine stop keeps its successful result', asy
   assert.match(result.stdout, /CANNBOT_OK=1/)
   assert.equal(JSON.stringify(result).includes(privateMarker), false)
 })
+
+test('complete progress lines extend the deadline across chunks, idle chatter does not', async () => {
+  const seen = []
+  const result = await run(process.execPath, ['-e', `
+    let count = 0
+    const progress = () => {
+      process.stdout.write('BY')
+      setTimeout(() => process.stdout.write('TES=' + ++count + '\\n'), 20)
+    }
+    progress()
+    const interval = setInterval(() => {
+      if (count < 4) progress()
+      else { clearInterval(interval); process.stdout.write('done') }
+    }, 250)
+  `], { timeoutMs: 700, onLine(line) { seen.push(line); if (/^BYTES=\d+$/.test(line)) return 'progress' } })
+  assert.equal(result.code, 0)
+  assert.deepEqual(seen, ['BYTES=1', 'BYTES=2', 'BYTES=3', 'BYTES=4', 'done'])
+  const idle = await run(process.execPath, ['-e', "setInterval(() => console.log('idle'), 45)"], {
+    timeoutMs: 300, onLine() {},
+  })
+  assert.equal(idle.timedOut, true)
+})

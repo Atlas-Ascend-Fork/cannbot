@@ -23,7 +23,8 @@ param(
     [string]$PluginArchive = "",
     [string]$PluginVersion = "",
     [string]$BuildId = "",
-    [string]$DshExecutable = ""
+    [string]$DshExecutable = "",
+    [string]$PreparedWorkbench = ""
 )
 
 $ErrorActionPreference = 'Stop'
@@ -47,6 +48,10 @@ function Resolve-Node {
         $desktopNode = Join-Path $appRoot 'resources\runtime\primary-runtime\dependencies\node\bin\node.exe'
         if (Test-Path -LiteralPath $desktopNode -PathType Leaf) { return $desktopNode }
     }
+    if ($PreparedWorkbench) {
+        $setupNode = Join-Path (Split-Path -Parent $PreparedWorkbench) 'node.exe'
+        if (Test-Path -LiteralPath $setupNode -PathType Leaf) { return $setupNode }
+    }
     $bundled = Join-Path $dshHome 'dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe'
     if (Test-Path -LiteralPath $bundled) { return $bundled }
     $command = Get-Command node -ErrorAction SilentlyContinue
@@ -58,7 +63,10 @@ function Get-Workbench([switch]$ReadOnly) {
     $helper = Join-Path $PSScriptRoot 'ensure-workbench.mjs'
     $arguments = @($helper, $profileDir)
     if ($ReadOnly) { $arguments += '--check' }
-    else { $arguments += @($PluginArchive, $PluginVersion, $BuildId) }
+    else {
+        $arguments += @($PluginArchive, $PluginVersion, $BuildId)
+        if ($PreparedWorkbench) { $arguments += $PreparedWorkbench }
+    }
     $lines = @(& $node @arguments)
     $code = $LASTEXITCODE
     $result = $null
@@ -98,6 +106,7 @@ if (-not (Test-Path -LiteralPath $profilePkg)) {
 
 $running = Get-Process -Name 'DeepSeek Harness' -ErrorAction SilentlyContinue
 if ($running -and -not $Check) {
+    if ($PreparedWorkbench) { throw 'DSH_RUNNING' }
     Write-Host ''
     Write-Host '  DeepSeek Harness is running.' -ForegroundColor Yellow
     Write-Host '  Quit it completely (including the tray icon), then press Enter ...' -ForegroundColor Yellow

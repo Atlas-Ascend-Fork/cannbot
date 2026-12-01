@@ -35,7 +35,7 @@ import { setServerLabel } from './server-label.js'
 import { reorderServers, removeServerRecord } from './server-management.js'
 import { createPasswordAuth } from './password-auth.js'
 
-const BOOTSTRAP_TIMEOUT_MS = 15 * 60 * 1000
+const BOOTSTRAP_IDLE_MS = 15 * 60 * 1000
 const PROBE_TIMEOUT_MS = 20 * 1000
 
 export const DEFAULT_CONFIG = {
@@ -166,6 +166,7 @@ export function createManager(deps = {}) {
 
     const server = findServer(id)
     if (!server) return { ok: false, error: `未知服务器：${id}` }
+    operation.server = server
     const active = () => !operation.cancelled && findServer(id) !== null
     const assertActive = () => { if (!active()) throw new ServerInputError(operation.removed ? '服务器已移除，本次连接已取消。' : '本次服务器连接已取消。', 409) }
     const signal = operation.controller.signal
@@ -222,12 +223,26 @@ export function createManager(deps = {}) {
       profile: config.profile,
       prepareOnly: true,
     })
+    let downloadedBytes = 0
+    let stepNumber = 0
     const boot = await execute(invocation.command, invocation.args, {
       input: readRemoteScript(),
-      timeoutMs: BOOTSTRAP_TIMEOUT_MS,
-      onLine: (line) => {
-        if (line.startsWith('CANNBOT_STEP=')) {
+      timeoutMs: BOOTSTRAP_IDLE_MS,
+      onLine: (line, fromStderr) => {
+        if (!fromStderr && line.startsWith('CANNBOT_DOWNLOAD_BYTES=')) {
+          const bytes = Number(line.slice('CANNBOT_DOWNLOAD_BYTES='.length))
+          if (!Number.isSafeInteger(bytes) || bytes <= downloadedBytes) return
+          downloadedBytes = bytes
+          emit({ phase: 'bootstrap', level: 'info', message: `正在下载 Node.js，已传输 ${(bytes / 1048576).toFixed(1)} MiB` })
+          return 'progress'
+        }
+        if (!fromStderr && line.startsWith('CANNBOT_STEP=')) {
           emit({ phase: 'bootstrap', level: 'info', message: line.replace('CANNBOT_STEP=', '') })
+          const step = /^CANNBOT_STEP=(\d+)\/\d+ /.exec(line)
+          if (step && Number(step[1]) > stepNumber) {
+            stepNumber = Number(step[1])
+            return 'progress'
+          }
           return
         }
         if (line.startsWith('[cannbot]')) {
@@ -242,6 +257,10 @@ export function createManager(deps = {}) {
     assertActive()
     let parsed = parseBootstrapOutput(`${boot.stdout}\n${boot.stderr}`)
     if (!parsed.ok || boot.code !== 0) {
+      if (boot.timedOut || boot.code === 255) {
+        try { await cleanupRemote(operation) } catch { logger('Remote bootstrap cleanup could not reach the server.') }
+        assertActive()
+      }
       const hint = failureHint(parsed, boot.code)
       recordFailure(id, { ...previous, localPort }, hint)
       emit({ phase: 'error', level: 'error', message: hint })
@@ -360,6 +379,21 @@ export function createManager(deps = {}) {
     return { ok: true, stopped }
   }
 
+  async function cleanupRemote(operation) {
+    if (!operation.cleanup) {
+      const invocation = sshArgs({ server: operation.server, binary: sshBin })
+      const marker = shQuote('CANNBOT_CONNECT_ATTEMPT=' + operation.marker)
+      // Only this attempt's short-lived children inherit its unique marker.
+      const cleanup = `for pass in 1 2; do for p in /proc/[0-9]*; do [ -O "$p" ] || continue; if grep -zFxq -- ${marker} "$p/environ" 2>/dev/null; then kill -TERM "\${p##*/}" 2>/dev/null || :; fi; done; done`
+      const args = [...invocation.args, invocation.target, cleanup]
+      operation.auth?.cachedOnly()
+      const input = operation.auth?.invocation(args)
+      operation.cleanup = exec(invocation.command, input?.args || args, { timeoutMs: 10000, ...(input && { env: input.env, cwd: input.cwd }) })
+    }
+    const result = await operation.cleanup
+    if (result.code !== 0) throw new ServerInputError('远端安装清理未完成，请检查 SSH 连接后重试。', 502)
+  }
+
   async function cancelConnect(id, requestId) {
     const key = String(id).toLowerCase()
     const operation = activeConnections.get(key) || cancelledOperations.get(key)
@@ -370,20 +404,9 @@ export function createManager(deps = {}) {
       tunnel.stop(id)
       if (operation.remoteWorkStarted) {
         cancelledOperations.set(key, operation)
-        const server = findServer(id)
-        if (server) {
-          const invocation = sshArgs({ server, binary: sshBin })
-          const marker = shQuote('CANNBOT_CONNECT_ATTEMPT=' + operation.marker)
-          // Do not stop existing DSH services or user jobs. /proc ownership and
-          // the unguessable exact environment marker identify only our attempt.
-          const cleanup = `for pass in 1 2; do for p in /proc/[0-9]*; do [ -O "$p" ] || continue; if grep -zFxq -- ${marker} "$p/environ" 2>/dev/null; then kill -TERM "\${p##*/}" 2>/dev/null || :; fi; done; done`
-          const args = [...invocation.args, invocation.target, cleanup]
-          const input = operation.auth?.invocation(args)
-          operation.cleanup = exec(invocation.command, input?.args || args, { timeoutMs: 10000, ...(input && { env: input.env, cwd: input.cwd }) })
-          const result = await operation.cleanup
-          if (result.code !== 0) throw new ServerInputError('取消远端安装未完成，请检查 SSH 连接后重试。', 502)
+        try { await cleanupRemote(operation) } finally {
+          if (cancelledOperations.get(key) === operation) cancelledOperations.delete(key)
         }
-        if (cancelledOperations.get(key) === operation) cancelledOperations.delete(key)
       }
     }
     return { ok: true }

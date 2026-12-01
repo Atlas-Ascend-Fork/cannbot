@@ -1,13 +1,16 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "version": "1.0.0-alpha.5",
-  "buildId": "4d59d47fec97f29908511f481e4705d799e93db3935fdaea216db13e26755c97",
+  "version": "1.0.0-alpha.6",
+  "buildId": "b19ba84a08ac9f672f07dd539beb88df6db259578d52574cf79b6c1e9369900d",
   "minInstallerVersion": "1.0.0",
   "dshRange": ">=0.1.1-rc.1 <0.3.0",
   "hosts": {
     "win32-x64": {
-      "version": "0.2.2-rc.2",
+      "version": "0.2.2-rc.5",
+      "unattendedVersions": [
+        "0.2.2-rc.5"
+      ],
       "url": "https://download.deepseek.com/desktop/dsh-latest-windows-x64.exe"
     },
     "linux-x64": {
@@ -26,11 +29,11 @@
   "packages": {
     "client": {
       "name": "@cannbot-plugin/cannbot-dsh",
-      "url": "https://registry.npmjs.org/@cannbot-plugin/cannbot-dsh/-/cannbot-dsh-1.0.0-alpha.5.tgz"
+      "url": "https://registry.npmjs.org/@cannbot-plugin/cannbot-dsh/-/cannbot-dsh-1.0.0-alpha.6.tgz"
     },
     "server": {
       "name": "@cannbot-plugin/cannbot-dsh-server",
-      "url": "https://registry.npmjs.org/@cannbot-plugin/cannbot-dsh-server/-/cannbot-dsh-server-1.0.0-alpha.5.tgz"
+      "url": "https://registry.npmjs.org/@cannbot-plugin/cannbot-dsh-server/-/cannbot-dsh-server-1.0.0-alpha.6.tgz"
     }
   },
   "legal": {

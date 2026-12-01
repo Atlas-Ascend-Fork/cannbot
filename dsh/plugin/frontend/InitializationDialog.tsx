@@ -7,6 +7,7 @@
 // See LICENSE in the root of the software repository for the full text of the License.
 
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Terminal } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
 import type { InitializationOperation, InitializationSnapshot } from '../contracts/initialization-contract.ts'
@@ -17,13 +18,13 @@ export function InitializationDialog({ operation, endpoint = CANNBOT_WORKSPACES_
 }) {
   const dialog = useRef<HTMLDialogElement>(null), element = useRef<HTMLDivElement>(null)
   const [snapshot, setSnapshot] = useState<InitializationSnapshot>(), [error, setError] = useState(''), [cancelling, setCancelling] = useState(false)
-  const job = useRef(''), initial = useRef(operation), startId = useRef(crypto.randomUUID()), term = useRef<Terminal>(), sendCancel = useRef<() => Promise<void>>()
+  const job = useRef(''), initial = useRef(operation), startId = useRef(crypto.randomUUID()), sendCancel = useRef<() => Promise<void>>()
   const retry = useRef<() => void>()
   useEffect(() => {
     dialog.current?.showModal()
     const terminal = new Terminal({ cols: 86, rows: 20, fontSize: 13, fontFamily: 'Consolas, monospace', scrollback: 1500, disableStdin: true, cursorBlink: true, theme: { background: '#181818', foreground: '#e5e5e5' } })
-    term.current = terminal; terminal.open(element.current!)
-    let disposed = false, timer: ReturnType<typeof setTimeout>, offset = 0, sequence = 0, accepting = false, inputQueue = Promise.resolve(), done = false
+    terminal.open(element.current!)
+    let disposed = false, timer: ReturnType<typeof setTimeout>, offset = 0, sequence = 0, accepting = false, inputQueue = Promise.resolve(), done = false, stopping = false
     const url = new URL(endpoint, document.baseURI)
     const request = async (body: object) => {
       const response = await fetch(url, { method: 'POST', credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(15000), headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
@@ -32,11 +33,15 @@ export function InitializationDialog({ operation, endpoint = CANNBOT_WORKSPACES_
       return value as InitializationSnapshot
     }
     const update = (value: InitializationSnapshot) => {
-      if (disposed) return
+      if (disposed || done) return
       job.current = value.jobId; setSnapshot(value); sequence = Math.max(sequence, value.inputSequence)
       if (value.offset > offset) { terminal.reset(); terminal.writeln('[较早的输出已省略]') }
       if (value.nextOffset > offset) terminal.write(value.output.slice(Math.max(0, offset - value.offset)))
-      offset = Math.max(offset, value.nextOffset); accepting = value.interactive && value.phase === 'running'; terminal.options.disableStdin = !accepting
+      offset = Math.max(offset, value.nextOffset)
+      const readyForInput = value.interactive && value.phase === 'running' && !stopping
+      terminal.options.disableStdin = !readyForInput
+      if (readyForInput && !accepting) terminal.focus()
+      accepting = readyForInput
       if (value.phase === 'ready') { done = true; complete(value.result) }
       if (value.phase === 'error') { done = true; setError(value.message || '初始化失败，请关闭后重试。') }
     }
@@ -50,10 +55,10 @@ export function InitializationDialog({ operation, endpoint = CANNBOT_WORKSPACES_
     }
     retry.current = () => { clearTimeout(timer); void poll() }
     sendCancel.current = async () => {
-      if (!job.current) return
-      setCancelling(true); accepting = false; terminal.options.disableStdin = true
+      if (!job.current || stopping || done) return
+      stopping = true; setCancelling(true); accepting = false; terminal.options.disableStdin = true
       try { update(await request({ action: 'cancel-initialization', jobId: job.current, offset })) }
-      catch (reason) { setCancelling(false); if (!disposed) setError(String((reason as Error).message)) }
+      catch (reason) { stopping = false; if (!disposed) { setCancelling(false); setError(String((reason as Error).message)) } }
     }
     const input = terminal.onData(data => {
       if (!accepting) return
@@ -66,13 +71,16 @@ export function InitializationDialog({ operation, endpoint = CANNBOT_WORKSPACES_
       }).catch(reason => { if (!disposed) { accepting = false; terminal.options.disableStdin = true; setError('终端输入未确认，请检查连接后重新输入：' + String(reason.message)) } })
     })
     void poll()
-    return () => { disposed = true; clearTimeout(timer); input.dispose(); terminal.dispose(); term.current = undefined }
+    return () => { disposed = true; clearTimeout(timer); input.dispose(); terminal.dispose() }
   }, [])
   const finished = snapshot?.phase === 'error'
-  return <dialog ref={dialog} className="cwb-directory cb-initialization" aria-label="工作流初始化" onCancel={event => { event.preventDefault(); if (finished) close(); else void sendCancel.current?.() }}>
-    <header><h2>工作流初始化</h2><button type="button" className="cwb-text-button" disabled={!finished && (!snapshot || cancelling)} onClick={() => finished ? close() : void sendCancel.current?.()}>{finished ? '关闭' : cancelling ? '正在取消…' : '取消初始化'}</button></header>
-    <p>{snapshot?.interactive ? '请点击终端，按提示回答问卷；支持方向键、空格和回车。' : '正在准备工作区，完成后才能开始对话。'}</p>
-    <div ref={element} className="cb-initialization-terminal" aria-label="初始化交互终端" />
+  return createPortal(<dialog ref={dialog} className="cwb-directory cb-initialization" aria-label="工作流初始化" onClick={event => event.stopPropagation()} onCancel={event => { event.preventDefault(); if (finished) close(); else void sendCancel.current?.() }}>
+    <header><h2>{operation.action === 'switch-workflow' ? '切换工作流' : '安装工作流'}</h2><button type="button" className="cwb-text-button" disabled={!finished && (!snapshot || cancelling)} onClick={() => finished ? close() : void sendCancel.current?.()}>{finished ? '关闭' : cancelling ? '正在取消…' : '取消初始化'}</button></header>
+    <p role="status">{finished ? '初始化未完成。' : snapshot?.interactive ? '请在终端中按提示操作，完成后将自动返回工作区。' : '正在准备工作区…'}</p>
+    <div ref={element} className="cb-initialization-terminal" aria-label="初始化交互终端" onKeyDown={event => {
+      // xterm has already handled the keystroke. Escape belongs to the questionnaire.
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation() }
+    }} />
     {error && <p role="alert" className="cwb-error">{error}{!finished && <button type="button" className="cwb-text-button" onClick={() => retry.current?.()}>重新读取进度</button>}</p>}
-  </dialog>
+  </dialog>, document.body)
 }

@@ -12,6 +12,10 @@ export interface RemoteServer {
   id: string
   label: string
   alias: string
+  hostName?: string
+  user?: string
+  port?: string | number
+  proxyJump?: string
   connected: boolean
   localPort?: number
   remotePort?: number
@@ -47,6 +51,7 @@ export interface RemoteSnapshot {
   error: string
   progress: string[]
   syncLogin: boolean
+  loginSyncAvailable?: boolean
   revision: number
   target: RemoteTarget | null
   status: 'idle' | 'loading' | 'ready' | 'error'
@@ -70,6 +75,7 @@ export interface RemoteClient {
   getTree(serverId: string): Promise<RemoteTree>
   operate(serverId: string, operation: CANNBotWorkspaceOperation): Promise<RemoteOperationResult>
   renameServer(serverId: string, label: string): Promise<void>
+  configureLoginSync?(serverId: string): void
   open(target: RemoteTarget): Promise<void>
   returnLocal(): void
   showConnections(onAdded?: (id: string) => void): void

@@ -27,7 +27,6 @@ export async function runInitializationTerminal(spawn: TerminalSpawner, argv: st
   const terminal = await spawn({ argv, cwd, env: { TERM: 'xterm-256color', ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}) }, rows: 20, cols: 86, terminalType: 'xterm-256color', graceMs: 1000, signal: io.signal })
   let terminating: Promise<unknown> | undefined
   const stop = () => { terminating ??= terminal.terminate(); void terminating.catch(() => {}) }
-  const timer = setTimeout(stop, 20 * 60000)
   io.signal.addEventListener('abort', stop, { once: true })
   if (io.signal.aborted) stop()
   terminal.output.setEncoding('utf8')
@@ -38,11 +37,11 @@ export async function runInitializationTerminal(spawn: TerminalSpawner, argv: st
     const outcome = await terminal.done
     if (terminating) await terminating
     io.signal.throwIfAborted()
-    if (terminating || outcome.exitCode !== 0) throw new Error(terminating ? '初始化超时。' : `初始化退出（${outcome.exitCode ?? outcome.signal}）。`)
+    if (outcome.exitCode !== 0) throw new Error(`初始化退出（${outcome.exitCode ?? outcome.signal}）。`)
   } finally {
-    io.input = undefined; clearTimeout(timer); io.signal.removeEventListener('abort', stop)
+    io.input = undefined; io.signal.removeEventListener('abort', stop)
     // The provider owns descendants as well as the shell. Wait before rollback.
-    await terminal.terminate()
+    await (terminating ?? terminal.terminate())
     terminal.output.off('data', output)
   }
 }
@@ -51,6 +50,7 @@ interface Job {
   id: string; key: string; requestId: string; controller: AbortController; io: InitializationIO
   output: string; start: number; phase: InitializationSnapshot['phase']; result?: unknown; message?: string
   sequence: number; pending?: Promise<void>; touched: number
+  disconnectTimer?: NodeJS.Timeout
 }
 /** Authenticated Host routes only. IDs are unguessable, output bounded, input never persisted. */
 export class InitializationJobs {
@@ -71,16 +71,20 @@ export class InitializationJobs {
       const job: Job = { id: randomUUID(), key, requestId: request.requestId, controller, output: '', start: 0, phase: 'running', sequence: 0, touched: Date.now(),
         io: { signal: controller.signal, output: data => { job.output += data; if (job.output.length > 256000) { job.start += job.output.length - 256000; job.output = job.output.slice(-256000) } } } }
       this.jobs.set(job.id, job)
+      // An open questionnaire may legitimately take hours. Reclaim a job only
+      // when its client stops polling or sending input for the whole interval.
+      job.disconnectTimer = setTimeout(() => controller.abort(new Error('终端连接已超时，请重新初始化。')), 20 * 60000).unref()
       void initializationIO.run(job.io, async () => {
         try { controller.signal.throwIfAborted(); job.result = await this.run(request.operation); job.phase = 'ready' }
-        catch (error) { job.phase = 'error'; job.message = controller.signal.aborted && !(error as { recoveryFailed?: boolean }).recoveryFailed ? '已取消初始化，可以重试。' : String((error as Error).message).slice(-2000) }
-        finally { job.touched = Date.now(); job.io.input = undefined }
+        catch (error) { job.phase = 'error'; job.message = controller.signal.aborted && !(error as { recoveryFailed?: boolean }).recoveryFailed ? controller.signal.reason.message : String((error as Error).message).slice(-2000) }
+        finally { clearTimeout(job.disconnectTimer); job.disconnectTimer = undefined; job.touched = Date.now(); job.io.input = undefined }
       })
       return this.snapshot(job, 0)
     }
     const job = this.jobs.get(request.jobId)
     if (!job) throw new Error('初始化任务已过期或服务已重启，请关闭后重试。')
     job.touched = Date.now()
+    job.disconnectTimer?.refresh()
     if (request.action === 'cancel-initialization' && job.phase === 'running') job.controller.abort(new Error('初始化已取消。'))
     if (request.action === 'initialization-input') {
       if (job.pending) await job.pending

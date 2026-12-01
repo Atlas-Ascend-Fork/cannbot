@@ -36,20 +36,37 @@ export function createPackageArtifact(root, { sharedFiles = { LICENSE: join(root
   }
   const commands = new Set(Object.values(typeof manifest.bin === 'string' ? { main: manifest.bin } : manifest.bin ?? {}))
   const chunks = []
+  function writeEntry(name, prefix, type, mode, bytes) {
+    const header = Buffer.alloc(512)
+    header.write(name, 0, 100); header.write(prefix, 345, 155)
+    const octal = (value, offset, size) => header.write(value.toString(8).padStart(size - 1, '0') + '\0', offset, size)
+    octal(mode, 100, 8); octal(0, 108, 8); octal(0, 116, 8); octal(bytes.length, 124, 12); octal(0, 136, 12)
+    header.fill(32, 148, 156); header.write(type, 156); header.write('ustar\0', 257); header.write('00', 263)
+    octal(header.reduce((sum, byte) => sum + byte, 0), 148, 7); header[155] = 32
+    chunks.push(header, bytes, Buffer.alloc((512 - bytes.length % 512) % 512))
+  }
   let total = 0
   for (const [relative, bytes] of [...entries].sort(([left], [right]) => left.localeCompare(right))) {
     total += bytes.length
     if (total > 128 * 1024 * 1024) throw new Error('CANNBot release exceeds 128 MiB')
-    const header = Buffer.alloc(512)
-    let name = 'package/' + relative, prefix = ''
-    if (Buffer.byteLength(name) > 100) { const at = name.lastIndexOf('/'); prefix = name.slice(0, at); name = name.slice(at + 1) }
-    if (Buffer.byteLength(name) > 100 || Buffer.byteLength(prefix) > 155) throw new Error('Release filename too long')
-    header.write(name, 0, 100); header.write(prefix, 345, 155)
-    const octal = (value, offset, size) => header.write(value.toString(8).padStart(size - 1, '0') + '\0', offset, size)
-    octal(commands.has(relative) ? 0o755 : 0o644, 100, 8); octal(0, 108, 8); octal(0, 116, 8); octal(bytes.length, 124, 12); octal(0, 136, 12)
-    header.fill(32, 148, 156); header.write('0', 156); header.write('ustar\0', 257); header.write('00', 263)
-    octal(header.reduce((sum, byte) => sum + byte, 0), 148, 7); header[155] = 32
-    chunks.push(header, bytes, Buffer.alloc((512 - bytes.length % 512) % 512))
+    const path = 'package/' + relative
+    let name = path, prefix = ''
+    if (Buffer.byteLength(path) > 100) {
+      const at = path.lastIndexOf('/')
+      prefix = path.slice(0, at)
+      name = path.slice(at + 1)
+      if (Buffer.byteLength(name) > 100 || Buffer.byteLength(prefix) > 155) {
+        // A POSIX pax path record includes its own decimal length in bytes.
+        const field = ' path=' + path + '\n'
+        const fieldSize = Buffer.byteLength(field)
+        let length = fieldSize + 1
+        while (length !== fieldSize + String(length).length) length = fieldSize + String(length).length
+        writeEntry('PaxHeaders/path', '', 'x', 0o644, Buffer.from(String(length) + field))
+        name = 'package/PaxFile'
+        prefix = ''
+      }
+    }
+    writeEntry(name, prefix, '0', commands.has(relative) ? 0o755 : 0o644, bytes)
   }
   chunks.push(Buffer.alloc(1024))
   const bytes = gzipSync(Buffer.concat(chunks), { level: 9 })

@@ -35,6 +35,7 @@ import { WorkspaceTree } from './WorkspaceTree.tsx'
 import { WorkspaceForm } from './WorkspaceForm.tsx'
 import { useStore } from './WorkspaceRows.tsx'
 import { mountEmbeddedShell } from './embedded-shell.ts'
+import { mountWorkspaceTerminal } from './embedded-terminal.ts'
 import { WorkspaceTreeBridge } from './WorkspaceTreeBridge.tsx'
 import { NativeWorkspacePicker } from './NativeWorkbench.tsx'
 import { NativeWorkflowPlaceholder } from './NativeWorkflowPlaceholder.tsx'
@@ -107,7 +108,13 @@ export function applyWorkbench(ctx: Context, features?: ClientFeatures): void {
       storeFor: id => scoped.conversation.blocks.storeFor(id as Parameters<typeof scoped.conversation.blocks.set>[0]),
       set: (id, value) => scoped.conversation.blocks.set(id as Parameters<typeof scoped.conversation.blocks.set>[0], value),
     }))
-    if (modes.embedded) releases.push(mountEmbeddedShell(document))
+    if (modes.embedded) {
+      releases.push(mountEmbeddedShell(document))
+      const terminalScope = scoped.inject(['sidebarRight', 'sidebarRightTabs'], remote => {
+        remote.effect(() => mountWorkspaceTerminal(remote, modes))
+      })
+      releases.push(() => terminalScope.dispose())
+    }
     // Existing owners keep their child declarations. SlotCore permits one declarer
     // per child; shadowing a seat must never re-declare the native sidebar's seats.
     releases.push(injectSlot(scoped, 'sidebar.brand.mark', () => scoped.slots.register({ name: 'sidebar.brand.mark', priority: -100 }, props => client ? client.brand(props.size) : createElement(SidebarMark, props))))

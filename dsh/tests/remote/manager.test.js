@@ -169,6 +169,31 @@ test('a failed source deployment never reads credentials or opens a tunnel', asy
 })
 
 const PROBE_OK = { code: 0, stdout: 'CANNBOT_SSH_OK\n', stderr: '', timedOut: false }
+
+test('bootstrap renews its idle timer only on progress and cleans its own attempt before retry', async () => {
+  const paths = setup('bootstrap-idle-retry'), controls = [], cleaned = []
+  let attempt, runs = 0
+  const manager = createManager({ ...paths, tunnel: fakeTunnel(), exec: async (_cmd, args, options) => {
+    const command = args.at(-1)
+    if (command.includes('echo CANNBOT_SSH_OK')) return PROBE_OK
+    if (command.includes('CANNBOT_STATE_DSH')) return { code: 0, stdout: '', stderr: '' }
+    if (command.startsWith('for pass')) { cleaned.push(command); return { code: 0 } }
+    if (++runs > 1) return BOOTSTRAP_OK
+    attempt = command.match(/CANNBOT_CONNECT_ATTEMPT='([\da-f-]+)'/)[1]
+    for (const [line, stderr] of [
+      ['CANNBOT_STEP=4/5 prepare node'], ['CANNBOT_STEP=4/5 prepare node'],
+      ['CANNBOT_DOWNLOAD_BYTES=200'], ['CANNBOT_DOWNLOAD_BYTES=200'], ['CANNBOT_DOWNLOAD_BYTES=100'],
+      ['CANNBOT_DOWNLOAD_BYTES=bad'], ['CANNBOT_DOWNLOAD_BYTES=999', true], ['CANNBOT_DOWNLOAD_BYTES=300'],
+    ]) controls.push(options.onLine(line, stderr))
+    return { code: -2, stdout: '', stderr: '', timedOut: true }
+  } })
+  const result = await manager.connect('npu-01')
+  assert.match(result.error, /15 分钟没有新进度/)
+  assert.deepEqual(controls, ['progress', undefined, 'progress', undefined, undefined, undefined, undefined, 'progress'])
+  assert.equal(cleaned.length, 1)
+  assert.ok(cleaned[0].includes('CANNBOT_CONNECT_ATTEMPT=' + attempt))
+  assert.equal((await manager.connect('npu-01')).ok, true)
+})
 test('inventory and workspace capability remain unavailable during deployment over a previous tunnel', async () => {
   const paths = setup('deploy-readiness'), tunnel = fakeTunnel()
   const { exec } = fakeExecFactory({ probe: PROBE_OK, bootstrap: BOOTSTRAP_OK })

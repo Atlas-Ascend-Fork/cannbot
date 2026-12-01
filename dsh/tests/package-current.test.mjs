@@ -11,12 +11,25 @@ import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { gunzipSync } from 'node:zlib'
+import { execFileSync } from 'node:child_process'
+import { createPackageArtifact } from '../tools/package-archive.mjs'
 import { packageCurrent } from '../tools/package.mjs'
 import { inside } from '../tools/build-bootstrap.mjs'
 
 
 const owner = resolve('.acceptance-package-current-tests')
 const put = async (root, path, text) => { const file = join(root, path); await mkdir(dirname(file), { recursive: true }); await writeFile(file, text) }
+test('a long UTF-8 workflow filename round-trips through standard tar', async t => {
+  await mkdir(owner, { recursive: true })
+  const root = await mkdtemp(join(owner, 'long-name-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const file = 'resources/' + '算子'.repeat(25) + '.md'
+  await put(root, 'package.json', JSON.stringify({ version: '1.0.0', files: ['resources'] }))
+  await put(root, file, 'long filename content')
+  const archive = join(root, 'workflow.tgz')
+  await writeFile(archive, createPackageArtifact(root).bytes)
+  assert.equal(execFileSync('tar', ['-xOf', archive, 'package/' + file], { encoding: 'utf8' }), 'long filename content')
+})
 async function fixture(t) {
   await mkdir(owner, { recursive: true })
   const base = await mkdtemp(join(owner, 'case-')), root = join(base, 'dsh')

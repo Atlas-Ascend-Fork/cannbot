@@ -122,12 +122,13 @@ export function WorkspaceActions({ workspace, allWorkspaces, run, disabled, read
 
 function SwitchWorkflow({ workspace, endpoint, platform, close, readback }: { workspace: SidebarWorkspace; endpoint?: string; platform?: string; close(): void; readback?: SidebarReadback }) {
   const [pluginId, setPluginId] = useState(''), [running, setRunning] = useState(false), [error, setError] = useState(''), [committed, setCommitted] = useState(false)
-  const refresh = async () => { try { await readback?.refresh(); close() } catch { setError('工作流已切换，列表刷新失败。请刷新列表，无需再次切换。') } }
-  return <><Modal open closeLabel="关闭" title="切换工作流" description="同一工作区只能激活一个工作流。切换成功后，之前的会话永久冻结为只读；即使切回原工作流，也需新建会话。项目代码保留。" onClose={() => { if (!running) close() }} footer={<><Button variant="outline" disabled={running} onClick={close}>取消</Button><Button variant="outline" disabled={running || (!committed && (!pluginId || pluginId === workspace.pluginId))} onClick={() => committed ? void refresh() : setRunning(true)}>{committed ? '刷新列表' : '切换并冻结旧会话'}</Button></>}>
-    <label className="cb-create-field">工作流<select aria-label="工作流" value={pluginId} disabled={running || committed} onChange={event => setPluginId(event.target.value)}><option value="" disabled>选择一个工作流</option><option value="general">空白工作区：不安装工作流</option>{WORKFLOWS.map(flow => <option key={flow.id} value={flow.id} disabled={!endpoint && platform !== 'linux'}>{flow.id}：{zh[flow.description]}</option>)}</select></label>
+  const refresh = async () => { try { await readback?.refresh(); close() } catch { setRunning(false); setError('工作流已切换，列表刷新失败。请刷新列表，无需再次切换。') } }
+  if (running) return <InitializationDialog endpoint={endpoint} operation={{ action: 'switch-workflow', workspaceId: workspace.workspaceId, pluginId }} close={() => setRunning(false)} complete={() => { setCommitted(true); void refresh() }} />
+  return <Modal open closeLabel="关闭" title="切换工作流" description="同一工作区只能激活一个工作流。切换成功后，之前的会话永久冻结为只读；即使切回原工作流，也需新建会话。项目代码保留。" onClose={close} footer={<><Button variant="outline" onClick={close}>取消</Button><Button variant="outline" disabled={!committed && (!pluginId || pluginId === workspace.pluginId)} onClick={() => committed ? void refresh() : setRunning(true)}>{committed ? '刷新列表' : '切换并冻结旧会话'}</Button></>}>
+    <label className="cb-create-field">工作流<select aria-label="工作流" value={pluginId} disabled={committed} onChange={event => setPluginId(event.target.value)}><option value="" disabled>选择一个工作流</option><option value="general">空白工作区：不安装工作流</option>{WORKFLOWS.map(flow => <option key={flow.id} value={flow.id} disabled={!endpoint && platform !== 'linux'}>{flow.id}：{zh[flow.description]}</option>)}</select></label>
     {!endpoint && platform !== 'linux' && <p>工作流需要 Linux 环境，Windows 和 macOS 本机只支持空白工作区。</p>}
     {error && <p role="alert">{error}</p>}
-  </Modal>{running && <InitializationDialog endpoint={endpoint} operation={{ action: 'switch-workflow', workspaceId: workspace.workspaceId, pluginId }} close={() => setRunning(false)} complete={() => { setRunning(false); setCommitted(true); void refresh() }} />}</>
+  </Modal>
 }
 
 interface Activity { kind: string; items?: { id: string; label?: string }[] }

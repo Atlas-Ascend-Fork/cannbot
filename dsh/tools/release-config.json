@@ -5,7 +5,8 @@
   "documentPageBaseUrl": "https://gitcode.com/cann/cannbot/blob/master/dsh/legal/",
   "hosts": {
     "win32-x64": {
-      "version": "0.2.2-rc.2",
+      "version": "0.2.2-rc.5",
+      "unattendedVersions": ["0.2.2-rc.5"],
       "url": "https://download.deepseek.com/desktop/dsh-latest-windows-x64.exe"
     },
     "linux-x64": { "version": "0.2.2-rc.2" },

@@ -70,7 +70,8 @@ export function WorkspaceForm({ modes, workflows, close, location }: WorkspaceFo
     } catch (reason) { if (!controller.signal.aborted && alive.current) setError(reason instanceof Error ? reason.message : '无法读取目录。') }
     finally { if (!controller.signal.aborted && alive.current) setLoading(false) }
   }
-  useEffect(() => { alive.current = true; dialog.current?.showModal(); return () => { alive.current = false; reading.current?.abort(); clearTimeout(typing.current) } }, [])
+  useEffect(() => { alive.current = true; return () => { alive.current = false; reading.current?.abort(); clearTimeout(typing.current) } }, [])
+  useEffect(() => { if (!initialization) dialog.current?.showModal() }, [initialization])
   useEffect(() => {
     reading.current?.abort(); clearTimeout(typing.current); setBrowseOpen(false); setListing(undefined); setParent(connected && remoteLocation ? '/' : ''); setError(''); setLoading(false)
     if (connected) void browse()
@@ -110,6 +111,14 @@ export function WorkspaceForm({ modes, workflows, close, location }: WorkspaceFo
     } catch (reason) { if (alive.current) setError(reason instanceof Error ? reason.message : '创建未完成，请重试。') }
     finally { if (alive.current && !workflowNotice) setSaving(false) }
   }
+  if (initialization) return <InitializationDialog operation={initialization} endpoint={location?.endpoint} close={() => { setInitialization(undefined); setSaving(false) }} complete={value => {
+    const { workspace } = value as { workspace: CANNBotWorkspace }
+    if (location?.onCreated) {
+      void location.onCreated(workspace, true).catch(() => {
+        if (alive.current) { setInitialization(undefined); setSaving(false); setError('工作区已创建，请从侧边栏重新打开。') }
+      })
+    } else { modes.enterCreatedWorkspace(workspace); close() }
+  }} />
   return <dialog ref={dialog} className="cwb-directory cb-create-workspace" aria-label="创建工作区" onCancel={event => { event.preventDefault(); if (!saving && !location?.connecting) close() }}>
     <h2>创建工作区</h2>
     <label className="cb-create-field">工作流<select autoFocus aria-label="工作流" value={pluginId} required disabled={saving} onChange={event => chooseType(event.target.value)}><option value="" disabled>选择一个工作流</option><option value={GENERAL_WORKSPACE}>空白工作区：不安装工作流</option>{workflows.map(workflow => <option key={workflow.id} value={workflow.id}>{workflow.id}：{workflow.description?.trim() || zh[WORKFLOWS.find(item => item.id === workflow.id)?.description ?? 'flashDescription']}</option>)}</select></label>
@@ -137,12 +146,6 @@ export function WorkspaceForm({ modes, workflows, close, location }: WorkspaceFo
     {loading && !browseOpen && <p role="status">正在读取目录…</p>}
     <label className="cb-create-field">工作区名<input aria-label="工作区名" placeholder="新工作区名称" value={name} disabled={saving} onChange={event => setName(event.target.value)} /></label>
     {error && <p role="alert" className="cwb-error">{error}</p>}
-    {initialization && <InitializationDialog operation={initialization} endpoint={location?.endpoint} close={() => { setInitialization(undefined); setSaving(false) }} complete={value => {
-      const result = value as { workspace: CANNBotWorkspace }
-      setInitialization(undefined); setSaving(false)
-      if (location?.onCreated) void location.onCreated(result.workspace, true).catch(() => { if (alive.current) setError('工作区已创建，请从侧边栏重新打开。') })
-      else { modes.enterCreatedWorkspace(result.workspace); close() }
-    }} />}
     <footer><button type="button" className="cwb-text-button" disabled={saving} onClick={close}>取消</button><button type="button" className="cwb-primary" disabled={saving || loading || !connected || invalidName || !pluginId || !listing || parent !== listing.path} onClick={() => void create()}>{saving ? '正在创建…' : '创建工作区'}</button></footer>
   </dialog>
 }

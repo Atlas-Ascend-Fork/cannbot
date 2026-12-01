@@ -95,3 +95,18 @@ test('failed download leaves the existing profile and bundle links untouched', (
   assert.deepEqual(readFileSync(join(root, 'package.json')), before)
   assert.equal(existsSync(join(root, 'node_modules', ...WORKBENCH.split('/'))), false)
 })
+
+test('activates a prepared dependency tree offline and keeps working after the wizard removes its files', t => {
+  const profile = fixture(t)
+  const prepared = fixture(t)
+  official(prepared, WORKBENCH, { 'test-dep': '1' }, ARTIFACT.buildId)
+  const dependency = join(prepared, 'node_modules', 'test-dep')
+  mkdirSync(dependency)
+  writeFileSync(join(dependency, 'package.json'), '{"name":"test-dep","version":"1.0.0"}')
+  const install = () => { throw new Error('network must never run during activation') }
+  assert.throws(() => ensureWorkbench(profile, { prepared, install, artifact: { ...ARTIFACT, buildId: 'wrong' } }), /preparation/)
+  assert.equal(existsSync(join(profile, 'node_modules')), false)
+  ensureWorkbench(profile, { prepared, install })
+  rmSync(prepared, { recursive: true })
+  assert.equal(inspectWorkbench(profile)?.buildId, ARTIFACT.buildId)
+})

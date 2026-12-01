@@ -117,6 +117,15 @@
 @media (prefers-reduced-motion: reduce) { .cwb-card { transition: none; } }
 .cwb-directory { width: min(600px, calc(100vw - 40px)); max-height: 80vh; overflow: auto; border: 1px solid var(--cwb-border); border-radius: 12px; padding: 24px; color: var(--cwb-ink); background: var(--cwb-surface); }
 .cwb-directory::backdrop { background: rgb(0 0 0 / 35%); }
+.cwb-directory.cb-initialization {
+  --cwb-surface: var(--dsw-alias-bg-layer-1, Canvas);
+  --cwb-ink: var(--dsw-alias-label-primary, CanvasText);
+  --cwb-muted: var(--dsw-alias-label-secondary, GrayText);
+  --cwb-border: var(--dsw-alias-border-l2, ButtonBorder);
+  box-sizing: border-box; width: min(790px, 95vw); max-height: 90vh;
+}
+.cb-initialization header { display: flex; align-items: baseline; justify-content: space-between; }
+.cb-initialization-terminal { padding: 8px; overflow: auto; border-radius: 8px; background: #181818; }
 .cwb-directory h2 { margin: 0 0 12px; font-size: 20px; }
 .cwb-directory p { color: var(--cwb-muted); font-size: 13px; }
 .cwb-directory form { display: flex; gap: 8px; }

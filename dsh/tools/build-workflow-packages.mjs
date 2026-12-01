@@ -24,10 +24,11 @@ const source = resolve(options.source ?? join(root, '..'))
 const temporary = mkdtempSync(join(tmpdir(), 'cannbot-workflows-'))
 process.on('exit', () => rmSync(temporary, { recursive: true, force: true }))
 const assets = join(temporary, 'official')
-const built = spawnSync(process.execPath, [join(root, 'tools/materialize-workflows.mjs'), source, assets], { stdio: 'inherit' })
+const defaultsFile = resolve(options.defaults ?? join(root, 'workflow-defaults.json'))
+const built = spawnSync(process.execPath, [join(root, 'tools/materialize-workflows.mjs'), source, assets, defaultsFile], { stdio: 'inherit' })
 if (built.status !== 0) process.exit(built.status ?? 1)
 const catalog = JSON.parse(readFileSync(join(assets, 'catalog.json'), 'utf8'))
-const defaults = JSON.parse(readFileSync(resolve(options.defaults ?? join(root, 'workflow-defaults.json')), 'utf8'))
+const defaults = JSON.parse(readFileSync(defaultsFile, 'utf8'))
 // workflow-defaults.json is the source of truth for which workflows this build ships:
 // workflows absent from it are neither packaged nor listed in the catalog.
 const shipped = new Set(defaults.workflows.map(item => item.id))

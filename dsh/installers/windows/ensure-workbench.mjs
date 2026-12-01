@@ -8,7 +8,7 @@
 
 // Install the official workbench in an isolated store inside the desktop profile.
 // The profile's existing dependency tree is never passed to npm/pnpm install.
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync, renameSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, renameSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve, delimiter, relative, isAbsolute, sep } from 'node:path'
 import { homedir } from 'node:os'
@@ -77,21 +77,39 @@ export function packageManager(execPath = process.execPath) {
   throw new Error('Cannot find npm/pnpm. Launch DSH once to prepare its runtime, or install Node.js with npm.')
 }
 
-function installOfficial(store, archive) {
-  const manager = packageManager()
+function installOfficial(store, archive, manager = packageManager()) {
   const registry = 'https://registry.npmjs.org/'
   const args = manager.kind === 'npm'
-    ? ['install', '--prefix', store, '--ignore-scripts', '--legacy-peer-deps', '--omit=dev', '--no-audit', '--no-fund', '--save-exact', `--registry=${registry}`, archive]
+    ? ['install', '--prefix', store, '--ignore-scripts', '--legacy-peer-deps', '--omit=dev', '--no-audit', '--no-fund', '--no-update-notifier', '--install-strategy=hoisted', '--save-exact', `--registry=${registry}`, archive]
     : ['--dir', store, 'add', '--ignore-scripts', '--config.auto-install-peers=false', '--prod', '--save-exact', `--registry=${registry}`, archive]
   const result = spawnSync(process.execPath, [manager.cli, ...args], {
-    stdio: 'inherit', windowsHide: true,
+    cwd: store, stdio: 'inherit', windowsHide: true,
     env: { ...process.env, PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH || ''}` },
   })
   if (result.error) throw result.error
   if (result.status !== 0) throw new Error(`Official CANNBot installation failed (exit ${result.status}). Existing profile was not changed.`)
 }
 
-export function ensureWorkbench(profilePath, { install = installOfficial, artifact } = {}) {
+function matchesRelease(staged, artifact) {
+  return staged?.edition === 'client' && staged.buildId === artifact.buildId && (!artifact.version || staged.coreVersion === artifact.version)
+}
+
+// Stage a relocatable npm tree in the wizard's temporary directory. npm on
+// Windows creates relative command shims. No profile path is used here.
+export function prepareWorkbench(stage, archive, artifact, npmCli) {
+  if (existsSync(join(stage, 'package.json')) && matchesRelease(inspectWorkbench(stage), artifact) && existsSync(join(stage, 'ready'))) return
+  const temporary = mkdtempSync(join(dirname(stage), 'preparing-'))
+  try {
+    writeFileSync(join(temporary, 'package.json'), JSON.stringify({ name: 'cannbot-workbench-runtime', private: true }))
+    installOfficial(temporary, archive, { kind: 'npm', cli: npmCli })
+    if (!matchesRelease(inspectWorkbench(temporary), artifact)) throw new Error('Downloaded workbench or dependencies are incomplete.')
+    writeFileSync(join(temporary, 'ready'), artifact.buildId)
+    if (existsSync(stage)) rmSync(stage, { recursive: true })
+    renameSync(temporary, stage)
+  } finally { rmSync(temporary, { recursive: true, force: true }) }
+}
+
+export function ensureWorkbench(profilePath, { install = installOfficial, artifact, prepared } = {}) {
   if (!/^[a-z0-9][a-z0-9._-]{0,127}$/i.test(artifact.buildId || '')) throw new Error('Invalid CANNBot build identifier')
   const profile = realpathSync(profilePath)
   const store = join(profile, '.cannbot-workbench', artifact.buildId)
@@ -100,15 +118,27 @@ export function ensureWorkbench(profilePath, { install = installOfficial, artifa
   const within = path => { const part = relative(profile, realpathSync(path)); return part !== '..' && !part.startsWith('..' + sep) && !isAbsolute(part) }
   if (!within(store)) throw new Error('CANNBot build store escaped the desktop profile')
   const archive = join(store, 'source.tgz')
-  if (!existsSync(join(store, 'complete.json'))) {
+  const complete = join(store, 'complete.json')
+  if (!existsSync(complete) || (prepared && !matchesRelease(inspectWorkbench(store), artifact))) {
     writeFileSync(archive, artifact.bytes)
     writeFileSync(join(store, 'package.json'), JSON.stringify({ name: 'cannbot-workbench-runtime', private: true }), 'utf8')
-    install(store, archive)
-    if (!inspectWorkbench(store)) throw new Error('Current CANNBot build or its dependencies are incomplete; profile was not changed.')
-    writeFileSync(join(store, 'complete.json'), JSON.stringify({ buildId: artifact.buildId }), 'utf8')
+    if (prepared) {
+      if (!matchesRelease(inspectWorkbench(prepared), artifact)) throw new Error('Run preparation again.')
+      const temp = mkdtempSync(join(store, 'incoming-'))
+      try {
+        cpSync(join(prepared, 'node_modules'), join(temp, 'node_modules'), { recursive: true })
+        const modules = join(store, 'node_modules')
+        const previous = join(temp, 'previous')
+        if (existsSync(modules)) renameSync(modules, previous)
+        try { renameSync(join(temp, 'node_modules'), modules) }
+        catch (error) { if (existsSync(previous)) renameSync(previous, modules); throw error }
+      } finally { rmSync(temp, { recursive: true, force: true }) }
+    } else install(store, archive)
+    if (!matchesRelease(inspectWorkbench(store), artifact)) throw new Error('Current CANNBot build or its dependencies are incomplete; profile was not changed.')
+    writeFileSync(complete, JSON.stringify({ buildId: artifact.buildId }), 'utf8')
   }
   const staged = inspectWorkbench(store)
-  if (!staged || (artifact.version && staged.coreVersion !== artifact.version) || (artifact.buildId && (staged.buildId !== artifact.buildId || staged.edition !== 'client'))) throw new Error('Current CANNBot build is incomplete; remove its incomplete store and retry.')
+  if (!matchesRelease(staged, artifact)) throw new Error('Current CANNBot build is incomplete; remove its incomplete store and retry.')
   const target = packageDirectory(profile, WORKBENCH)
   const actual = realpathSync(staged.directory)
   try { if (realpathSync(target) === actual) return { ...staged, directory: target, reused: true, buildId: artifact.buildId } } catch {}
@@ -126,12 +156,16 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const profile = process.argv[2]
     if (!profile) throw new Error('Usage: node ensure-workbench.mjs <desktop-profile> [--check]')
     let result
-    if (process.argv.includes('--check')) result = inspectWorkbench(profile)
+    if (profile === '--prepare') {
+      const [stage, archive, version, buildId, npmCli] = process.argv.slice(3)
+      prepareWorkbench(stage, archive, { version, buildId }, npmCli)
+      result = inspectWorkbench(stage)
+    } else if (process.argv.includes('--check')) result = inspectWorkbench(profile)
     else {
-      const [archive, version, buildId] = process.argv.slice(3)
+      const [archive, version, buildId, prepared] = process.argv.slice(3)
       const bytes = readFileSync(archive)
       if (!version || !buildId) throw new Error('Missing CANNBot release identity')
-      result = ensureWorkbench(profile, { artifact: { bytes, version, buildId } })
+      result = ensureWorkbench(profile, { artifact: { bytes, version, buildId }, prepared })
     }
     // Windows PowerShell 5.1 decodes native stdout using the system code page.
     // Keep this machine-readable record ASCII even for Chinese profile paths.

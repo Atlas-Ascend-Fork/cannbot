@@ -32,6 +32,3 @@
 .cann-add-server button:disabled{cursor:default;opacity:.5}
 .cann-add-server .cann-password-identity{overflow-wrap:anywhere;white-space:pre-wrap}
 .cann-add-server button:focus-visible,.cann-add-field input:focus-visible{outline:2px solid var(--dsw-focus-ring-color);outline-offset:2px}
-.cb-initialization { width: min(790px, 95vw); height: 485px; max-height: 90vh; }
-.cb-initialization header { display: flex; align-items: center; justify-content: space-between; }
-.cb-initialization-terminal { height: 325px; background: #181818; padding: 8px; overflow: auto; border-radius: 8px; }

@@ -48,14 +48,13 @@ foreach ($statement in $ast.EndBlock.Statements) {
 function Find-Dsh { return 'D:\Fixture\DeepSeek Harness.exe' }
 function Get-UninstallEntries { return @() }
 function Get-InstalledVersion { return '' }
-function Stop-DshIfRunning { throw 'Check must never close DSH' }
+function Assert-Environment { throw 'Check must not run preparation' }
 function Download-Installer { throw 'Check must never download' }
 function Install-Dsh { throw 'Check must never install DSH' }
 function Ensure-Profile { throw 'Check must never create a profile' }
 $Check = $true; $Upgrade = $false
 $profilePkg = $env:CANNBOT_CHECK_PROFILE
 $provisionScript = $env:CANNBOT_CHECK_PROVISION
-$installerUrl = 'https://example.invalid/never-requested'
 $source = [IO.File]::ReadAllText($env:CANNBOT_CHECK_INSTALLER)
 $main = $source.Substring($source.IndexOf('# ---------------------------------------------------------------- main'))
 Invoke-Expression $main

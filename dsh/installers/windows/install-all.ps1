@@ -19,6 +19,7 @@ param(
     [switch]$Check,
     [switch]$Upgrade,
     [switch]$DisclosureAccepted,
+    [ValidateSet('Prepare','Apply','Both')][string]$Action = 'Both',
     [string]$ProgressPath = '',
     [string]$InstallDirectory = '',
     [string]$InspectPath = ''
@@ -27,13 +28,11 @@ param(
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $provisionScript = Join-Path $repoRoot 'installers\windows\provision.ps1'
-$installerUrl = 'https://download.deepseek.com/desktop/dsh-latest-windows-x64.exe'
 $dshHome = if ($env:DSH_HOME -and $env:DSH_HOME.Trim()) { $env:DSH_HOME.Trim() } else { Join-Path $env:USERPROFILE '.dsh' }
 $profilePkg = Join-Path $dshHome 'profiles\desktop\package.json'
 $appProcessName = 'DeepSeek Harness'
 
 function Say([string]$text, [string]$color = 'Gray') { Write-Host $text -ForegroundColor $color }
-function Step([string]$text) { Write-Host ''; Write-Host "== $text" -ForegroundColor Cyan }
 
 # The UI observes structured state, not localized console output. A same-folder
 # rename publishes a complete snapshot; readers can retry while Windows locks it.
@@ -152,86 +151,84 @@ function Get-InstalledVersion($uninstallEntry) {
     return ''
 }
 
-function Stop-DshIfRunning {
-    param([string]$ExecutablePath, [int]$GracePeriodSeconds = 3, [int]$ChildExitSeconds = 15)
+# npm packages can contain paths beyond MAX_PATH on Windows PowerShell 5.1.
+function Get-LongFileSystemPath([string]$Path) {
+    if ($Path.StartsWith('\\?\')) { return $Path }
+    if ($Path.StartsWith('\\')) { return '\\?\UNC\' + $Path.Substring(2) }
+    return '\\?\' + $Path
+}
 
-    # A renderer has the same executable name as Electron's main process.
-    # Killing these by name can make the live main process report a crash.
-    # First request normal closure. DSH normally hides its window to the tray,
-    # so remember the real main process before its window handle disappears.
-    # Stop only that verified process; the Host handles IPC disconnect itself.
-    if (-not $ExecutablePath) {
-        if (Get-Process -Name $appProcessName -ErrorAction SilentlyContinue) {
-            Say '  Cannot identify the running DSH installation. Quit DSH completely and retry.' Yellow
-            return $false
-        }
-        return $true
-    }
-    $expectedPath = [IO.Path]::GetFullPath($ExecutablePath)
-    function Get-TargetDshProcesses {
-        foreach ($candidate in @(Get-Process -Name $appProcessName -ErrorAction SilentlyContinue)) {
-            if ($candidate.HasExited) { continue }
-            $path = $candidate.Path
-            if (-not $path) {
-                if ($candidate.HasExited) { continue }
-                throw 'Cannot verify the path of a running DSH process.'
-            }
-            if ([IO.Path]::GetFullPath($path).Equals($expectedPath, [StringComparison]::OrdinalIgnoreCase)) {
-                $candidate
-            }
-        }
-    }
+function Assert-DshClosed {
+    if (Get-Process -Name $appProcessName -ErrorAction SilentlyContinue) { throw 'DSH_RUNNING' }
+}
 
+# Probe the nearest existing parent; preparation must not create the profile
+# or program directory. An existing file along the path is an obstruction.
+function Assert-WritableDirectory([string]$Path) {
+    $target = [IO.Path]::GetFullPath($Path)
+    $parent = $target
+    while (-not [IO.Directory]::Exists($parent)) {
+        if ([IO.File]::Exists($parent)) { throw "A file occupies the required directory: $parent" }
+        $parent = [IO.Path]::GetDirectoryName($parent)
+        if (-not $parent) { throw "Drive is unavailable: $Path" }
+    }
+    $probe = Join-Path $parent ('.cannbot-write-' + [Guid]::NewGuid().ToString('N'))
+    # A parent can permit creation of subdirectories without allowing files
+    # directly in the parent. Probe the same operation that setup will use.
+    $newDirectory = $null
     try {
-        $procs = @(Get-TargetDshProcesses)
-        if (-not $procs.Count) { return $true }
-        $mainProcesses = @()
-        foreach ($p in $procs) {
-            if ($p.MainWindowHandle -ne [IntPtr]::Zero) {
-                $mainProcesses += [pscustomobject]@{ Id = $p.Id; StartTime = $p.StartTime }
-            }
+        if ($parent -ne $target) {
+            [void][IO.Directory]::CreateDirectory($probe)
+            $newDirectory = $probe
+            $probe = Join-Path $newDirectory 'write'
         }
-        Say '  DeepSeek Harness is running. Requesting a normal shutdown ...' Yellow
-        foreach ($p in $procs) {
-            if ($p.MainWindowHandle -ne [IntPtr]::Zero) {
-                try { [void]$p.CloseMainWindow() } catch { }
-            }
-        }
-        $deadline = (Get-Date).AddSeconds($GracePeriodSeconds)
-        do {
-            if (-not @(Get-TargetDshProcesses).Count) { return $true }
-            if ((Get-Date) -ge $deadline) { break }
-            Start-Sleep -Milliseconds 250
-        } while ($true)
-
-        if (-not $mainProcesses.Count) {
-            Say '  No main-window process was identified; refusing to stop background processes.' Yellow
-            return $false
-        }
-        foreach ($main in $mainProcesses) {
-            $current = Get-Process -Id $main.Id -ErrorAction SilentlyContinue
-            if (-not $current -or $current.HasExited) { continue }
-            # A PID may have been reused while the application was closing.
-            if (-not $current.Path -or
-                -not [IO.Path]::GetFullPath($current.Path).Equals($expectedPath, [StringComparison]::OrdinalIgnoreCase) -or
-                $current.StartTime -ne $main.StartTime) {
-                Say '  The recorded main process changed identity; refusing to stop it.' Yellow
-                return $false
-            }
-            Say "  Closing verified DSH main process $($main.Id); waiting for its background processes ..." Yellow
-            Stop-Process -Id $main.Id -Force -ErrorAction Stop
-        }
-        $deadline = (Get-Date).AddSeconds($ChildExitSeconds)
-        do {
-            if (-not @(Get-TargetDshProcesses).Count) { return $true }
-            if ((Get-Date) -ge $deadline) { break }
-            Start-Sleep -Milliseconds 250
-        } while ($true)
-    } catch {
-        Say "  Cannot verify DSH has exited: $($_.Exception.Message)" Yellow
+        $stream = [IO.File]::Open($probe, 'CreateNew', 'Write', 'None')
+        try { $stream.Dispose() } finally { [IO.File]::Delete($probe) }
+    } catch [UnauthorizedAccessException] {
+        Write-Warning "Access denied while checking directory: $target"
+        # whoami emits integrity SIDs independently of the Windows UI language.
+        $groups = & "$env:SystemRoot\System32\whoami.exe" /groups /fo csv /nh
+        if ($groups -match '"S-1-16-(0|4096)"') { throw 'LOW_INTEGRITY' }
+        throw
+    } finally {
+        if ($newDirectory) { [IO.Directory]::Delete($newDirectory) }
     }
-    Say '  DSH background processes are still running. Quit DSH completely and retry; background processes were not force-killed.' Yellow
-    return $false
+}
+
+function Assert-Environment([string]$Executable) {
+    Report-Setup 'detect'
+    Assert-DshClosed
+    if (-not [Environment]::Is64BitOperatingSystem) { throw 'WINDOWS_X64' }
+    Report-Setup 'directory'
+    if ((-not $Executable -or $Upgrade) -and $InstallDirectory) {
+        Assert-InstallDirectory $InstallDirectory
+        Assert-WritableDirectory $InstallDirectory
+    }
+    $profileDirectory = Split-Path -Parent $profilePkg
+    Report-Setup 'profile-directory'
+    foreach ($relative in @('.', '.cannbot-workbench', 'node_modules\@cannbot-plugin')) {
+        Assert-WritableDirectory (Join-Path $profileDirectory $relative)
+    }
+    if (Test-Path -LiteralPath $profilePkg) {
+        Report-Setup 'profile-check'
+        $profileData = Get-Content -Raw -Encoding UTF8 -LiteralPath $profilePkg | ConvertFrom-Json
+        if ($profileData -isnot [PSCustomObject]) { throw 'Invalid desktop profile JSON.' }
+        $stream = [IO.File]::Open($profilePkg, 'Open', 'ReadWrite', 'Read')
+        $stream.Dispose()
+    }
+    if ($Executable -and -not $Upgrade) { Assert-HostVersion $Executable }
+}
+
+function Assert-HostVersion([string]$Executable) {
+    Report-Setup 'version'
+    $entry = Get-UninstallEntries | Where-Object {
+        ($_.DisplayIcon -and $_.DisplayIcon.Trim('"') -eq $Executable) -or
+        ($_.InstallLocation -and $_.InstallLocation.TrimEnd('\') -eq (Split-Path -Parent $Executable))
+    } | Select-Object -First 1
+    $version = Get-InstalledVersion $entry
+    if (-not $version) { $version = (Get-Item -LiteralPath $Executable).VersionInfo.ProductVersion }
+    & $releaseScript -Action host-version -DshExecutable $Executable -HostVersion $version
+    if ($LASTEXITCODE -ne 0) { throw 'INCOMPATIBLE_DSH' }
 }
 
 function Download-Installer {
@@ -245,25 +242,59 @@ function Download-Installer {
     return $target
 }
 
+function Invoke-OfficialInstaller([string]$Path, [string]$Arguments) {
+    $start = [Diagnostics.ProcessStartInfo]::new($Path, $Arguments)
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        # Start-Process -Wait also waits for the desktop app launched by the wizard.
+        $process.WaitForExit()
+        return $process.ExitCode
+    } finally { $process.Dispose() }
+}
+
 function Install-Dsh([string]$installerPath) {
     Assert-DownloadActive
-    Report-Setup 'install'
-    Say '  Please complete the official installer. Review and confirm any agreements yourself.' Gray
+    $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($installerPath).ProductVersion
+    # Older feeds omit unattendedVersions. This release has no separate consent page.
+    $reviewed = $officialHost.unattendedVersions
+    if ($null -eq $reviewed) { $reviewed = @('0.2.2-rc.5') }
+    $arguments = @()
+    if ($version -and $version -in $reviewed) {
+        $arguments += '/S'
+        Report-Setup 'install'
+        Say "  installing DeepSeek Harness $version in the background" Gray
+    } else {
+        Report-Setup 'host-wizard'
+        Say "  opening the official installer for $version for any required user confirmation" Gray
+    }
     # NSIS requires /D= to be the last argument, without quotes even with spaces.
-    # Keep the official wizard interactive so only the user accepts its terms.
-    $start = @{ FilePath = $installerPath; PassThru = $true; Wait = $true }
     if ($InstallDirectory) {
         Assert-InstallDirectory $InstallDirectory
-        $start.ArgumentList = '/D=' + $InstallDirectory
+        $arguments += '/D=' + $InstallDirectory
     }
-    $proc = Start-Process @start
-    Say "  installer exit code: $($proc.ExitCode)" DarkGray
-    if ($proc.ExitCode -notin @(0, 3010)) { throw "Official installer was cancelled or failed (exit $($proc.ExitCode))." }
-    Start-Sleep -Seconds 3
-    $exe = Find-Dsh
-    if ($exe) { return $exe }
-
+    $exitCode = Invoke-OfficialInstaller $installerPath ($arguments -join ' ')
+    Say "  installer exit code: $exitCode" DarkGray
+    if ($exitCode -notin @(0, 3010)) { throw "Official installer was cancelled or failed (exit $exitCode)." }
+    Report-Setup 'host-check'
+    if ($InstallDirectory) {
+        $expected = Join-Path $InstallDirectory 'DeepSeek Harness.exe'
+        if (-not [IO.File]::Exists($expected)) { throw "Host executable missing from selected folder: $expected" }
+        return $expected
+    }
     return (Find-Dsh)
+}
+
+function Wait-ForInstalledDshToClose {
+    if (-not (Get-Process -Name $appProcessName -ErrorAction SilentlyContinue)) { return }
+    Report-Setup 'host-open'
+    Say '  DeepSeek Harness is open. Save your work and quit it from the tray. Setup will resume automatically.'
+    do {
+        Assert-DownloadActive
+        Start-Sleep -Milliseconds 400
+    } while (Get-Process -Name $appProcessName -ErrorAction SilentlyContinue)
+    Assert-DownloadActive
 }
 
 function Assert-InstallDirectory([string]$Path) {
@@ -322,89 +353,71 @@ if ($InspectPath) {
     [IO.File]::WriteAllText($InspectPath, "[setup]`r`nexecutable=$detected`r`n", [Text.Encoding]::Unicode)
     return
 }
-if ($InstallDirectory) { Assert-InstallDirectory $InstallDirectory }
-if (-not $Check) {
-    if (-not $DisclosureAccepted) { throw 'Open the CANNBot setup wizard to review the release agreements.' }
-    Report-Setup 'plugin'
-    $releaseDir = Join-Path $repoRoot 'release'
-    & (Join-Path $PSScriptRoot 'release.ps1') -Action download -DshExecutable (Find-Dsh)
-    $release = Get-Content -LiteralPath (Join-Path $releaseDir 'manifest.json') -Encoding UTF8 -Raw | ConvertFrom-Json
-    $officialHost = $release.hosts.'win32-x64'
-}
-Say '=============================================='
-Say ' CANNBot DSH - one-click installer'
-Say '=============================================='
-
-Step '1/4 detect DeepSeek Harness'
-Report-Setup 'detect'
-$entries = Get-UninstallEntries
 $dshExe = Find-Dsh
-if ($dshExe) {
-    $version = Get-InstalledVersion ($entries | Select-Object -First 1)
-    Say "  installed: $dshExe" Green
-    if ($version) { Say "  version:   $version" DarkGray }
-} else {
-    Say '  not installed' Yellow
-}
-
-Step '2/4 install DeepSeek Harness'
-if ($dshExe -and -not $Upgrade) {
-    Say '  skipped (already installed; use -Upgrade to reinstall)' Green
-} elseif ($Check) {
-    Say '  WOULD download and install:' Yellow
-    Say "  $installerUrl" DarkGray
-} else {
-    if (-not (Stop-DshIfRunning -ExecutablePath $dshExe)) { throw 'cannot close the running DeepSeek Harness; quit it and run again' }
-    $installer = Download-Installer
-    try { $dshExe = Install-Dsh $installer } finally { Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue }
-    if (-not $dshExe) { throw 'DeepSeek Harness installation could not be verified' }
-    Say "  installed: $dshExe" Green
-}
-
-if ($dshExe -and -not $Check) {
-    $detectedVersion = Get-InstalledVersion (Get-UninstallEntries | Select-Object -First 1)
-    if (-not $detectedVersion) { $detectedVersion = (Get-Item -LiteralPath $dshExe).VersionInfo.ProductVersion }
-    & (Join-Path $PSScriptRoot 'release.ps1') -Action host-version -DshExecutable $dshExe -HostVersion $detectedVersion
-}
-Step '3/4 ensure the DSH profile exists'
-Report-Setup 'profile'
-if (Test-Path -LiteralPath $profilePkg) {
-    Say '  profile present' Green
-} elseif ($Check) {
-    Say '  WOULD create the DSH profile in the background' Yellow
-} elseif ($dshExe) {
-    if (-not (Ensure-Profile $dshExe)) {
-        throw 'DSH profile could not be created; check directory permissions and retry'
-    }
-    Say '  profile created' Green
-}
-
-Step '4/4 install the current CANNBot workbench with remote support'
-Report-Setup 'plugin'
 if ($Check) {
     $checkCode = Invoke-CannbotCheck -ProfilePackage $profilePkg -ProvisionScript $provisionScript -DshExecutable $dshExe
-    if (-not $dshExe) {
-        Say '  DSH is not installed. Run the installer without -Check.' Yellow
-        if ($checkCode -eq 0) { $checkCode = 1 }
-    }
-    if ($checkCode -ne 0) { exit $checkCode }
+    if (-not $dshExe -or $checkCode -ne 0) { exit 1 }
     Say '  CHECK PASSED - DSH and the CANNBot profile are ready.' Green
     return
-} else {
-    if (-not (Test-Path -LiteralPath $provisionScript)) { throw "missing $provisionScript" }
-    if (-not (Stop-DshIfRunning -ExecutablePath $dshExe)) { throw 'cannot close DeepSeek Harness; quit it and run again' }
-    $provisionArguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $provisionScript)
-    $provisionArguments += @('-DshExecutable', $dshExe)
-    $provisionArguments += @('-PluginArchive', (Join-Path $releaseDir 'client.tgz'), '-PluginVersion', $release.version, '-BuildId', $release.buildId)
-    & powershell @provisionArguments
-    if ($LASTEXITCODE -ne 0) { throw "plugin installation failed (exit $LASTEXITCODE)" }
 }
 
-Say ''
-Say '=========================================================='
-& (Join-Path $PSScriptRoot 'release.ps1') -Action receipt -DshExecutable $dshExe -HostVersion (Split-Path -Parent $profilePkg)
+if (-not $DisclosureAccepted) { throw 'Open the CANNBot setup wizard to review the release agreements.' }
+$releaseDir = Join-Path $repoRoot 'release'
+$releaseScript = Join-Path $PSScriptRoot 'release.ps1'
+$release = Get-Content -LiteralPath (Join-Path $releaseDir 'manifest.json') -Encoding UTF8 -Raw | ConvertFrom-Json
+$officialHost = $release.hosts.'win32-x64'
+$planFile = Join-Path $releaseDir 'prepared.json'
+$installer = Join-Path $releaseDir 'official-dsh-setup.exe'
+$archive = Join-Path $releaseDir 'client.tgz'
+$stage = Join-Path $releaseDir 'workbench'
+
+Assert-Environment $dshExe
+if ($Action -ne 'Apply') {
+    if (Test-Path -LiteralPath $planFile) { [IO.File]::Delete($planFile) }
+    if ((-not $dshExe -or $Upgrade) -and -not [IO.File]::Exists($installer)) { $null = Download-Installer }
+    Report-Setup 'packages'
+    if (-not [IO.File]::Exists($archive)) {
+        & $releaseScript -Action download -DshExecutable $dshExe
+        if ($LASTEXITCODE -ne 0) { throw 'Client download failed.' }
+    }
+    & $releaseScript -Action stage -DshExecutable $dshExe
+    if ($LASTEXITCODE -ne 0) { throw 'Could not prepare the client dependencies.' }
+    Report-Setup 'measure'
+    $files = Get-ChildItem -LiteralPath (Get-LongFileSystemPath $stage) -File -Recurse -Force |
+        Measure-Object -Property Length -Sum
+    $archiveBytes = [IO.FileInfo]::new((Get-LongFileSystemPath $archive)).get_Length()
+    $requiredBytes = [long]$files.Sum + $archiveBytes
+    Report-Setup 'capacity'
+    $volume = [IO.Path]::GetPathRoot($profilePkg)
+    if ($volume -match '^[a-z]:') {
+        $availableBytes = [IO.DriveInfo]::new($volume).get_AvailableFreeSpace()
+        Say "  profile disk $volume - required $requiredBytes bytes, available $availableBytes bytes"
+        if ($availableBytes -lt $requiredBytes) { throw 'DISK_FULL' }
+    }
+    Assert-DshClosed
+    @{ buildId = $release.buildId; target = $InstallDirectory; executable = $dshExe; upgrade = [bool]$Upgrade } |
+        ConvertTo-Json | Set-Content -LiteralPath $planFile -Encoding UTF8
+    Report-Setup 'ready'
+    if ($Action -eq 'Prepare') { return }
+}
+
+$plan = Get-Content -LiteralPath $planFile -Raw -Encoding UTF8 | ConvertFrom-Json
+if ($plan.buildId -ne $release.buildId -or $plan.target -ne $InstallDirectory -or $plan.executable -ne $dshExe -or
+    $plan.upgrade -ne [bool]$Upgrade -or -not [IO.File]::Exists((Join-Path $stage 'ready')) -or -not [IO.File]::Exists($archive)) { throw 'PREPARE_AGAIN' }
+if (-not $dshExe -or $Upgrade) {
+    if (-not [IO.File]::Exists($installer)) { throw 'PREPARE_AGAIN' }
+    $dshExe = Install-Dsh $installer
+    if (-not $dshExe) { throw 'DeepSeek Harness installation could not be verified.' }
+    Assert-HostVersion $dshExe
+    Wait-ForInstalledDshToClose
+}
+# The user or the official installer may have opened DSH since preparation.
+Assert-DshClosed
+Report-Setup 'profile'
+if (-not (Ensure-Profile $dshExe)) { throw 'Cannot create the desktop profile.' }
+Report-Setup 'plugin'
+& powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $provisionScript -DshExecutable $dshExe -PluginArchive $archive -PluginVersion $release.version -BuildId $release.buildId -PreparedWorkbench $stage
+if ($LASTEXITCODE -ne 0) { Assert-DshClosed; throw 'Could not activate the prepared workbench.' }
+& $releaseScript -Action receipt -DshExecutable $dshExe -HostVersion (Split-Path -Parent $profilePkg)
+if ($LASTEXITCODE -ne 0) { throw 'Could not save the installation receipt.' }
 Report-Setup 'complete' -Executable $dshExe
-Say ' DONE - start DeepSeek Harness, then:'
-Say '   First launch opens the CANNBot workbench.'
-Say '   Choose a local workspace, or connect a server and expand its workspaces and sessions.'
-Say '=========================================================='

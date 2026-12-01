@@ -8,12 +8,13 @@
 
 // Small promise wrapper around child_process.spawn with timeout + streaming lines.
 import { spawn } from 'node:child_process'
+import { createInterface } from 'node:readline'
 
 /**
  * @param {string} command
  * @param {string[]} args
  * @param {{input?: string | Buffer, timeoutMs?: number, env?: NodeJS.ProcessEnv, cwd?: string,
- *          signal?: AbortSignal, onLine?: (line: string, fromStderr: boolean) => void | 'stop'}} [options]
+ *          signal?: AbortSignal, onLine?: (line: string, fromStderr: boolean) => void | 'stop' | 'progress'}} [options]
  * @returns {Promise<{code: number, stdout: string, stderr: string, timedOut: boolean}>}
  */
 export function run(command, args, options = {}) {
@@ -70,30 +71,21 @@ export function run(command, args, options = {}) {
     signal?.addEventListener('abort', abort, { once: true })
     if (signal?.aborted) { abort(); return }
 
-    const pump = (chunk, fromStderr) => {
-      if (!onLine) return
-      const text = chunk.toString('utf8')
-      for (const line of text.split(/\r?\n/)) {
-        if (!line) continue
-        // A caller may return 'stop' once it has seen its terminal marker: the
-        // remote daemon can legitimately keep the SSH channel open, and waiting
-        // for the channel to close would hang the one-click flow.
-        if (onLine(line, fromStderr) === 'stop') {
-          stoppedByCaller = true
-          try { child.kill() } catch { /* already gone */ }
-          return
-        }
+    child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk })
+    child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk })
+    if (onLine) {
+      for (const stream of [child.stdout, child.stderr]) {
+        createInterface({ input: stream, crlfDelay: Infinity }).on('line', line => {
+          if (!line || settled || stoppedByCaller) return
+          const action = onLine(line, stream === child.stderr)
+          if (action === 'progress') timer?.refresh()
+          if (action === 'stop') {
+            stoppedByCaller = true
+            try { child.kill() } catch { /* already gone */ }
+          }
+        })
       }
     }
-
-    child.stdout.on('data', (chunk) => {
-      stdout += chunk.toString('utf8')
-      pump(chunk, false)
-    })
-    child.stderr.on('data', (chunk) => {
-      stderr += chunk.toString('utf8')
-      pump(chunk, true)
-    })
     child.on('error', (error) => {
       stderr += String(error && error.message ? error.message : error)
       finish(-1, false)

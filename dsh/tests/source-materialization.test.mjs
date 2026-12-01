@@ -30,7 +30,8 @@ test('assembly reads current files and changed symlinks without a stored asset s
       write(`plugins-official/${id}/.claude-plugin/plugin.json`, JSON.stringify({ name: id }))
       write(`plugins-official/${id}/skills/${id}/SKILL.md`, `---\nname: ${id}\ndescription: source test\n---\noriginal\n`)
     }
-    write('plugins-official/ops-registry-invoke/skills/ops-registry-invoke/skills.json', JSON.stringify({ skills: { native: [], external: [] } }))
+    write('plugins-official/ops-registry-invoke/skills/ops-registry-invoke/skills.json', JSON.stringify({ skills: { native: [], external: ['tool-atc'] } }))
+    write('vendor/cannbot-skills/tools/tool-atc/SKILL.md', '---\nname: tool-atc\ndescription: tool category fixture\n---\n')
     write('harness/a/content.txt', 'old link target')
     write('harness/b/content.txt', 'new link target')
     write('script/LICENSE', 'installer license')
@@ -57,6 +58,7 @@ test('assembly reads current files and changed symlinks without a stored asset s
     assert.equal(readFileSync(join(root, 'second/ops-direct-invoke/reference/content.txt'), 'utf8'), 'new link target')
     assert.match(readFileSync(join(root, 'second/ops-direct-invoke/skills/ops-direct-invoke/SKILL.md'), 'utf8'), /changed without committing/)
     assert.equal(readFileSync(join(root, 'second/ops-direct-invoke/LICENSE'), 'utf8'), 'plugin license')
+    assert.match(readFileSync(join(root, 'second/ops-registry-invoke/skills/tool-atc/SKILL.md'), 'utf8'), /tool category fixture/)
     const builder = fileURLToPath(new URL('../tools/build-workflow-packages.mjs', import.meta.url))
     const output = join(root, 'reports')
     const defaults = join(root, 'defaults.json')
