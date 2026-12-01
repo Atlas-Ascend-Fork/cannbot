@@ -331,6 +331,7 @@ opencode 首次安装需一次性拉插件依赖（npm registry）。完全离�
 5. **验证**：cannbot-知识-被用 = differential A/B（抽掉 a 层 → 该 topic 在 B 不可解 → 证 a 真被用）+ provenance transcript。
 
 ### 10.1 实现状态（如实，随实现更新）
+
 | 设计项 | 设计 | 实现 | 测试 |
 |---|---|---|---|
 | 确定性流水线 FSM | ✅ §2 | ✅ bundle-orch（`engine/src/scripts/orchestrator` 随插件交付） | ✅ 单测全绿；PR #814 e2e 验证 |
