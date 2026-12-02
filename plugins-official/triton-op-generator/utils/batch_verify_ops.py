@@ -313,8 +313,10 @@ def _new_result(op, device):
         "device": device,
         "impl_file": op["impl_file"],
         "task_file": op["task_py"],
+        "prep_status": None,
         "ast_valid": None,
         "ast_regression_type": None,
+        "prep_error": "",
         "ast_reason": "",
         "verify_status": "NOT_RUN",
         "verify_total_cases": 0,
@@ -379,11 +381,10 @@ def _run_freeze(ctx: StageContext):
     ]
     rc, _stdout, stderr = run_command(cmd, timeout=120, cwd=ctx.work_dir, env=ctx.env)
     if rc != 0:
-        result["verify_status"] = "FREEZE_FAIL"
-        result["verify_error_summary"] = (
-            f"freeze_baseline.py 失败 (rc={rc}): {stderr[:300]}"
-        )
+        result["prep_status"] = "FREEZE_FAIL"
+        result["prep_error"] = f"freeze_baseline.py 失败 (rc={rc}): {stderr[:300]}"
         return False
+    result["prep_status"] = "PASS"
     return True
 
 
@@ -508,6 +509,55 @@ def _run_benchmark(ctx: StageContext, args):
         )
 
 
+def _record_stage_exception(result, stage, exc):
+    """按异常发生阶段写入对应状态与错误信息，避免把执行期异常误归为前置失败。"""
+    msg = f"{type(exc).__name__}: {exc}"
+    if stage == "ast":
+        result["ast_valid"] = False
+        result["ast_reason"] = msg
+        return
+    if stage == "verify":
+        result["verify_status"] = "ERROR"
+        result["verify_error_summary"] = msg
+        return
+    if stage == "benchmark":
+        result["benchmark_status"] = "FAIL"
+        result["benchmark_error"] = msg
+        return
+    result["prep_status"] = "ERROR"
+    result["prep_error"] = msg
+
+
+def _run_selected_stages(ctx: StageContext, args, stage_ref):
+    """按 args.stage_set 依次执行 ast / verify / benchmark。"""
+    op, result = ctx.op, ctx.result
+    if "ast" in args.stage_set:
+        stage_ref[0] = "ast"
+        _run_ast_check(ctx)
+
+    if result["ast_valid"] is False and args.stop_on_ast_fail:
+        if "verify" in args.stage_set:
+            result["verify_status"] = "SKIPPED_AST_FAIL"
+        return
+
+    if "verify" in args.stage_set:
+        stage_ref[0] = "verify"
+        non_compute = (
+            op["op_name"] in args.non_compute_ops
+            or str(op["op_num"]) in args.non_compute_ops
+        )
+        _run_verify(ctx, args.verify_timeout, non_compute)
+
+    if "benchmark" in args.stage_set:
+        # 精度未全过时不测速：benchmark.py 会拒绝，且此时的延时没有意义
+        verify_ok = result["verify_status"] == "PASS" or "verify" not in args.stage_set
+        if verify_ok:
+            stage_ref[0] = "benchmark"
+            _run_benchmark(ctx, args)
+        else:
+            result["benchmark_status"] = "SKIPPED_VERIFY_FAIL"
+
+
 def test_operator(op, device, args):
     """对单个算子执行 AST + 精度校验，返回结果 dict。"""
     result = _new_result(op, device)
@@ -519,6 +569,7 @@ def test_operator(op, device, args):
     env["ASCEND_RT_VISIBLE_DEVICES"] = str(device)
     env["ASCEND_DEVICE_ID"] = str(device)
 
+    stage_ref = ["prep"]
     try:
         _prepare_work_dir(op, work_dir)
         ctx = StageContext(
@@ -532,34 +583,10 @@ def test_operator(op, device, args):
         if not _run_freeze(ctx):
             return result
 
-        if "ast" in args.stage_set:
-            _run_ast_check(ctx)
-
-        ast_failed = result["ast_valid"] is False
-        if ast_failed and args.stop_on_ast_fail:
-            result["verify_status"] = "SKIPPED_AST_FAIL"
-            return result
-
-        if "verify" in args.stage_set:
-            non_compute = (
-                op["op_name"] in args.non_compute_ops
-                or str(op["op_num"]) in args.non_compute_ops
-            )
-            _run_verify(ctx, args.verify_timeout, non_compute)
-
-        if "benchmark" in args.stage_set:
-            # 精度未全过时不测速：benchmark.py 会拒绝，且此时的延时没有意义
-            verify_ok = (
-                result["verify_status"] == "PASS" or "verify" not in args.stage_set
-            )
-            if verify_ok:
-                _run_benchmark(ctx, args)
-            else:
-                result["benchmark_status"] = "SKIPPED_VERIFY_FAIL"
+        _run_selected_stages(ctx, args, stage_ref)
         return result
     except Exception as e:
-        result["verify_status"] = "ERROR"
-        result["verify_error_summary"] = f"{type(e).__name__}: {e}"
+        _record_stage_exception(result, stage_ref[0], e)
         return result
     finally:
         result["elapsed_seconds"] = round(time.time() - start_time, 1)
@@ -571,6 +598,7 @@ CSV_FIELDS = [
     "op_num",
     "op_name",
     "device",
+    "prep_status",
     "ast_valid",
     "ast_regression_type",
     "verify_status",
@@ -582,6 +610,7 @@ CSV_FIELDS = [
     "impl_avg_latency_ms",
     "framework_avg_latency_ms",
     "elapsed_seconds",
+    "prep_error",
     "ast_reason",
     "verify_error_summary",
     "benchmark_error",
@@ -590,13 +619,29 @@ CSV_FIELDS = [
 ]
 
 
+def _existing_csv_header(output_path):
+    """读取已有非空 CSV 的表头列（自动去除 UTF-8 BOM）；不存在或空文件返回 None。"""
+    if not os.path.isfile(output_path) or os.path.getsize(output_path) == 0:
+        return None
+    try:
+        with open(output_path, "r", newline="", encoding="utf-8-sig") as f:
+            row = next(csv.reader(f), None)
+    except (OSError, UnicodeError):
+        return []
+    return row if row else []
+
+
 def append_csv_row(result, output_path):
-    """线程安全地追加一行到 CSV；文件不存在时先写表头。"""
+    """线程安全地追加一行到 CSV；已有文件表头不兼容时报错，避免静默丢列或错位。"""
     with _csv_lock:
-        exists = os.path.isfile(output_path)
+        header = _existing_csv_header(output_path)
+        if header is not None and header != CSV_FIELDS:
+            raise ValueError(
+                f"已有 CSV 表头与当前版本不兼容（请更换 --output 路径）: {output_path}"
+            )
         with open(output_path, "a", newline="", encoding="utf-8") as f:
             writer = csv.DictWriter(f, fieldnames=CSV_FIELDS, extrasaction="ignore")
-            if not exists:
+            if header is None:
                 writer.writeheader()
             writer.writerow(result)
 
@@ -623,7 +668,16 @@ def worker(device, task_queue, wctx: WorkerContext):
             _log(logging.INFO, "[NPU %s] 开始 %s", device, op["op_name"])
             result = test_operator(op, device, wctx.args)
             results.append(result)
-            append_csv_row(result, wctx.output_path)
+            try:
+                append_csv_row(result, wctx.output_path)
+            except (ValueError, OSError) as e:
+                _log(
+                    logging.ERROR,
+                    "[NPU %s] 写入 CSV 失败，跳过落盘 %s: %s",
+                    device,
+                    op["op_name"],
+                    e,
+                )
             sp = result["speedup_vs_torch"]
             sp_txt = f"{sp:.4f}x" if isinstance(sp, (int, float)) else "-"
             _log(
@@ -631,7 +685,7 @@ def worker(device, task_queue, wctx: WorkerContext):
                 "[NPU %s] 完成 %s -> %s | 用例 %s/%s | AST %s | 加速比 %s | %.1fs (%d/%d)",
                 device,
                 op["op_name"],
-                result["verify_status"],
+                _display_status(result),
                 result["verify_passed_cases"],
                 result["verify_total_cases"],
                 result["ast_valid"],
@@ -649,15 +703,155 @@ def _fmt_ms(v):
     return f"{v:.4f}" if isinstance(v, (int, float)) else "-"
 
 
-def _result_bucket(r):
-    """按 AST/精度结果给算子归类。"""
-    if r["verify_status"] == "PASS" and r["ast_valid"]:
-        return "全通过"
-    if r["verify_status"] == "PASS" and not r["ast_valid"]:
+def _format_ast_mark(r):
+    """格式化 AST 校验状态：区分通过、失败与未执行。"""
+    if r["ast_valid"] is True:
+        return "OK"
+    if r["ast_valid"] is False:
+        reg_type = r.get("ast_regression_type")
+        return f"FAIL(type={reg_type})" if reg_type else "FAIL"
+    return "-"
+
+
+def _has_prep_failure(r):
+    """判断是否存在基线冻结或运行准备阶段异常。"""
+    return (
+        r.get("prep_status") in ("FREEZE_FAIL", "ERROR")
+        or r["verify_status"] == "FREEZE_FAIL"
+    )
+
+
+def _not_run_verify_status(r):
+    """精度未执行时的展示状态：覆盖仅跑 AST、仅跑性能及 AST+性能组合。"""
+    ast_val = r["ast_valid"]
+    b_status = r["benchmark_status"]
+    if b_status == "FAIL":
+        return "AST_FAIL/PERF_FAIL" if ast_val is False else "PERF_FAIL"
+    if b_status == "PASS":
+        return "AST_FAIL/PERF_PASS" if ast_val is False else "PERF_PASS"
+    if ast_val is True:
+        return "AST_PASS"
+    if ast_val is False:
+        return "AST_FAIL"
+    return "NOT_RUN"
+
+
+def _display_status(r):
+    """终端与实时日志状态显示：区分前置失败、AST、精度与性能状态。"""
+    if _has_prep_failure(r):
+        return r.get("prep_status") or "FREEZE_FAIL"
+    v_status = r["verify_status"]
+    if v_status == "NOT_RUN":
+        return _not_run_verify_status(r)
+    if r["benchmark_status"] == "FAIL":
+        return f"{v_status}/PERF_FAIL"
+    return v_status
+
+
+def _is_problem_result(r):
+    """判断算子是否存在实际失败，避免将未执行的阶段误判为失败。"""
+    return (
+        _has_prep_failure(r)
+        or r["ast_valid"] is False
+        or r["verify_status"] in ("FAIL", "ERROR")
+        or r["benchmark_status"] == "FAIL"
+    )
+
+
+_NOT_RUN_PASS_BUCKETS = {
+    (True, True): "AST 与性能通过（未跑精度）",
+    (True, False): "AST 通过（未跑精度）",
+    (False, True): "性能通过（未跑精度）",
+}
+
+
+def _verify_pass_bucket(r):
+    """精度通过时的归类。"""
+    if r["ast_valid"] is False:
         return "精度过但 AST 不过"
-    if r["verify_status"] in ("FAIL", "ERROR", "FREEZE_FAIL", "SKIPPED_AST_FAIL"):
+    if r["benchmark_status"] == "FAIL":
+        return "性能不过"
+    return "精度通过（未跑 AST）" if r["ast_valid"] is None else "全通过"
+
+
+def _not_run_verify_bucket(r):
+    """精度未执行或跳过时的归类。"""
+    if r["verify_status"] == "SKIPPED_AST_FAIL" or r["ast_valid"] is False:
+        return "AST 不过"
+    if r["benchmark_status"] == "FAIL":
+        return "性能不过"
+    if r["verify_status"] != "NOT_RUN":
+        return "其他"
+    key = (r["ast_valid"] is True, r["benchmark_status"] == "PASS")
+    return _NOT_RUN_PASS_BUCKETS.get(key, "其他")
+
+
+def _result_bucket(r):
+    """按前置/AST/精度/性能结果给算子归类。"""
+    if _has_prep_failure(r):
+        return "前置失败"
+    status = r["verify_status"]
+    if status == "PASS":
+        return _verify_pass_bucket(r)
+    if status in ("FAIL", "ERROR"):
         return "精度不过"
-    return "其他"
+    return _not_run_verify_bucket(r)
+
+
+_NOTE_FIELDS = (
+    ("prep", "prep_error"),
+    ("AST", "ast_reason"),
+    ("verify", "verify_error_summary"),
+    ("perf", "benchmark_error"),
+)
+
+
+def _truncate_text(text, limit):
+    """按字符上限截断文本，超长时保留开头并追加省略号。"""
+    if len(text) <= limit:
+        return text
+    suffix = "..."
+    if limit <= len(suffix):
+        return text[:limit]
+    return text[: limit - len(suffix)] + suffix
+
+
+def _format_failure_note(r, max_len=200):
+    """按阶段独立截断并拼接非空失败说明，确保长报错不遮挡后序阶段根因。"""
+    items = []
+    for label, key in _NOTE_FIELDS:
+        val = (r.get(key) or "").replace("\n", " ").strip()
+        if val:
+            items.append((label, val))
+    if not items:
+        return ""
+    if len(items) == 1:
+        return _truncate_text(items[0][1], max_len)
+    per_item = max((max_len - 2 * (len(items) - 1)) // len(items), 8)
+    parts = [_truncate_text(f"{label}: {val}", per_item) for label, val in items]
+    return "; ".join(parts)[:max_len]
+
+
+def _failed_stages(r):
+    """返回算子实际失败的阶段标签列表（按 prep / AST / verify / perf 顺序）。"""
+    failed = []
+    if _has_prep_failure(r):
+        failed.append("prep")
+    if r["ast_valid"] is False:
+        failed.append("AST")
+    if r["verify_status"] in ("FAIL", "ERROR"):
+        failed.append("verify")
+    if r["benchmark_status"] == "FAIL":
+        failed.append("perf")
+    return failed
+
+
+def _format_summary_op_num(r):
+    """汇总表算子编号：多阶段同时失败时附加组合标注（如 3(AST+perf)）。"""
+    stages = _failed_stages(r)
+    if len(stages) > 1:
+        return f"{r['op_num']}({'+'.join(stages)})"
+    return str(r["op_num"])
 
 
 def _report_summary_lines(results):
@@ -666,10 +860,22 @@ def _report_summary_lines(results):
     for r in results:
         groups.setdefault(_result_bucket(r), []).append(r)
     lines = ["## 汇总\n", "| 分类 | 数量 | 算子编号 |", "| --- | --- | --- |"]
-    for name in ["全通过", "精度过但 AST 不过", "精度不过", "其他"]:
+    for name in [
+        "全通过",
+        "精度通过（未跑 AST）",
+        "AST 与性能通过（未跑精度）",
+        "AST 通过（未跑精度）",
+        "性能通过（未跑精度）",
+        "精度过但 AST 不过",
+        "精度不过",
+        "AST 不过",
+        "性能不过",
+        "前置失败",
+        "其他",
+    ]:
         rows = sorted(groups.get(name, []), key=lambda r: r["op_num"])
         if rows:
-            nums = ", ".join(str(r["op_num"]) for r in rows)
+            nums = ", ".join(_format_summary_op_num(r) for r in rows)
             lines.append(f"| {name} | {len(rows)} | {nums} |")
     lines.append("")
     return lines
@@ -683,19 +889,15 @@ def _report_detail_lines(results):
         "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for r in sorted(results, key=lambda r: r["op_num"]):
-        ast_mark = "OK" if r["ast_valid"] else f"FAIL(type={r['ast_regression_type']})"
+        ast_mark = _format_ast_mark(r)
         sp = r["speedup_vs_torch"]
         sp_txt = f"{sp:.4f}x" if isinstance(sp, (int, float)) else "-"
-        note = (
-            (r["ast_reason"] or r["verify_error_summary"] or r["benchmark_error"] or "")
-            .replace("|", "/")
-            .replace("\n", " ")
-        )
+        note = _format_failure_note(r, max_len=200).replace("|", "/")
         lines.append(
             f"| {r['op_num']} | {r['op_name']} | {ast_mark} | {r['verify_status']} | "
             f"{r['verify_passed_cases']}/{r['verify_total_cases']} | {sp_txt} | "
             f"{_fmt_ms(r['impl_avg_latency_ms'])} | {_fmt_ms(r['framework_avg_latency_ms'])} | "
-            f"{r['elapsed_seconds']}s | {note[:200]} |"
+            f"{r['elapsed_seconds']}s | {note} |"
         )
     lines.append("")
     return lines
@@ -728,49 +930,84 @@ def write_report(results, problems, output_path, report_path, elapsed):
         f.write("\n".join(lines))
 
 
+def _log_problem_ops(bad):
+    """输出存在实际失败的算子明细列表。"""
+    logger.info("\n有问题的算子:")
+    for r in sorted(bad, key=lambda r: r["op_num"]):
+        note = _format_failure_note(r, max_len=100)
+        ast_disp = "-" if r["ast_valid"] is None else r["ast_valid"]
+        logger.info(
+            "  %3d %-40s AST=%-5s %-11s %s/%s  %s",
+            r["op_num"],
+            r["op_name"],
+            ast_disp,
+            _display_status(r),
+            r["verify_passed_cases"],
+            r["verify_total_cases"],
+            note,
+        )
+
+
+def _summarize_counts(results):
+    """单次遍历统计终端汇总计数。"""
+    counts = {
+        "prep_fail": 0,
+        "ast_ok": 0,
+        "ast_not_run": 0,
+        "verify_ok": 0,
+        "verify_not_run": 0,
+        "both_ok": 0,
+        "bench_ok": 0,
+        "bench_ran": 0,
+        "speedup_cnt": 0,
+        "speedup_ge_one": 0,
+    }
+    for r in results:
+        ast_is_ok = r["ast_valid"] is True
+        verify_is_ok = r["verify_status"] == "PASS"
+        counts["prep_fail"] += int(_has_prep_failure(r))
+        counts["ast_ok"] += int(ast_is_ok)
+        counts["ast_not_run"] += int(r["ast_valid"] is None)
+        counts["verify_ok"] += int(verify_is_ok)
+        counts["verify_not_run"] += int(
+            r["verify_status"] in ("NOT_RUN", "SKIPPED_AST_FAIL")
+        )
+        counts["both_ok"] += int(ast_is_ok and verify_is_ok)
+        counts["bench_ok"] += int(r["benchmark_status"] == "PASS")
+        counts["bench_ran"] += int(r["benchmark_status"] in ("PASS", "FAIL"))
+        sp = r["speedup_vs_torch"]
+        if isinstance(sp, (int, float)):
+            counts["speedup_cnt"] += 1
+            counts["speedup_ge_one"] += int(sp >= 1.0)
+    return counts
+
+
 def print_summary(results, problems):
     """终端汇总。"""
-    total = len(results)
-    ast_ok = sum(1 for r in results if r["ast_valid"])
-    verify_ok = sum(1 for r in results if r["verify_status"] == "PASS")
-    both_ok = sum(1 for r in results if r["verify_status"] == "PASS" and r["ast_valid"])
-
+    counts = _summarize_counts(results)
     logger.info("\n========== 校验汇总 ==========")
-    logger.info("实测算子数: %d", total)
-    logger.info("AST 通过:   %d", ast_ok)
-    logger.info("精度通过:   %d", verify_ok)
-    logger.info("两项全过:   %d", both_ok)
-    sps = [
-        r["speedup_vs_torch"]
-        for r in results
-        if isinstance(r["speedup_vs_torch"], (int, float))
-    ]
-    if sps:
+    logger.info("实测算子数: %d", len(results))
+    if counts["prep_fail"]:
+        logger.info("前置失败:   %d", counts["prep_fail"])
+    logger.info("AST 通过:   %d", counts["ast_ok"])
+    if counts["ast_not_run"]:
+        logger.info("AST 未执行: %d", counts["ast_not_run"])
+    logger.info("精度通过:   %d", counts["verify_ok"])
+    if counts["verify_not_run"]:
+        logger.info("精度未执行: %d", counts["verify_not_run"])
+    logger.info("两项全过:   %d", counts["both_ok"])
+    if counts["bench_ran"] or counts["speedup_cnt"]:
         logger.info(
             "性能通过:   %d | 加速比 >=1.0: %d",
-            sum(1 for r in results if r["benchmark_status"] == "PASS"),
-            sum(1 for x in sps if x >= 1.0),
+            counts["bench_ok"],
+            counts["speedup_ge_one"],
         )
     if problems:
         logger.info("未能测试:   %d", len(problems))
 
-    bad = [r for r in results if r["verify_status"] != "PASS" or not r["ast_valid"]]
+    bad = [r for r in results if _is_problem_result(r)]
     if bad:
-        logger.info("\n有问题的算子:")
-        for r in sorted(bad, key=lambda r: r["op_num"]):
-            note = (r["ast_reason"] or r["verify_error_summary"] or "").replace(
-                "\n", " "
-            )
-            logger.info(
-                "  %3d %-40s AST=%-5s %-8s %s/%s  %s",
-                r["op_num"],
-                r["op_name"],
-                r["ast_valid"],
-                r["verify_status"],
-                r["verify_passed_cases"],
-                r["verify_total_cases"],
-                note[:100],
-            )
+        _log_problem_ops(bad)
 
 
 # 命令行参数规格表：(flags, kwargs)，由 _build_arg_parser 循环注册
@@ -968,7 +1205,7 @@ def _resolve_devices(args):
     return free[: args.num_devices]
 
 
-def _resolve_output_path(output_arg):
+def _resolve_output_path(output_arg, check_existing=True):
     """确定输出 CSV 路径；目录场景自动生成带时间戳的文件名。"""
     default_name = f"verify_results_{_make_timestamp()}.csv"
     if not output_arg:
@@ -983,6 +1220,12 @@ def _resolve_output_path(output_arg):
     parent = os.path.dirname(output_path)
     if parent and not os.path.isdir(parent):
         os.makedirs(parent, exist_ok=True)
+    if check_existing:
+        header = _existing_csv_header(output_path)
+        if header is not None and header != CSV_FIELDS:
+            raise RuntimeError(
+                f"已有 CSV 表头与当前版本不兼容（请更换 --output 路径）: {output_path}"
+            )
     return output_path
 
 
@@ -1065,7 +1308,7 @@ def _prepare_run(args) -> "RunPlan":
             "没有配对成功的算子，请检查 --kernel-path / --benchmark-path / --ops"
         )
 
-    output_path = _resolve_output_path(args.output)
+    output_path = _resolve_output_path(args.output, check_existing=not args.dry_run)
     return RunPlan(
         ops=ops,
         problems=problems,
