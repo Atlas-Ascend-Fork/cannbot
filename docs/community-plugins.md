@@ -7,6 +7,7 @@
 | [`autoresearch`](../plugins-community/autoresearch/) | Triton Ascend / AscendC / AscendC CATLASS 算子自动优化工作区，保留 baseline、plan、edit、eval 与 keep/discard 状态机 |
 | [`ascendc-port-orchestrator`](../plugins-community/ascendc-port-orchestrator/) | AscendC 算子跨代际移植与反向算子生成 |
 | [`ascendc-ops-perf-evolution`](../plugins-community/ascendc-ops-perf-evolution/) | 已有 Ascend C 内核与 ops 仓库算子的多轮性能进化优化 |
+| [`openPangu-aoa`](../plugins-community/pangu-aoa/) | openPangu-aoa（Ascend Optimization Agent）：openPangu 亲和的 AscendC 算子生成与调优，含执行技能与策略 RSI 训练闭环 |
 | [`catlass-python-generator`](../plugins-community/catlass-python-generator/) | CATLASS Python DSL 算子设计、开发、基准测试、优化与知识沉淀（门禁引导工作流） |
 | [`collaborative-agent-kernel-evolution` (CAKE2)](../plugins-community/collaborative-agent-kernel-evolution/) | AscendC 算子生成、评估与进化式性能优化 |
 | [`model-train-precision-diagnose`](../plugins-community/model-train-precision-diagnose/) | PyTorch on Ascend NPU 训练精度异常诊断 |
@@ -17,6 +18,19 @@
 | [`triton-optimizer`](../plugins-community/triton-optimizer/) | Triton Ascend NPU 算子优化与 PyTorch 算子转换 |
 | [`shmem-ops-generator`](../plugins-community/shmem-ops-generator/) | Ascend SHMEM 通信与通算融合算子开发、正确性验证、性能评测与优化 |
 | [`ops-qa-suite`](../plugins-community/ops-qa-suite/) | Ascend C 算子仓库 QA 检测（文档质量、UT、CMake、列表一致性、断链、Issue、错误码治理） |
+
+## openPangu-aoa
+
+openPangu-aoa（**openPangu + AOA / Ascend Optimization Agent**）提供核心框架：
+
+- **`ascendc-op-develop`**：执行技能入口与核心脚本，覆盖算子分析、PMU 诊断、流水/同步检查、验收与结果绑定。
+- **`pangu-rsi`**：训练方法入口与单算子策略卡 RSI 控制器。
+
+知识正文、策略卡、示例、契约探针、工作流 references、成本模型数据和测试夹具需由内容包提供；敏感配置与凭据不分发。安装与范围说明见 [quickstart.md](../plugins-community/pangu-aoa/quickstart.md) 与 [README.md](../plugins-community/pangu-aoa/README.md)。
+
+```bash
+npx @cannbot-plugin/cannbot@latest install pangu-aoa --tool claude --target /path/to/ascendc-project
+```
 
 ## ascendc-port-orchestrator
 

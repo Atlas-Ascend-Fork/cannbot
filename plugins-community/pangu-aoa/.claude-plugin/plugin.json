@@ -1,0 +1,22 @@
+{
+  "$schema": "https://anthropic.com/claude-code/plugin.schema.json",
+  "name": "pangu-aoa",
+  "version": "0.1.0",
+  "description": "openPangu-aoa（Ascend Optimization Agent）：openPangu 模型亲和的 AscendC 算子生成与调优插件。提供 ascendc-op-develop 与 pangu-rsi 核心框架及策略卡 RSI 控制器；知识、示例与配套数据不随本插件分发。",
+  "author": {
+    "name": "CANNBot Community"
+  },
+  "homepage": "https://gitcode.com/cann/cannbot/tree/master/plugins-community/pangu-aoa",
+  "repository": "https://gitcode.com/cann/cannbot",
+  "license": "CANN-2.0",
+  "keywords": [
+    "pangu",
+    "aoa",
+    "ascendc",
+    "ascend",
+    "operator-generation",
+    "performance-tuning",
+    "rsi",
+    "strategy-cards"
+  ]
+}

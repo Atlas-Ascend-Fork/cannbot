@@ -332,6 +332,24 @@
       "category": "development"
     },
     {
+      "name": "pangu-aoa",
+      "source": "./plugins-community/pangu-aoa",
+      "description": "openPangu-aoa（Ascend Optimization Agent）：openPangu 模型亲和的 AscendC 算子生成与调优插件。含 ascendc-op-develop 执行技能与 pangu-rsi 训练闭环。",
+      "version": "0.1.0",
+      "author": {
+        "name": "CANNBot Community"
+      },
+      "keywords": [
+        "pangu",
+        "aoa",
+        "ascendc",
+        "operator-generation",
+        "performance-tuning",
+        "rsi"
+      ],
+      "category": "development"
+    },
+    {
       "name": "catlass-python-generator",
       "source": "./plugins-community/catlass-python-generator",
       "description": "基于 Markdown 任务契约的精简 CATLASS Python 算子开发优化工作流。Skill 由 cannbot-skills 的 community/ops 维护，静态知识由 cannbot-knowledge 的 knowledge/ops/catlass-dsl 原位供给。",

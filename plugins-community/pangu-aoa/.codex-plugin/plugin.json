@@ -1,0 +1,34 @@
+{
+  "name": "pangu-aoa",
+  "version": "0.1.0",
+  "description": "openPangu-aoa（Ascend Optimization Agent）：openPangu 模型亲和的 AscendC 算子生成与调优插件核心框架；知识、示例与配套数据不随本插件分发。",
+  "author": {
+    "name": "CANNBot Community"
+  },
+  "homepage": "https://gitcode.com/cann/cannbot",
+  "repository": "https://gitcode.com/cann/cannbot",
+  "license": "CANN-2.0",
+  "keywords": [
+    "pangu",
+    "aoa",
+    "ascendc",
+    "operator-generation",
+    "performance-tuning",
+    "rsi"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "openPangu-aoa 算子生成与调优",
+    "shortDescription": "openPangu 亲和的 AscendC 算子生成、调优与策略卡 RSI 训练",
+    "longDescription": "提供 ascendc-op-develop 核心脚本与 pangu-rsi 策略卡 RSI 控制器；知识正文、策略卡、示例、工作流文档、成本模型数据和测试夹具需由内容包提供。大体积策略语料、AOA 原版卡库、参考算子代码和训练控制端资产不随插件分发。",
+    "developerName": "CANNBot Community",
+    "category": "Productivity",
+    "capabilities": [
+      "Skills"
+    ],
+    "defaultPrompt": [
+      "使用 ascendc-op-develop 分析当前 AscendC 算子并给出可验证的性能优化方案。",
+      "使用 pangu-rsi 为当前算子规划一轮策略卡 RSI 训练。"
+    ]
+  }
+}
