@@ -694,6 +694,85 @@ def test_reference_configuration_is_copied_into_request_and_frozen_manifest(
     }
 
 
+@pytest.mark.parametrize(
+    ("extra", "expected_mode", "expected_level"),
+    [
+        ((), False, None),
+        (("--strict-precision-mode",), True, "L2"),
+        (("--strict-precision-mode", "--strict-precision-level", "L0"), True, "L0"),
+        (("--strict-precision-level", "L1"), False, "L1"),
+    ],
+)
+def test_strict_precision_request_and_manifest_settings(
+    tmp_path: Path,
+    extra: tuple[str, ...],
+    expected_mode: bool,
+    expected_level: str | None,
+) -> None:
+    code = tmp_path / "code"
+    code.mkdir()
+    (code / "kernel.cpp").write_text("// kernel\n")
+    cases = tmp_path / "cases.csv"
+    write_cases(cases, 2)
+    request = tmp_path / "request.json"
+    created = create_request(request, code, cases, extra=extra)
+    saved = load(request)
+    if not extra:
+        del saved["strict_precision_mode"]
+        request.write_text(json.dumps(saved))
+        saved = {**saved, "strict_precision_mode": False}
+    valid = run("validate-request", "--request", request)
+    output = tmp_path / "run"
+    run("freeze", "--request", request, "--output-dir", output)
+    for record in (
+        created["summary"],
+        saved,
+        valid["summary"],
+        load(output / "optimization-request.json"),
+        load(output / "run-manifest.json")["configuration"],
+    ):
+        assert record["strict_precision_mode"] is expected_mode
+        assert record.get("strict_precision_level") == expected_level
+
+
+def test_custom_limits_confirmation_and_freeze(tmp_path):
+    code = tmp_path / "code"
+    code.mkdir()
+    csv_path = tmp_path / "cases.csv"
+    write_cases(csv_path, 1)
+    path = tmp_path / "request.json"
+    flags = (
+        "--strict-precision-mode",
+        "--strict-precision-level",
+        "CUSTOM",
+        "--strict-precision-limits",
+        "11",
+        "1.25",
+        "1",
+    )
+    with pytest.raises(subprocess.CalledProcessError) as error:
+        create_request(path, code, csv_path, extra=flags)
+    assert "--confirm-loose-precision" in (error.value.stdout + error.value.stderr)
+    assert not path.exists()
+    created = create_request(
+        path, code, csv_path, extra=(*flags, "--confirm-loose-precision")
+    )
+    run("freeze", "--request", path, "--output-dir", tmp_path / "run")
+    for settings in (
+        load(path),
+        created["summary"],
+        run("validate-request", "--request", path)["summary"],
+        load(tmp_path / "run/run-manifest.json")["configuration"],
+    ):
+        assert settings["strict_precision_mode"] is True
+        assert settings["strict_precision_level"] == "CUSTOM"
+        assert settings["strict_precision_limits"] == {
+            "mare_ratio": 11,
+            "mere_ratio": 1.25,
+            "rmse_ratio": 1,
+        }
+
+
 def test_new_effect_policy_default_override_and_legacy_missing_field(
     tmp_path: Path,
 ) -> None:

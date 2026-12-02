@@ -16,3 +16,9 @@
 精度诊断没有自动停止预算，只在问题被解释并分类、候选被修复/淘汰或确有外部资源 blocker 时结束。任何候选失败都不得把已经可信的 baseline 或其他候选连带终止。
 
 状态工具同时设置机械护栏：以 `known_baseline_failure` 或 `candidate_precision_regression` 作为 `finish --status failed|blocked` 的原因会被拒绝；前者应继续为 `conditional_pass`，后者应淘汰/修复对应候选后继续。
+
+## 严格精度模式
+
+`strict_precision_mode=true` 时，候选须同时通过原精度标准和所选等级的三方比较。每轮尽量用逐字节一致的输入重跑原始 baseline 和当前候选，将两份输出与同一输入的 CPU golden 比对。难以核对输入字节时，尽量保持生成代码、参数和随机种子一致。
+
+每轮使用功能验收子集，交付使用两份全集。输入与冻结记录一致时可复用参考输出。数据接口见[严格精度比较器](strict-precision.md)。

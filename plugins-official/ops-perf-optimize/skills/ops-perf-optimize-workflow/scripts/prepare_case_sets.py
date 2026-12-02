@@ -47,6 +47,12 @@ from search_policy import (
 )
 
 from cli_output import emit
+from strict_precision import (
+    LEVEL_LIMITS,
+    LIMIT_KEYS,
+    STRICT_PRECISION_LEVELS,
+    resolve_limits,
+)
 
 
 RUN_SCHEMA_VERSION = 2
@@ -763,6 +769,24 @@ def optimization_objective(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
+def _strict_precision_settings(configuration: dict[str, Any]) -> dict[str, Any]:
+    mode = configuration.get("strict_precision_mode", False)
+    if not isinstance(mode, bool):
+        raise ValueError("strict_precision_mode must be a boolean")
+    settings: dict[str, Any] = {"strict_precision_mode": mode}
+    if "strict_precision_level" in configuration:
+        precision_level = configuration["strict_precision_level"]
+        settings["strict_precision_level"] = precision_level
+    elif mode:
+        settings["strict_precision_level"] = "L2"
+    limits = configuration.get("strict_precision_limits")
+    precision_level = settings.get("strict_precision_level", "L2")
+    resolve_limits(precision_level, limits)
+    if precision_level == "CUSTOM":
+        settings["strict_precision_limits"] = dict(limits)
+    return settings
+
+
 def request_summary(request: dict[str, Any]) -> dict[str, Any]:
     return {
         "backend": request.get("backend", "ascendc"),
@@ -783,6 +807,7 @@ def request_summary(request: dict[str, Any]) -> dict[str, Any]:
         "schedule_policy": request.get("schedule_policy"),
         "search_policy": request.get("search_policy"),
         "code_review_skill": request.get("code_review_skill"),
+        **_strict_precision_settings(request),
         "python": request["environments"]["python"],
         "cann": request["environments"]["cann"],
         "confirmation": request["confirmation"],
@@ -1027,6 +1052,7 @@ def load_request(path: Path, *, validate_live: bool = True) -> dict[str, Any]:
     if request.get("confirmation", {}).get("status") != "confirmed":
         raise ValueError("optimization request must be confirmed before use")
     _validate_request_policies(request)
+    request.update(_strict_precision_settings(request))
     request.pop("precision_diagnosis_policy", None)
     validate_backend(request, validate_live=validate_live)
     if not _has_unique_target_socs(request.get("target_socs")):
@@ -1259,6 +1285,32 @@ def _build_create_request(
     }
 
 
+def _set_create_precision(request, args):
+    request["strict_precision_mode"] = args.strict_precision_mode
+    if args.strict_precision_level is not None:
+        request["strict_precision_level"] = args.strict_precision_level
+    if args.strict_precision_limits is not None:
+        request["strict_precision_limits"] = dict(
+            zip(LIMIT_KEYS, args.strict_precision_limits)
+        )
+    request.update(_strict_precision_settings(request))
+    if (
+        request.get("strict_precision_mode")
+        and request.get("strict_precision_level") == "CUSTOM"
+    ):
+        loose = [
+            f"{key}={request['strict_precision_limits'][key]:g} (L0: {upper:g})"
+            for key, upper in zip(LIMIT_KEYS, LEVEL_LIMITS["L0"])
+            if request["strict_precision_limits"][key] > upper
+        ]
+        if loose and not args.confirm_loose_precision:
+            raise ValueError(
+                "limits exceed L0: "
+                + ", ".join(loose)
+                + ". Confirm the values with the user, then pass --confirm-loose-precision."
+            )
+
+
 def command_create_request(args: argparse.Namespace) -> int:
     code_dir, performance_cases, reference_perf, target_socs = _validate_create_inputs(
         args
@@ -1290,6 +1342,7 @@ def command_create_request(args: argparse.Namespace) -> int:
         (args.dsl_repo_root, args.dsl_entrypoint, args.dsl_execution_mode)
     ):
         raise ValueError("--dsl-* options require --backend cannbot_dsl")
+    _set_create_precision(request, args)
     validate_backend(request)
     atomic_json(args.request.resolve(), request)
     emit(
@@ -1326,6 +1379,7 @@ def load_manifest(path: Path) -> dict[str, Any]:
 
     policy(payload.get("configuration", {}).get("performance_effect_policy"))
     configuration = payload.get("configuration", {})
+    configuration.update(_strict_precision_settings(configuration))
     if "schedule_policy" in configuration:
         if configuration["schedule_policy"] is None:
             raise ValueError("explicit null schedule_policy is invalid")
@@ -1516,6 +1570,7 @@ def _freeze_manifest(
         "performance_reference": performance_reference,
         "environments": request["environments"],
         "precision_diagnosis_policy": PRECISION_DIAGNOSIS_POLICY,
+        **_strict_precision_settings(request),
         "generalization": request.get("generalization"),
     }
     if "performance_effect_policy" in request:
@@ -1877,11 +1932,7 @@ def _add_create_parser(subparsers: Any) -> None:
         type=Path,
         help="JSON reference kind, target_ratio and source configuration",
     )
-    create.add_argument(
-        "--code-review",
-        action="store_true",
-        help="review integrated changes with the backend's review skill",
-    )
+    _add_create_validation_arguments(create)
     create.add_argument("--functional-mode", choices=FUNCTIONAL_MODES)
     create.add_argument("--functional-cases", type=Path)
     create.add_argument(
@@ -1899,6 +1950,36 @@ def _add_create_parser(subparsers: Any) -> None:
     )
     _add_create_objective_arguments(create)
     create.set_defaults(func=command_create_request)
+
+
+def _add_create_validation_arguments(create):
+    create.add_argument(
+        "--code-review",
+        action="store_true",
+        help="review integrated changes with the backend's review skill",
+    )
+    create.add_argument(
+        "--strict-precision-mode",
+        action="store_true",
+        help="enable strict precision verification",
+    )
+    create.add_argument(
+        "--strict-precision-level",
+        choices=STRICT_PRECISION_LEVELS,
+        help="verification level when strict mode is enabled (default: L2)",
+    )
+    create.add_argument(
+        "--strict-precision-limits",
+        nargs=3,
+        type=float,
+        metavar=("MARE", "MERE", "RMSE"),
+        help="three ratio limits for CUSTOM",
+    )
+    create.add_argument(
+        "--confirm-loose-precision",
+        action="store_true",
+        help="accept user-confirmed custom limits exceeding the L0 preset",
+    )
 
 
 def _add_create_dsl_arguments(create: argparse.ArgumentParser) -> None:

@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import tempfile
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -41,6 +42,13 @@ from performance_effect_evidence import policy
 from validate_execution_identity import dependency_paths, validate_execution_identity
 import search_policy
 import case_ledger
+from strict_precision_state import (
+    _check_strict_finish,
+    _check_strict_settings,
+    _strict_mark_gate,
+    _strict_round_selection,
+    _strict_settings,
+)
 
 
 SCHEMA_VERSION = 4
@@ -140,6 +148,7 @@ def read_manifest(path: Path) -> dict[str, Any]:
     precision_policy = payload["configuration"].get("precision_diagnosis_policy")
     if precision_policy != "persistent":
         raise ValueError(f"invalid precision diagnosis policy: {precision_policy}")
+    _strict_settings(payload)
     policy(payload["configuration"].get("performance_effect_policy"))
     from validate_schedule_contract import policy_enabled
 
@@ -636,6 +645,7 @@ def _new_state(manifest: dict, manifest_id: dict, version: str) -> dict:
         "stages": {},
         "structural_directions": [],
         "events": [],
+        "strict_precision": _strict_settings(manifest),
         "precision": {
             "policy": manifest["configuration"]["precision_diagnosis_policy"],
             "known_baseline_failures": [],
@@ -657,8 +667,10 @@ def command_start(args: argparse.Namespace) -> int:
     version = workflow_version(args)
     with state_lock(state_path):
         if state_path.exists():
+            state = read_json(state_path)
+            _check_strict_settings(state, manifest)
             payload, code = _resume_payload(
-                read_json(state_path), state_path, manifest_path, manifest_id, version
+                state, state_path, manifest_path, manifest_id, version
             )
             emit(json.dumps(payload, ensure_ascii=False))
             return code
@@ -679,6 +691,7 @@ def command_start(args: argparse.Namespace) -> int:
 
 
 def validate_frozen_effect_policy(state, manifest):
+    _check_strict_settings(state, manifest)
     if state.get("code_review_skill") != manifest["configuration"].get(
         "code_review_skill"
     ):
@@ -700,7 +713,12 @@ def command_sync_manifest(args: argparse.Namespace) -> int:
         manifest_path = Path(state["manifest"]["path"])
         manifest = read_manifest(manifest_path)
         validate_frozen_effect_policy(state, manifest)
-        state["manifest"] = artifact_identity(manifest_path)
+        fresh_manifest = artifact_identity(manifest_path)
+        if state.get("strict_baseline") and fresh_manifest != state["manifest"]:
+            raise ValueError(
+                "strict precision manifest changed after original baseline capture"
+            )
+        state["manifest"] = fresh_manifest
         if state.get("backend", "ascendc") != manifest["configuration"].get(
             "backend", "ascendc"
         ) or state.get("dsl") != manifest["configuration"].get("dsl"):
@@ -771,7 +789,6 @@ def _check_model_schedule(value, manifest_path, extra):
 
 def _recheck_conformance(path, identity):
     import subprocess
-    import sys
     from validate_schedule_contract import require
 
     command = [
@@ -1368,6 +1385,7 @@ def _check_mark_handoffs(args, state, manifest, manifest_path):
     args.artifact = _phase_artifact_check(
         args, state, manifest_path, user_artifacts=user_artifacts
     )
+    return _strict_mark_gate(args, state, manifest, manifest_path, user_artifacts)
 
 
 def _complete_search_checkpoint(args, state, record, manifest):
@@ -1419,7 +1437,7 @@ def command_mark(args: argparse.Namespace) -> int:
         manifest_path = Path(state["manifest"]["path"])
         manifest = read_manifest(manifest_path)
         validate_frozen_effect_policy(state, manifest)
-        _check_mark_handoffs(args, state, manifest, manifest_path)
+        strict_result = _check_mark_handoffs(args, state, manifest, manifest_path)
         previous = state.setdefault("stages", {}).get(args.stage, {})
         timestamp = utc_now()
         record = dict(previous)
@@ -1430,6 +1448,11 @@ def command_mark(args: argparse.Namespace) -> int:
             record["context"] = args.context
         state["stages"][args.stage] = record
         _complete_search_checkpoint(args, state, record, manifest)
+        record.pop("strict_precision", None)
+        if strict_result is not None:
+            record["strict_precision"] = strict_result
+        if args.status == "complete" and _check_strict_settings(state, manifest):
+            _strict_round_selection(state, args.stage, record, manifest_path)
         if _should_recompute_case_ledger(args, record, previous):
             _recompute_case_ledger(state, manifest)
         append_event(
@@ -1954,6 +1977,7 @@ def _check_phase_completion(state: dict, args: argparse.Namespace) -> None:
         )
     if artifact_identity(manifest_path) != state["manifest"]:
         raise ValueError("run manifest changed; verify before finishing")
+    _check_strict_finish(state, manifest, manifest_path)
     if manifest["configuration"].get("workflow_layout") != "four-stage-v1":
         return
     for stage, saved in state.get("stages", {}).items():
@@ -2109,4 +2133,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    sys.modules.setdefault("workflow_state", sys.modules[__name__])
     raise SystemExit(main())
