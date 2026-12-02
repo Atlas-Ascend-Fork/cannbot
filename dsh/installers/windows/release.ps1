@@ -8,7 +8,7 @@
 
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('prepare','download','stage','host-version','receipt')][string]$Action,
+    [Parameter(Mandatory)][ValidateSet('prepare','manifest','download','stage','host-version','receipt')][string]$Action,
     [string]$DshExecutable,
     [string]$HostVersion,
     [string]$StartupDetail
@@ -42,7 +42,7 @@ if (-not $runtime) {
     $runtime = Join-Path $releaseDirectory 'node.exe'
     if (-not (Test-Path -LiteralPath $runtime -PathType Leaf)) {
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-        if ($Action -ne 'prepare') { throw 'Prepared Node runtime is unavailable. Restart setup.' }
+        if ($Action -notin @('prepare','manifest')) { throw 'Prepared Node runtime is unavailable. Restart setup.' }
         $client = New-Object Net.WebClient
         try {
             $url = 'https://nodejs.org/dist/v24.22.3/win-x64/node.exe'

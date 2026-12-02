@@ -16,10 +16,16 @@ try {
         $graphics = [Drawing.Graphics]::FromImage($canvas)
         try {
             $graphics.Clear([Drawing.Color]::White)
+            if ($layout[0] -eq 'sidebar.bmp') {
+                $graphics.Clear([Drawing.Color]::FromArgb(249, 243, 244))
+                $pen = [Drawing.Pen]::new([Drawing.Color]::FromArgb(232, 216, 219))
+                try { $graphics.DrawLine($pen, $canvas.Width - 1, 0, $canvas.Width - 1, $canvas.Height) }
+                finally { $pen.Dispose() }
+            }
             $graphics.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
             $size = [int]$layout[3]
             $x = [int](($canvas.Width - $size) / 2)
-            $y = if ($layout[0] -eq 'header.bmp') { [int](($canvas.Height - $size) / 2) } else { 76 }
+            $y = [int](($canvas.Height - $size) / 2)
             $graphics.DrawImage($logo, $x, $y, $size, $size)
             $canvas.Save((Join-Path $Destination $layout[0]), [Drawing.Imaging.ImageFormat]::Bmp)
         } finally { $graphics.Dispose(); $canvas.Dispose() }

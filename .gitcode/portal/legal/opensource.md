@@ -8,8 +8,6 @@
 
 官网开源软件声明：<https://gitcode.com/org/cann/cannbot/legal/opensource.html>
 
-安装向导文本：<https://gitcode.com/cann/cannbot/blob/master/dsh/legal/open-source-notices.txt>
-
 ## 一、来源说明
 
 CANNBot开发工作台基于开源软件 DeepSeek Harness（DSH）构建。其源码采用MIT许可证，版权声明为 Copyright (c) 2026 DeepSeek。DeepSeek Harness官方服务由杭州深度求索人工智能基础技术研究有限公司提供。Windows需要安装DSH时，一键安装程序从DeepSeek官方下载地址取得桌面安装包；Linux和macOS从npm公共仓库取得 DeepSeek 发布的 @deepseek-ai/dsh 包。CANNBot不在一键安装程序中内置DSH软件本体，不修改上述官方安装包。对DeepSeek Harness及DSH名称的引用用于说明来源及兼容关系，不构成其对本产品的背书或授权。

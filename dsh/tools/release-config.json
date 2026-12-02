@@ -1,8 +1,8 @@
 {
   "packageRegistry": "https://registry.npmjs.org/",
   "assetBaseUrl": "https://raw.gitcode.com/cann/cannbot/raw/master/dsh/release/",
-  "documentBaseUrl": "https://raw.gitcode.com/cann/cannbot/raw/master/dsh/legal/",
-  "documentPageBaseUrl": "https://gitcode.com/cann/cannbot/blob/master/dsh/legal/",
+  "documentBaseUrl": "https://api.gitcode.com/api/v5/repos/cann/cannbot/raw/.gitcode/portal/legal/?ref=master",
+  "documentPageBaseUrl": "https://gitcode.com/cann/cannbot/blob/master/.gitcode/portal/legal/",
   "hosts": {
     "win32-x64": {
       "version": "0.2.2-rc.5",

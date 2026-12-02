@@ -4,8 +4,6 @@
 
 官网用户协议：<https://gitcode.com/org/cann/cannbot/legal/terms.html>
 
-安装向导文本：<https://gitcode.com/cann/cannbot/blob/master/dsh/legal/user-agreement.txt>
-
 ## 导言
 
 本协议由华为技术有限公司（下称“我们”）与您签订。请您在使用CANNBot前仔细阅读本协议全部内容，特别是第十条（免责声明）、第十一条（责任限制）、第十四条（法律适用与争议解决）等条款。您在整包安装向导中确认本协议，或下载、安装、使用CANNBot，即表示您已阅读、理解并同意接受本协议全部条款，本协议即构成双方之间具有法律约束力的合同。如您不同意本协议的任何内容，请取消安装并停止使用。
@@ -81,7 +79,7 @@
 
 ## 第九条 隐私
 
-我们处理个人信息的方式见《CANNBot隐私政策》，整包安装时可在确认前查看。最新文本：<https://gitcode.com/cann/cannbot/blob/master/dsh/legal/privacy-policy.txt> 。
+我们处理个人信息的方式见《CANNBot隐私政策》，整包安装时可在确认前查看。最新文本：<https://gitcode.com/org/cann/cannbot/legal/privacy.html> 。
 
 ## 第十条 免责声明
 

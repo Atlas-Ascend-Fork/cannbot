@@ -42,20 +42,20 @@
       {
         "id": "user-agreement",
         "title": "用户协议",
-        "url": "https://raw.gitcode.com/cann/cannbot/raw/master/dsh/legal/user-agreement.txt",
-        "viewUrl": "https://gitcode.com/cann/cannbot/blob/master/dsh/legal/user-agreement.txt"
+        "url": "https://api.gitcode.com/api/v5/repos/cann/cannbot/raw/.gitcode/portal/legal/terms.md?ref=master",
+        "viewUrl": "https://gitcode.com/cann/cannbot/blob/master/.gitcode/portal/legal/terms.md"
       },
       {
         "id": "privacy-policy",
         "title": "隐私政策",
-        "url": "https://raw.gitcode.com/cann/cannbot/raw/master/dsh/legal/privacy-policy.txt",
-        "viewUrl": "https://gitcode.com/cann/cannbot/blob/master/dsh/legal/privacy-policy.txt"
+        "url": "https://api.gitcode.com/api/v5/repos/cann/cannbot/raw/.gitcode/portal/legal/privacy.md?ref=master",
+        "viewUrl": "https://gitcode.com/cann/cannbot/blob/master/.gitcode/portal/legal/privacy.md"
       },
       {
         "id": "open-source-notices",
         "title": "开源软件声明",
-        "url": "https://raw.gitcode.com/cann/cannbot/raw/master/dsh/legal/open-source-notices.txt",
-        "viewUrl": "https://gitcode.com/cann/cannbot/blob/master/dsh/legal/open-source-notices.txt"
+        "url": "https://api.gitcode.com/api/v5/repos/cann/cannbot/raw/.gitcode/portal/legal/opensource.md?ref=master",
+        "viewUrl": "https://gitcode.com/cann/cannbot/blob/master/.gitcode/portal/legal/opensource.md"
       }
     ]
   }

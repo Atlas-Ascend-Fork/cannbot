@@ -38,6 +38,7 @@ function wizard(t, { installed = true, hostUrl } = {}) {
     "  if ($env:HOLD_STAGE) {",
     "    Write-Host ('npm ' + [char]0x4e0b + [char]0x8f7d)",
     "    & cmd.exe /d /c echo npm-http-output",
+    "    & $env:NODE_FIXTURE -e \"process.stdout.write(String.fromCodePoint(0x4e2d,0x6587,0x8def,0x5f84) + '\\n')\"",
     "    while (Test-Path -LiteralPath $env:HOLD_STAGE) { Start-Sleep -Milliseconds 50 }",
     "  }",
     "  if ($env:FAIL_STAGE) { exit 2 }",
@@ -49,23 +50,53 @@ function wizard(t, { installed = true, hostUrl } = {}) {
   ].join('\n'))
   writeFileSync(join(runtime, 'provision.ps1'), "param($DshExecutable,$PluginArchive,$PluginVersion,$BuildId,$PreparedWorkbench)\nif (-not (Test-Path (Join-Path $PreparedWorkbench 'ready'))) {exit 1}\nAdd-Content $env:CALLS activate")
   const profile = join(home, 'profiles/desktop/package.json')
-  async function worker(action, { running = false, failStage = false, removeArchive = false, holdStage = '' } = {}) {
+  async function worker(action, { running = false, failStage = false, removeArchive = false, holdStage = '', consent = action !== 'Inspect' } = {}) {
     const script = [
       "function Get-Process { param($Name,$ErrorAction) if ($env:RUNNING -or (Test-Path -LiteralPath (Join-Path $env:RELEASE_DIR 'host-open'))) { @{MainWindowHandle=0} } }",
       'function Get-ItemProperty { param($Path,$ErrorAction) }',
-      '& $env:WORKER -RunRoot $env:RUNROOT -Action $env:ACTION -InstallDirectory $env:TARGET',
+      '& $env:WORKER -RunRoot $env:RUNROOT -Action $env:ACTION -InstallDirectory $env:TARGET -DisclosureAccepted:($env:CONSENT -eq "yes")',
       'exit $LASTEXITCODE',
     ].join('\n')
     const proc = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], {
       windowsHide: true, timeout: 20000, stdio: 'ignore',
-      env: { ...process.env, LOCALAPPDATA: root, ProgramFiles: root, 'ProgramFiles(x86)': root, WORKER: join(runtime, 'setup-worker.ps1'), DSH_HOME: home, RELEASE_DIR: release, CALLS: calls, RUNROOT: run, TARGET: target, ACTION: action, RUNNING: running ? '1' : '', FAIL_STAGE: failStage ? '1' : '', REMOVE_ARCHIVE: removeArchive ? '1' : '', HOLD_STAGE: holdStage },
+      env: { ...process.env, NODE_FIXTURE: process.execPath, LOCALAPPDATA: root, ProgramFiles: root, 'ProgramFiles(x86)': root, WORKER: join(runtime, 'setup-worker.ps1'), DSH_HOME: home, RELEASE_DIR: release, CALLS: calls, RUNROOT: run, TARGET: target, ACTION: action, CONSENT: consent ? 'yes' : '', RUNNING: running ? '1' : '', FAIL_STAGE: failStage ? '1' : '', REMOVE_ARCHIVE: removeArchive ? '1' : '', HOLD_STAGE: holdStage },
     })
     const [status] = await once(proc, 'close')
     const outcome = readFileSync(join(run, 'result.ini'), 'utf16le')
     return { status, outcome, log: readFileSync(join(run, 'installation.log'), 'utf8') }
   }
-  return { worker, profile, home, calls, release, activity: join(run, 'activity.log'), progress: join(run, 'progress.json'), plan: join(release, 'prepared.json') }
+  return { worker, profile, home, calls, release, root, target, activity: join(run, 'activity.log'), progress: join(run, 'progress.json'), plan: join(release, 'prepared.json') }
 }
+
+test('preflight writes no profile and Apply preserves all four accepted files on install and retry', windows, async t => {
+  const setup = wizard(t)
+  const legal = join(setup.root, 'legal')
+  mkdirSync(legal)
+  const files = ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'user-agreement.txt', 'privacy-policy.txt']
+  const metadata = { version: 'snapshot-1', effectiveDate: '2026-12-05', files }
+  writeFileSync(join(legal, 'version.json'), JSON.stringify(metadata))
+  const contents = new Map()
+  for (const name of files) {
+    const bytes = Buffer.from('原文 ' + name + '\r\n')
+    contents.set(name, bytes)
+    writeFileSync(join(name.endsWith('.txt') ? legal : setup.root, name), bytes)
+  }
+  assert.equal((await setup.worker('Inspect')).status, 0)
+  assert.equal((await setup.worker('Prepare', { consent: false })).status, 1)
+  assert.equal((await setup.worker('Apply', { consent: false })).status, 1)
+  assert.equal(existsSync(setup.calls), false)
+  assert.equal(existsSync(setup.home), false)
+  assert.equal(existsSync(join(setup.target, 'CANNBot')), false)
+  for (let i = 0; i < 2; i++) {
+    for (const action of ['Prepare','Apply']) {
+      const result = await setup.worker(action)
+      assert.equal(result.status, 0, result.log)
+    }
+    const installed = join(setup.target, 'CANNBot/legal')
+    for (const [name, bytes] of contents) assert.deepEqual(readFileSync(join(installed, name)), bytes)
+    assert.deepEqual(JSON.parse(readFileSync(join(installed, 'version.json'))), metadata)
+  }
+})
 
 test('the running worker streams PowerShell and native output before completion and keeps the log through Apply', windows, async t => {
   const setup = wizard(t)
@@ -75,16 +106,17 @@ test('the running worker streams PowerShell and native output before completion 
   let activity = ''
   try {
     const deadline = Date.now() + 12000
-    while (Date.now() < deadline && !activity.includes('npm-http-output')) {
+    while (Date.now() < deadline && !activity.includes('中文路径')) {
       await delay(75)
       if (existsSync(setup.activity)) activity = readFileSync(setup.activity, 'utf16le')
     }
-    assert.match(activity, /> release\.ps1 -Action stage[\s\S]*npm 下载[\s\S]*npm-http-output/)
+    assert.match(activity, /> release\.ps1 -Action stage[\s\S]*npm 下载[\s\S]*npm-http-output[\s\S]*中文路径/)
     assert.equal(existsSync(setup.plan), false)
   } finally {
     rmSync(holdStage, { force: true })
     const result = await preparing
     assert.equal(result.status, 0, result.log)
+    assert.match(result.log, /中文路径/)
   }
   const result = await setup.worker('Apply')
   assert.equal(result.status, 0, result.log)
@@ -223,12 +255,14 @@ test('official setup exits with a live child, reports the open desktop and resum
   assert.equal(readFileSync(setup.calls, 'utf8').match(/activate/g)?.length, 1)
 })
 
-test('one start action runs the environment check, prepares the downloads and then applies them', () => {
+test('explicit agreement precedes detection, directory selection, preflight and the official host download', () => {
   const source = readFileSync(new URL('setup.nsi', scripts), 'utf8')
   assert.match(source, /Function DirectoryShow\b[^]*?STR:开始安装/)
   assert.match(source, /Function SetupShow\b[^]*?安装环境检查[^]*?NSD_CreateTimer\} BeginEnvironmentCheck/)
   const poll = source.match(/Function PollWorker\b([^]*?)FunctionEnd/)[1]
-  assert.match(poll, /If\} \$Action == "Prepare"\s+StrCpy \$Action Apply\s+Call StartWorker/)
+  assert.match(poll, /\$Action == "Prepare"\s+StrCpy \$Action Apply\s+Call StartWorker/)
+  assert.match(source, /Page custom AgreementDownloadShow AgreementDownloadLeave\s+Page custom AgreementShow AgreementLeave\s+Page custom BootstrapShow BootstrapLeave\s+Page custom DirectoryShow DirectoryLeave\s+Page custom PreflightShow SetupLeave\s+Page custom HostNoticeShow HostNoticeLeave\s+Page custom InstallShow SetupLeave/)
+  assert.match(source, /Function InstallShow\s+StrCmp \$ConsentValue 1 \+2\s+Abort/)
 })
 
 test('a blocking error offers retry, direct exit and optional diagnostics, with no extra controls above the log', () => {
@@ -238,7 +272,7 @@ test('a blocking error offers retry, direct exit and optional diagnostics, with 
   assert.match(handler('ExplainFailure'), /DSH_RUNNING[^]*?仍在运行[^]*?保存工作[^]*?退出[^]*?重试/)
   assert.doesNotMatch(handler('SetupShow'), /安装日志|查看完整日志|NSD_CreateButton/)
   assert.match(handler('ShowFailure'), /STR:退出/)
-  assert.match(handler('OnCancel'), /\$PageState == "failed"\s+Return/)
+  assert.match(handler('OnCancel'), /\$PageState == "failed"\s+\$\{OrIf\} \$PageState == "legal"\s+\$\{OrIf\} \$PageState == "agreementFailed"\s+Return/)
   assert.match(handler('ShowFailureDialog'), /TaskDialogIndirect/)
   assert.match(handler('ShowFailureDialog'), /ElseIf\} \$9 == 1001\s+Call OpenSetupLog/)
   assert.match(handler('ViewLog'), /Call OpenSetupLog/)

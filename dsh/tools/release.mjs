@@ -79,19 +79,23 @@ export async function assembleFeed({ root, output, config, build = buildCurrent,
   }
   // Legal text and plugins can be released independently.
   const documents = []
-  const legalDirectory = join(root, 'legal')
+  const legalDirectory = resolve(root, legal.directory ?? 'legal')
   if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(legal.version)) throw new Error('Use a version number or date for the agreement directory')
   for (const { id, title, path } of legal.documents) {
     if (!/^[a-z][a-z0-9-]{0,63}$/.test(id)) throw new Error('Invalid legal document id')
     const sourcePath = resolve(legalDirectory, path)
     const inside = relative(legalDirectory, sourcePath)
     if ((inside.startsWith('..') || isAbsolute(inside)) && !['LICENSE','THIRD_PARTY_NOTICES.md'].some(name => sourcePath === join(root, name))) throw new Error('Unexpected legal file path')
-    const bytes = await readFile(sourcePath)
-    if (!bytes.toString('utf8').trim()) throw new Error('Empty legal document: ' + id)
     const filename = inside.split('\\').join('/')
-    const url = documentBase
-      ? fileUrl(filename, documentBase)
-      : asset('legal/' + legal.version + '/' + id + '.txt', bytes)
+    let url
+    if (documentBase) {
+      url = fileUrl(filename, documentBase)
+    } else {
+      const bytes = await readFile(sourcePath)
+      if (!bytes.toString('utf8').trim()) throw new Error('Empty legal document: ' + id)
+      const extension = filename.endsWith('.md') ? '.md' : '.txt'
+      url = asset('legal/' + legal.version + '/' + id + extension, bytes)
+    }
     const document = { id, title, url }
     if (documentPages) document.viewUrl = fileUrl(filename, documentPages)
     documents.push(document)

@@ -28,7 +28,7 @@ test('standalone EXE extracts the current package without a checkout; refuses ov
     const packageRoot = join(destination, 'package')
     for (const part of ['installers/common/release-source.json', 'installers/common/release.mjs', 'installers/windows/provision.ps1']) assert.ok(existsSync(join(packageRoot, part)), part)
     for (const part of ['node_modules', '.git', '.dsh-source.json', 'tools/build-current.mjs', 'installation-documents', 'INSTALLATION_NOTICES.html', 'INSTALLATION_NOTICES.txt']) assert.equal(existsSync(join(packageRoot, part)), false, part)
-    for (const part of ['installers/common/release.mjs','installers/windows/release.ps1', 'installers/windows/network.ps1', 'THIRD_PARTY_NOTICES.md', 'installers/windows/install-all.ps1', 'installers/windows/provision.ps1', 'installers/windows/ensure-workbench.mjs', 'installers/windows/setup-worker.ps1']) {
+    for (const part of ['installers/common/release.mjs','installers/windows/release.ps1', 'installers/windows/agreements.ps1', 'installers/windows/network.ps1', 'THIRD_PARTY_NOTICES.md', 'installers/windows/install-all.ps1', 'installers/windows/provision.ps1', 'installers/windows/ensure-workbench.mjs', 'installers/windows/setup-worker.ps1']) {
       const normalized = bytes => bytes.toString('utf8').replaceAll('\r\n', '\n')
       assert.equal(normalized(readFileSync(join(packageRoot, part))), normalized(readFileSync(new URL('../' + part, import.meta.url))), `Regenerate the installer: ${part}`)
     }
@@ -43,6 +43,10 @@ test('standalone EXE extracts the current package without a checkout; refuses ov
     assert.equal(image.readUInt32BE(16), 128)
     assert.equal(image.readUInt32BE(20), 128)
     assert.equal(existsSync(join(packageRoot, 'artwork')), false, 'SVG renderer is build-only')
+    assert.equal(existsSync(join(packageRoot, 'legal')), false, 'agreements are acquired from the official feed')
+    const inspect = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+      join(packageRoot, 'installers/windows/install-all.ps1'), '-InspectPath', join(root, 'detected.ini')], { windowsHide: true, encoding: 'utf8' })
+    assert.equal(inspect.status, 0, inspect.stderr)
     const notices = readFileSync(join(packageRoot, 'THIRD_PARTY_NOTICES.md'), 'utf8')
     assert.match(notices, /Copyright Eemeli Aro/)
     assert.match(notices, /NSIS 3\.0\.4\.1/)

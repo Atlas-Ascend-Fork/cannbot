@@ -65,6 +65,7 @@ test('Windows release reader displays the selected legal text and installs exact
   await Promise.all([common,windows,feed].map(dir=>mkdir(dir,{recursive:true})))
   await copyFile(new URL('../../installers/common/release.mjs',import.meta.url),join(common,'release.mjs'))
   await copyFile(new URL('../../installers/windows/release.ps1',import.meta.url),join(windows,'release.ps1'))
+  await copyFile(new URL('../../installers/windows/agreements.ps1',import.meta.url),join(windows,'agreements.ps1'))
   const exe = join(root,'desktop','DSH.exe'), node = join(dirname(exe),'resources/runtime/primary-runtime/dependencies/node/bin/node.exe')
   await mkdir(dirname(node),{recursive:true})
   await copyFile(process.execPath,node)
@@ -82,6 +83,12 @@ test('Windows release reader displays the selected legal text and installs exact
   await writeFile(join(feed,'manifest.json'),bytes)
   await writeFile(join(windows,'network.ps1'), [
     'param([uri]$DownloadUrl, [long]$MaxBytes)',
+    'function Copy-ReleaseResource([uri]$Url, $Limit, $Destination) {',
+    '  if ($Url.Host -eq "api.gitcode.com" -and $Url.Segments[-1] -eq "privacy.md") { throw "HTTP 429" }',
+    '  $file = Join-Path $env:TEST_FEED $Url.Segments[-1]',
+    '  $bytes = [IO.File]::ReadAllBytes($file)',
+    '  $Destination.Write($bytes, 0, $bytes.Length)',
+    '}',
     'if ($DownloadUrl) {',
     '  $bytes = [IO.File]::ReadAllBytes((Join-Path $env:TEST_FEED $DownloadUrl.AbsolutePath.TrimStart("/")))',
     '  [Console]::OpenStandardOutput().Write($bytes, 0, $bytes.Length)',
@@ -110,4 +117,30 @@ test('Windows release reader displays the selected legal text and installs exact
   ok(run('receipt','-HostVersion',root))
   assert.equal(JSON.parse(await readFile(join(root,'.cannbot-install.json'))).version,'1.2.3')
   assert.equal(JSON.parse(await readFile(join(root,'.cannbot-install.json'))).legalVersion,'legal-v1')
+  const fetchAgreements = () => spawnSync('powershell.exe', ['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',join(windows,'agreements.ps1')], {
+    windowsHide:true, timeout:15000, encoding:'utf8', env:{...process.env, TEST_FEED:feed},
+  })
+  const legal = join(root,'legal')
+  manifest.legal.version = 'online-v2'
+  const portal = 'https://api.gitcode.com/api/v5/repos/cann/cannbot/raw/.gitcode/portal/legal/'
+  manifest.legal.documents[0].url = portal + 'terms.md?ref=master'
+  manifest.legal.documents[1].url = portal + 'privacy.md?ref=master'
+  await writeFile(join(feed,'manifest.json'),JSON.stringify(manifest))
+  const agreement = '# CANNBot用户协议\n生效日期：2026年12月5日\n新版协议'
+  const privacy = '# CANNBot隐私政策\n生效日期：2026年12月5日\n新版隐私政策'
+  await writeFile(join(feed,'terms.md'),agreement)
+  assert.notEqual(fetchAgreements().status,0)
+  await assert.rejects(readFile(join(legal,'version.json')), {code:'ENOENT'})
+  await writeFile(join(feed,'privacy.md'),privacy)
+  ok(fetchAgreements())
+  assert.equal(await readFile(join(legal,'privacy-policy.txt'),'utf8'),privacy)
+  assert.equal(await readFile(join(legal,'user-agreement.txt'),'utf8'),agreement)
+  assert.equal(await readFile(join(legal,'user-agreement.txt.utf16'),'utf16le'),'\ufeff'+agreement.slice(2).replaceAll('\n','\r\n'))
+  assert.equal(JSON.parse(await readFile(join(legal,'version.json'))).effectiveDate,'2026-12-05')
+  manifest.legal.version = 'online-v3'
+  await writeFile(join(feed,'manifest.json'),JSON.stringify(manifest))
+  ok(run('manifest'))
+  ok(run('download'))
+  ok(run('receipt','-HostVersion',root))
+  assert.equal(JSON.parse(await readFile(join(root,'.cannbot-install.json'))).legalVersion,'online-v2')
 })

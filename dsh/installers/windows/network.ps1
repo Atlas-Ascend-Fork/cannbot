@@ -120,10 +120,7 @@ function Receive-Installer([string]$Uri, [string]$Destination, [string]$Phase = 
     }
 }
 
-# The Windows release reader consumes stdout as bytes, including for tarballs.
-if ($DownloadUrl) {
-    $ErrorActionPreference = 'Stop'
-    $ProgressPath = if ($ProgressPhase) { $env:CANNBOT_SETUP_PROGRESS_PATH }
+function Copy-ReleaseResource([uri]$DownloadUrl, [long]$MaxBytes, [IO.Stream]$Destination, [string]$ProgressPhase, [int]$TimeoutMs = 30000) {
     $response = $null
     try {
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -132,8 +129,8 @@ if ($DownloadUrl) {
             $request = [Net.HttpWebRequest]::Create($DownloadUrl)
             $request.Proxy = Get-InstallerProxy $DownloadUrl
             $request.AllowAutoRedirect = $false
-            $request.Timeout = 30000
-            $request.ReadWriteTimeout = 30000
+            $request.Timeout = $TimeoutMs
+            $request.ReadWriteTimeout = $TimeoutMs
             $response = $request.GetResponse()
             $status = [int]$response.StatusCode
             if ($status -notin @(301,302,303,307,308)) { break }
@@ -143,16 +140,26 @@ if ($DownloadUrl) {
             $DownloadUrl = [uri]::new($DownloadUrl, $location)
         }
         if ($status -lt 200 -or $status -ge 300) { throw "HTTP $status" }
-        $size = Copy-InstallerStream $response ([Console]::OpenStandardOutput()) $MaxBytes $ProgressPhase
+        $size = Copy-InstallerStream $response $Destination $MaxBytes $ProgressPhase
         if ($ProgressPhase) { Report-Setup $ProgressPhase $size $size }
     } catch {
         $reason = $_.Exception.GetBaseException()
         if ($reason -is [Net.WebException] -and $reason.Response) { $description = 'HTTP ' + [int]$reason.Response.StatusCode; $reason.Response.Dispose() }
         else { $description = $reason.Message }
-        [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-        [Console]::Error.WriteLine($DownloadUrl.AbsoluteUri + ' - ' + $description)
-        exit 1
+        throw ($DownloadUrl.AbsoluteUri + ' - ' + $description)
     } finally {
         if ($response) { $response.Dispose() }
+    }
+}
+
+# The Node release reader consumes stdout as bytes, including for tarballs.
+if ($DownloadUrl) {
+    $ErrorActionPreference = 'Stop'
+    $ProgressPath = if ($ProgressPhase) { $env:CANNBOT_SETUP_PROGRESS_PATH }
+    try { Copy-ReleaseResource $DownloadUrl $MaxBytes ([Console]::OpenStandardOutput()) $ProgressPhase }
+    catch {
+        [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+        [Console]::Error.WriteLine($_.Exception.Message)
+        exit 1
     }
 }

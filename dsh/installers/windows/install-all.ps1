@@ -19,7 +19,7 @@ param(
     [switch]$Check,
     [switch]$Upgrade,
     [switch]$DisclosureAccepted,
-    [ValidateSet('Prepare','Apply','Both')][string]$Action = 'Both',
+    [ValidateSet('Inspect','Prepare','Apply','Both')][string]$Action = 'Both',
     [string]$ProgressPath = '',
     [string]$InstallDirectory = '',
     [string]$InspectPath = ''
@@ -138,6 +138,9 @@ function Assert-Environment([string]$Executable) {
         Assert-InstallDirectory $InstallDirectory
         Assert-WritableDirectory $InstallDirectory
     }
+    if ($InstallDirectory -and (Test-Path -LiteralPath (Join-Path $repoRoot 'legal\version.json'))) {
+        Assert-WritableDirectory (Join-Path $InstallDirectory 'CANNBot\legal')
+    }
     $profileDirectory = Split-Path -Parent $profilePkg
     Report-Setup 'profile-directory'
     foreach ($relative in @('.', '.cannbot-workbench', 'node_modules\@cannbot-plugin')) {
@@ -150,7 +153,27 @@ function Assert-Environment([string]$Executable) {
         $stream = [IO.File]::Open($profilePkg, 'Open', 'ReadWrite', 'Read')
         $stream.Dispose()
     }
-    if ($Executable -and -not $Upgrade) { Assert-HostVersion $Executable }
+    if ($Executable -and -not $Upgrade -and $Action -ne 'Inspect') { Assert-HostVersion $Executable }
+}
+
+function Install-LegalSnapshot([string]$HostExe) {
+    $source = Join-Path $repoRoot 'legal'
+    $metadata = Join-Path $source 'version.json'
+    if (-not [IO.File]::Exists($metadata)) {
+        return # Source/legacy installation.
+    }
+    $target = Join-Path (Split-Path -Parent $HostExe) 'CANNBot\legal'
+    [void][IO.Directory]::CreateDirectory($target)
+    foreach ($name in @('LICENSE','THIRD_PARTY_NOTICES.md','user-agreement.txt','privacy-policy.txt','version.json')) {
+        $parent = if ($name -in @('LICENSE','THIRD_PARTY_NOTICES.md')) { $repoRoot } else { $source }
+        $temp = Join-Path $target ([guid]::NewGuid().ToString('N') + '.tmp')
+        $destination = Join-Path $target $name
+        try {
+            [IO.File]::Copy((Join-Path $parent $name), $temp)
+            if ([IO.File]::Exists($destination)) { [IO.File]::Replace($temp, $destination, [System.Management.Automation.Language.NullString]::Value) }
+            else { [IO.File]::Move($temp, $destination) }
+        } finally { [IO.File]::Delete($temp) }
+    }
 }
 
 function Assert-HostVersion([string]$Executable) {
@@ -296,9 +319,22 @@ if ($Check) {
     return
 }
 
-if (-not $DisclosureAccepted) { throw 'Open the CANNBot setup wizard to review the release agreements.' }
 $releaseDir = Join-Path $repoRoot 'release'
 $releaseScript = Join-Path $PSScriptRoot 'release.ps1'
+if ($Action -eq 'Inspect') {
+    Assert-Environment $dshExe
+    Report-Setup 'inspected' -Executable $dshExe
+    return
+}
+if (-not $DisclosureAccepted) { throw 'Open the CANNBot setup wizard to review the release agreements.' }
+$snapshot = [IO.File]::Exists((Join-Path $repoRoot 'legal\version.json'))
+if (-not $snapshot -and [IO.File]::Exists((Join-Path $PSScriptRoot 'setup-icon.ico'))) { throw 'The accepted agreements are missing. Restart setup.' }
+if ($snapshot -and $Action -ne 'Apply') {
+    Assert-DshClosed
+    Report-Setup 'manifest'
+    & $releaseScript -Action manifest -DshExecutable $dshExe
+    if ($LASTEXITCODE -ne 0) { throw 'Could not obtain the release manifest.' }
+}
 $release = Get-Content -LiteralPath (Join-Path $releaseDir 'manifest.json') -Encoding UTF8 -Raw | ConvertFrom-Json
 $officialHost = $release.hosts.'win32-x64'
 $planFile = Join-Path $releaseDir 'prepared.json'
@@ -308,6 +344,9 @@ $stage = Join-Path $releaseDir 'workbench'
 
 Assert-Environment $dshExe
 if ($Action -ne 'Apply') {
+    if ($snapshot -and -not $dshExe) {
+        if (-not [IO.File]::Exists((Join-Path $releaseDir 'host-download-approved'))) { throw 'HOST_NOTICE_REQUIRED' }
+    }
     if (Test-Path -LiteralPath $planFile) { [IO.File]::Delete($planFile) }
     if ((-not $dshExe -or $Upgrade) -and -not [IO.File]::Exists($installer)) { $null = Download-Installer }
     if (-not [IO.File]::Exists($archive)) {
@@ -357,6 +396,7 @@ Report-Setup 'plugin'
 Say '> provision.ps1'
 & powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $provisionScript -DshExecutable $dshExe -PluginArchive $archive -PluginVersion $release.version -BuildId $release.buildId -PreparedWorkbench $stage
 if ($LASTEXITCODE -ne 0) { Assert-DshClosed; throw 'Could not activate the prepared workbench.' }
+Install-LegalSnapshot $dshExe
 & $releaseScript -Action receipt -DshExecutable $dshExe -HostVersion (Split-Path -Parent $profilePkg)
 if ($LASTEXITCODE -ne 0) { throw 'Could not save the installation receipt.' }
 Report-Setup 'complete' -Executable $dshExe

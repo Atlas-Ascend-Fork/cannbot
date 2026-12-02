@@ -22,9 +22,11 @@ const read = file => readFileSync(file, 'utf8').replaceAll('\r\n', '\n').trimEnd
 const require = createRequire(import.meta.url)
 
 test('the installer open-source notice includes the repository license and bundled third-party notices', () => {
-  const notice = read(join(root, 'legal/open-source-notices.txt'))
+  const notice = read(join(root, '../.gitcode/portal/legal/opensource.md'))
   assert.ok(notice.includes(read(join(root, 'LICENSE'))))
-  assert.ok(notice.includes(read(join(root, 'THIRD_PARTY_NOTICES.md'))))
+  // The portal places the third-party notice under an appendix, nesting its headings by two levels.
+  const appendix = read(join(root, 'THIRD_PARTY_NOTICES.md')).replace(/^(#{1,4}) /gm, '##$1 ')
+  assert.ok(notice.includes(appendix))
 })
 
 test('notices preserve complete licenses for code actually included in the release', () => {

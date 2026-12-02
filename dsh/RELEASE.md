@@ -6,15 +6,17 @@
 
 ## 协议与声明
 
-官网页脚链接到以下 Markdown 页面。安装器下次启动时从 `master` 读取对应的 UTF-8 纯文本。
+官网和 Windows、Linux、macOS 安装器共用 `.gitcode/portal/legal/` 下的三份 Markdown 原文。
 
-| 文档 | 官网 | 安装器 |
-| --- | --- | --- |
-| 用户协议 | [terms.md](../.gitcode/portal/legal/terms.md) | [user-agreement.txt](legal/user-agreement.txt) |
-| 隐私政策 | [privacy.md](../.gitcode/portal/legal/privacy.md) | [privacy-policy.txt](legal/privacy-policy.txt) |
-| 开源软件声明 | [opensource.md](../.gitcode/portal/legal/opensource.md) | [open-source-notices.txt](legal/open-source-notices.txt) |
+| 文档 | 官网与安装器原文 |
+| --- | --- |
+| 用户协议 | [terms.md](../.gitcode/portal/legal/terms.md) |
+| 隐私政策 | [privacy.md](../.gitcode/portal/legal/privacy.md) |
+| 开源软件声明 | [opensource.md](../.gitcode/portal/legal/opensource.md) |
 
-更新正文时同步两份格式，并更新 [协议版本](tools/legal-manifest.json) 和 [发布清单](release/manifest.json) 中的 `legal.version`。开源软件声明保留 CANN-2.0 和随包第三方软件的完整许可文本。
+更新上述原文后，在 [协议版本](tools/legal-manifest.json) 中登记版本，并运行 `npm run release:feed` 更新发布清单。开源软件声明保留 CANN-2.0 和随包第三方软件的完整许可文本。
+
+发布新协议后，已发布的 Windows EXE 联网运行即可读取新版。官网协议获取失败时，安装停止，可重试或退出。安装完成后，用户可在安装目录的 `CANNBot/legal/` 中查阅本次确认的两份协议、许可证、第三方声明以及记录版本号和生效日期的 `version.json`。
 
 ## 构建安装器
 

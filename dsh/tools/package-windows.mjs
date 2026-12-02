@@ -24,7 +24,7 @@ const temporary = await mkdtemp(join(tmpdir(), 'cannbot-setup-'))
 try {
   await mkdir(join(temporary, 'package'))
   for (const relative of ['LICENSE', 'THIRD_PARTY_NOTICES.md']) await copyFile(join(root, relative), join(temporary, 'package', relative))
-  for (const relative of ['installers/windows/install-all.ps1', 'installers/windows/network.ps1', 'installers/windows/provision.ps1', 'installers/windows/ensure-workbench.mjs', 'installers/windows/setup-worker.ps1', 'installers/windows/release.ps1', 'installers/common/release.mjs']) {
+  for (const relative of ['installers/windows/install-all.ps1', 'installers/windows/agreements.ps1', 'installers/windows/network.ps1', 'installers/windows/provision.ps1', 'installers/windows/ensure-workbench.mjs', 'installers/windows/setup-worker.ps1', 'installers/windows/release.ps1', 'installers/common/release.mjs']) {
     const target = join(temporary, 'package', relative)
     await mkdir(dirname(target), { recursive: true })
     await copyFile(join(root, relative), target)

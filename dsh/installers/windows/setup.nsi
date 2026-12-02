@@ -22,8 +22,6 @@ SetFont "Microsoft YaHei UI" 9
 !include FileFunc.nsh
 !include Win\COM.nsh
 !include LogicLib.nsh
-!include StrFunc.nsh
-${StrStr}
 !define MUI_ICON "${ASSETS}\setup-icon.ico"
 !define MUI_HEADERIMAGE
 !define MUI_HEADERIMAGE_RIGHT
@@ -35,7 +33,11 @@ ${StrStr}
 !define MUI_CUSTOMFUNCTION_ABORT OnCancel
 
 Var Dialog
-Var Consent
+Var AgreementDownload
+Var AgreementDirectory
+Var AgreementNoteFont
+Var FinishFont
+Var AgreementCheckbox
 Var ConsentValue
 Var ExistingExe
 Var InstalledExe
@@ -58,24 +60,24 @@ Var ActivityBox
 Var ActivitySize
 Var ExtractDirectory
 Var DisclosureText
-Var DisclosureBrowser
 Var DisclosureSelect
 Var DisclosurePath
-Var DisclosureUrl
-Var DocumentIndex
 Var DirectoryInput
 Var DirectoryHint
 Var ExistingConsent
 Var ExistingConsentValue
 
+Page custom AgreementDownloadShow AgreementDownloadLeave
+Page custom AgreementShow AgreementLeave
 Page custom BootstrapShow BootstrapLeave
-Page custom WelcomeShow WelcomeLeave
 Page custom DirectoryShow DirectoryLeave
-Page custom SetupShow SetupLeave
+Page custom PreflightShow SetupLeave
+Page custom HostNoticeShow HostNoticeLeave
+Page custom InstallShow SetupLeave
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipInstFiles
 !insertmacro MUI_PAGE_INSTFILES
-!define MUI_FINISHPAGE_TITLE "CANNBot工作台安装完成"
-!define MUI_FINISHPAGE_TEXT "已安装 CANNBot工作台，可创建工作区或连接远程服务器。$\r$\n$\r$\n点击“完成”应用以下选项。"
+!define MUI_FINISHPAGE_TITLE "安装完成"
+!define MUI_FINISHPAGE_TEXT "现在，交给 CANNBot"
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_TEXT "启动 CANNBot工作台"
 !define MUI_FINISHPAGE_RUN_FUNCTION LaunchWorkbench
@@ -83,6 +85,7 @@ Page custom SetupShow SetupLeave
 !define MUI_FINISHPAGE_SHOWREADME_TEXT "创建桌面快捷方式"
 !define MUI_FINISHPAGE_SHOWREADME_FUNCTION CreateDesktopShortcut
 !define MUI_FINISHPAGE_NOREBOOTSUPPORT
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW FinishLayout
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
@@ -90,7 +93,7 @@ Function .onInit
   SetShellVarContext current
   StrCpy $ConsentValue ${BST_UNCHECKED}
   StrCpy $ExistingConsentValue ${BST_UNCHECKED}
-  StrCpy $DocumentIndex 0
+  StrCpy $AgreementDownload 0
   InitPluginsDir
   ${GetParameters} $0
   ClearErrors
@@ -129,6 +132,13 @@ Function .onInit
 FunctionEnd
 
 Function .onGUIEnd
+  Call StopAgreementDownload
+  ${If} $AgreementNoteFont != 0
+    System::Call 'gdi32::DeleteObject(p $AgreementNoteFont)'
+  ${EndIf}
+  ${If} $FinishFont != 0
+    System::Call 'gdi32::DeleteObject(p $FinishFont)'
+  ${EndIf}
   ; Release the extraction directory before NSIS removes its temporary tree.
   SetOutPath "$TEMP"
 FunctionEnd
@@ -144,24 +154,6 @@ Function LoadWelcomeData
     Goto startupFailed
   ${EndIf}
   ReadINIStr $ExistingExe "$PLUGINSDIR\detected.ini" "setup" "executable"
-  Banner::show /NOUNLOAD "正在获取版本和安装协议…"
-  nsExec::ExecToStack /TIMEOUT=240000 '"$PowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\package\installers\windows\release.ps1" -Action prepare -DshExecutable "$ExistingExe" -StartupDetail "$PLUGINSDIR\startup-detail.ini"'
-  Pop $0
-  Pop $1
-  Banner::destroy
-  ${If} $0 != 0
-    ReadINIStr $2 "$PLUGINSDIR\startup-detail.ini" "error" "message"
-    ${If} $2 != ""
-      StrCpy $1 $2
-    ${EndIf}
-    ${StrStr} $2 $1 "HTTP 429"
-    ${If} $2 != ""
-      StrCpy $StartupError "下载站暂时限制了请求次数，请稍后重试。"
-    ${Else}
-      StrCpy $StartupError "请检查网络或代理设置后重试。"
-    ${EndIf}
-    Goto startupFailed
-  ${EndIf}
   ${If} $ExistingExe != ""
     ${GetParent} $ExistingExe $INSTDIR
   ${EndIf}
@@ -172,19 +164,6 @@ startupFailed:
   FileClose $0
   StrCpy $StartupError "$StartupError$\r$\n$1"
 FunctionEnd
-
-Function OpenDisclosureBrowser
-  Pop $0
-  ${If} $DisclosureUrl == ""
-    Return
-  ${EndIf}
-  ClearErrors
-  ExecShell "open" "$DisclosureUrl"
-  ${If} ${Errors}
-    MessageBox MB_ICONEXCLAMATION "无法打开默认浏览器，请复制以下地址查看原文：$\r$\n$DisclosureUrl"
-  ${EndIf}
-FunctionEnd
-
 
 Function LoadDisclosureText
   ; Read the complete UTF-16 file into a native edit control. Do not truncate
@@ -224,13 +203,11 @@ Function LoadDisclosureText
 FunctionEnd
 
 Function BootstrapShow
-  IfFileExists "$PLUGINSDIR\package\installation-documents\index.ini" 0 +2
-    Abort
   Call LoadWelcomeData
   ${If} $StartupError == ""
     Abort
   ${EndIf}
-  !insertmacro MUI_HEADER_TEXT "检查安装来源" "获取当前版本和安装协议后可以继续。"
+  !insertmacro MUI_HEADER_TEXT "安装环境检查" ""
   nsDialogs::Create 1018
   Pop $Dialog
   ${NSD_CreateLabel} 0 8u 100% 45u "$StartupError"
@@ -254,75 +231,20 @@ Function BootstrapLeave
   ${EndIf}
 FunctionEnd
 
-Function WelcomeShow
-  StrCpy $PageState ""
-  GetDlgItem $0 $HWNDPARENT 2
-  SendMessage $0 ${WM_SETTEXT} 0 "STR:$(^CancelBtn)"
-  !insertmacro MUI_HEADER_TEXT "欢迎安装 CANNBot" "基于开源的 harness 软件，接入 CANNBot 插件，$\r$\n一站式完成算子开发"
-  nsDialogs::Create 1018
-  Pop $Dialog
-  ; The page keeps the standard gray background. Only document contents are white.
-  ${NSD_CreateDropList} 0 0 100% 90u ""
-  Pop $DisclosureSelect
-  ReadINIStr $R0 "$PLUGINSDIR\package\installation-documents\index.ini" "documents" "count"
-  StrCpy $R1 0
-  ${DoWhile} $R1 < $R0
-    ReadINIStr $R2 "$PLUGINSDIR\package\installation-documents\index.ini" "$R1" "title"
-    ${NSD_CB_AddString} $DisclosureSelect $R2
-    IntOp $R1 $R1 + 1
-  ${Loop}
-  ${NSD_CB_SetSelectionIndex} $DisclosureSelect $DocumentIndex
-  ${NSD_OnChange} $DisclosureSelect DisclosureChanged
-  nsDialogs::CreateControl EDIT ${WS_CHILD}|${WS_VISIBLE}|${WS_TABSTOP}|${WS_VSCROLL}|${ES_MULTILINE}|${ES_READONLY}|${ES_AUTOVSCROLL} ${WS_EX_CLIENTEDGE} 0 22u 100% 86u ""
-  Pop $DisclosureText
-  SetCtlColors $DisclosureText 242424 FFFFFF
-  ${NSD_CreateLink} 210u 112u 90u 12u "查看在线原文"
-  Pop $DisclosureBrowser
-  ${NSD_OnClick} $DisclosureBrowser OpenDisclosureBrowser
-  ${NSD_CreateCheckbox} 0 128u 100% 12u "我同意用户协议，并已阅读隐私政策和开源软件声明"
-  Pop $Consent
-  ${NSD_SetState} $Consent $ConsentValue
-  ${NSD_OnClick} $Consent ConsentChanged
-  Call SelectDisclosure
-  Call UpdateConsent
-  nsDialogs::Show
+!include legal-pages.nsh
+
+Function PreflightShow
+  StrCpy $Action Inspect
+  StrCpy $RunRoot "$PLUGINSDIR\preflight"
+  CreateDirectory "$RunRoot"
+  Call SetupShow
 FunctionEnd
 
-Function DisclosureChanged
-  Pop $0
-  Call SelectDisclosure
-FunctionEnd
-
-Function SelectDisclosure
-  ${NSD_CB_GetSelectionIndex} $DisclosureSelect $DocumentIndex
-  ReadINIStr $0 "$PLUGINSDIR\package\installation-documents\index.ini" "$DocumentIndex" "file"
-  StrCpy $DisclosurePath "$PLUGINSDIR\package\installation-documents\$0"
-  ReadINIStr $DisclosureUrl "$PLUGINSDIR\package\installation-documents\index.ini" "$DocumentIndex" "url"
-  ${If} $DisclosureUrl == ""
-    ShowWindow $DisclosureBrowser ${SW_HIDE}
-  ${Else}
-    ShowWindow $DisclosureBrowser ${SW_SHOW}
-  ${EndIf}
-  Call LoadDisclosureText
-  SendMessage $DisclosureText ${EM_SETSEL} 0 0
-  SendMessage $DisclosureText ${EM_SCROLLCARET} 0 0
-FunctionEnd
-
-Function ConsentChanged
-  Pop $0
-  Call UpdateConsent
-FunctionEnd
-
-Function UpdateConsent
-  ${NSD_GetState} $Consent $ConsentValue
-  GetDlgItem $0 $HWNDPARENT 1
-  EnableWindow $0 $ConsentValue
-FunctionEnd
-
-Function WelcomeLeave
-  ${If} $ConsentValue != ${BST_CHECKED}
+Function InstallShow
+  StrCmp $ConsentValue 1 +2
     Abort
-  ${EndIf}
+  StrCpy $Action Prepare
+  Call SetupShow
 FunctionEnd
 
 Function DirectoryShow
@@ -470,7 +392,9 @@ FunctionEnd
 
 Function BeginEnvironmentCheck
   ${NSD_KillTimer} BeginEnvironmentCheck
-  StrCpy $Action Prepare
+  ${If} $Action == "Prepare"
+    StrCpy $RunRoot ""
+  ${EndIf}
   Call StartWorker
 FunctionEnd
 
@@ -551,7 +475,9 @@ Function SetupLeave
   ${If} $PageState == "complete"
     Return
   ${ElseIf} $PageState == "failed"
-    StrCpy $Action Prepare
+    ${If} $Action == "Apply"
+      StrCpy $Action Prepare
+    ${EndIf}
     Call StartWorker
   ${EndIf}
   Abort
@@ -621,7 +547,11 @@ Function StartWorker
   Delete "$RunRoot\progress.json.ini"
   Delete "$RunRoot\progress.json.cancel"
   ClearErrors
-  Exec '"$PowerShell" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$PLUGINSDIR\package\installers\windows\setup-worker.ps1" -RunRoot "$RunRoot" -InstallDirectory "$INSTDIR" -Action $Action'
+  StrCpy $0 ""
+  ${If} $ConsentValue == 1
+    StrCpy $0 "-DisclosureAccepted"
+  ${EndIf}
+  Exec '"$PowerShell" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$PLUGINSDIR\package\installers\windows\setup-worker.ps1" -RunRoot "$RunRoot" -InstallDirectory "$INSTDIR" -Action $Action $0'
   IfErrors launchFailed
   StrCpy $Running 1
   ${NSD_CreateTimer} PollWorker 250
@@ -679,7 +609,13 @@ workerDone:
     Call ShowFailure
     Return
   ${EndIf}
-  ${If} $Action == "Prepare"
+  ${If} $Action == "Inspect"
+    ReadINIStr $ExistingExe "$RunRoot\result.ini" "setup" "executable"
+    StrCpy $PageState complete
+    GetDlgItem $0 $HWNDPARENT 1
+    EnableWindow $0 1
+    System::Call 'user32::PostMessageW(p $HWNDPARENT, i ${WM_COMMAND}, p 1, p 0)'
+  ${ElseIf} $Action == "Prepare"
     StrCpy $Action Apply
     Call StartWorker
   ${Else}
@@ -790,6 +726,8 @@ Function ExplainFailure
   ReadINIStr $1 "$RunRoot\result.ini" "setup" "error"
   ${If} $1 == "DSH_RUNNING"
     StrCpy $0 "DeepSeek Harness 仍在运行。$\r$\n$\r$\n请先保存工作，在任务栏右下角右键单击 DeepSeek Harness 图标，选择“退出”。退出后点击“重试”。"
+  ${ElseIf} $1 == "HOST_NOTICE_REQUIRED"
+    StrCpy $0 "DeepSeek Harness 的安装状态已改变，请退出并重新打开安装向导。"
   ${ElseIf} $1 == "DISK_FULL"
     StrCpy $0 "用户配置所在磁盘的可用空间不足。请释放磁盘空间，然后重试。"
   ${ElseIf} $1 == "WINDOWS_X64"
@@ -816,6 +754,8 @@ Function ExplainFailure
     StrCpy $0 "无法检查剩余磁盘空间。请确认用户配置所在磁盘可用，然后重试。"
   ${ElseIf} $Phase == "profile-check"
     StrCpy $0 "无法读取或更新桌面配置。请检查配置文件格式和写权限，具体路径见日志。"
+  ${ElseIf} $Phase == "manifest"
+    StrCpy $0 "未能获取工作台发布清单。请检查网络或代理设置后重试。"
   ${ElseIf} $Phase == "packages"
   ${OrIf} $Phase == "download"
   ${OrIf} $Phase == "client-download"
@@ -887,6 +827,8 @@ Function UpdateProgress
     ${EndIf}
   ${ElseIf} $Phase == "npm-extract"
     StrCpy $0 "正在解包 npm…"
+  ${ElseIf} $Phase == "manifest"
+    StrCpy $0 "正在获取工作台发布清单…"
   ${ElseIf} $Phase == "packages"
     StrCpy $0 "正在解析并安装 CANNBot 工作台依赖…"
   ${ElseIf} $Phase == "measure"
@@ -922,6 +864,8 @@ FunctionEnd
 Function OnCancel
   ; A failed worker has already stopped. Exit directly from its error page.
   ${If} $PageState == "failed"
+  ${OrIf} $PageState == "legal"
+  ${OrIf} $PageState == "agreementFailed"
     Return
   ${EndIf}
   MessageBox MB_YESNO|MB_ICONQUESTION "确认取消安装 CANNBot工作台？" IDYES confirmed
@@ -944,6 +888,27 @@ FunctionEnd
 ; Installation runs on the custom page, which also owns retry and log access.
 Function SkipInstFiles
   Abort
+FunctionEnd
+
+; Keep the two standard finish actions together and align them with the logo.
+!macro FinishControl Control X Y Width Height
+  System::Call '*(i ${X}, i ${Y}, i ${Width}, i ${Height}) p .r0'
+  System::Call 'user32::MapDialogRect(p $mui.FinishPage, p r0)'
+  System::Call '*$0(i .r1, i .r2, i .r3, i .r4)'
+  System::Free $0
+  System::Call 'user32::MoveWindow(p ${Control}, i r1, i r2, i r3, i r4, i 1)'
+!macroend
+
+Function FinishLayout
+  SetCtlColors $mui.FinishPage.Title 242424 F9F3F4
+  SetCtlColors $mui.FinishPage.Text 8E1B25 FFFFFF
+  CreateFont $FinishFont "Microsoft YaHei UI" 16 600
+  SendMessage $mui.FinishPage.Text ${WM_SETFONT} $FinishFont 1
+  !insertmacro FinishControl $mui.FinishPage.Title 12 12 95 21
+  System::Call 'user32::SetWindowPos(p $mui.FinishPage.Title, p 0, i 0, i 0, i 0, i 0, i 0x13)'
+  !insertmacro FinishControl $mui.FinishPage.Text 153 89 182 26
+  !insertmacro FinishControl $mui.FinishPage.Run 153 119 160 15
+  !insertmacro FinishControl $mui.FinishPage.ShowReadme 153 138 160 15
 FunctionEnd
 
 Section "CANNBot"

@@ -111,7 +111,15 @@ export async function prepare(source, dir, download = getBytes) {
   const bytes = await readResource('版本清单', source.manifestUrl, 256 * 1024)
   const manifest = parseManifest(bytes)
   for (const doc of manifest.legal.documents) {
-    await writeFile(join(dir, doc.id + '.txt'), await readResource(doc.title, doc.url, 448 * 1024))
+    const url = new URL(doc.url)
+    let contents
+    try { contents = await readResource(doc.title, doc.url, 448 * 1024) }
+    catch (error) {
+      const file = /^\/api\/v5\/repos\/cann\/cannbot\/raw\/(\.gitcode\/portal\/legal\/[^/]+\.md)$/.exec(url.pathname)
+      if (url.hostname !== 'api.gitcode.com' || url.search !== '?ref=master' || !file) throw error
+      contents = await readResource(doc.title, 'https://raw.gitcode.com/cann/cannbot/raw/master/' + file[1], 448 * 1024)
+    }
+    await writeFile(join(dir, doc.id + '.txt'), contents)
   }
   await writeFile(join(dir, 'manifest.json'), bytes)
   return manifest
@@ -131,10 +139,10 @@ export async function getPackage(manifest, edition, dir, download = getBytes) {
   } finally { await rm(temporary, { force: true }) }
   return path
 }
-export async function recordInstallation(manifest, edition, profile) {
+export async function recordInstallation(manifest, edition, profile, legalVersion = manifest.legal.version) {
   const receipt = {
     schemaVersion: 1, edition, buildId: manifest.buildId, version: manifest.version,
-    legalVersion: manifest.legal.version, acceptedAt: new Date().toISOString(),
+    legalVersion, acceptedAt: new Date().toISOString(),
   }
   const path = join(profile, '.cannbot-install.json'), temp = path + '.' + process.pid + '.tmp'
   try {
@@ -158,10 +166,24 @@ async function windowsBytes(url, maxSize, progressPhase) {
   }
 }
 async function windows(action, dir, hostVersion) {
+  if (action === 'manifest') {
+    const source = await releaseSource(new URL('./release-source.json', import.meta.url))
+    const bytes = await windowsBytes(source.manifestUrl, 256 * 1024)
+    const manifest = parseManifest(bytes)
+    const host = manifest.hosts?.['win32-x64']
+    if (!host || httpsUrl(host.url).hostname !== 'download.deepseek.com') throw new Error('Missing official Windows setup information')
+    requireCompatible(manifest.dshRange, host.version)
+    await writeFile(join(dir, 'manifest.json'), bytes)
+    return
+  }
   const manifest = action === 'prepare'
     ? await prepare(await releaseSource(new URL('./release-source.json', import.meta.url)), dir, windowsBytes)
     : await frozenRelease(dir)
-  if (action === 'receipt') return recordInstallation(manifest, 'client', hostVersion)
+  if (action === 'receipt') {
+    const snapshot = await readFile(join(dir, '..', 'legal', 'version.json'), 'utf8')
+      .catch(error => { if (error.code !== 'ENOENT') throw error })
+    return recordInstallation(manifest, 'client', hostVersion, snapshot && JSON.parse(snapshot).version)
+  }
   if (action === 'host-version') return requireCompatible(manifest.dshRange, hostVersion)
   const host = manifest.hosts?.['win32-x64']
   if (!host || httpsUrl(host.url).hostname !== 'download.deepseek.com') throw new Error('Missing official Windows setup information')

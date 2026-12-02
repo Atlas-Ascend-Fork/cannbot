@@ -4,8 +4,6 @@
 
 官网隐私政策：<https://gitcode.com/org/cann/cannbot/legal/privacy.html>
 
-安装向导文本：<https://gitcode.com/cann/cannbot/blob/master/dsh/legal/privacy-policy.txt>
-
 ## 引言
 
 本政策适用于CANNBot智能体插件及其一键安装程序（含整包安装与插件安装两种获取方式），以及CANNBot官网的产品介绍、下载和文档页面（<https://gitcode.com/org/cann/cannbot/>）。本软件及官网由华为技术有限公司运营。华为技术有限公司（下称“我们”）是本政策所涉处理活动的个人信息处理者。我们深知个人信息对您的重要性，将按照《中华人民共和国个人信息保护法》等法律法规处理和保护您的个人信息。请您在使用本软件前仔细阅读本政策，特别是涉及您个人信息对外提供的条款。

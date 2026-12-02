@@ -28,6 +28,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 
 $PACKAGE_NAME = '@cannbot-plugin/cannbot-dsh'
 $BUNDLE_ENTRY = '@cannbot-plugin/cannbot-dsh'

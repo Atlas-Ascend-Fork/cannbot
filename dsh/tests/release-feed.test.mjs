@@ -18,9 +18,15 @@ test('the shipped installer reads the master agreements and downloads the two pi
   const raw = 'https://raw.gitcode.com/cann/cannbot/raw/master/dsh/'
   const source = await releaseSource(new URL('../installers/common/release-source.json', import.meta.url))
   assert.equal(source.manifestUrl, raw + 'release/manifest.json')
+  const api = 'https://api.gitcode.com/api/v5/repos/cann/cannbot/raw/.gitcode/portal/legal/'
+  const files = { 'user-agreement': 'terms.md', 'privacy-policy': 'privacy.md', 'open-source-notices': 'opensource.md' }
   const stage = await mkdtemp(resolve('.acceptance-master-release-'))
   t.after(() => rm(stage, { recursive: true, force: true }))
   const fromCheckout = url => {
+    if (url.startsWith(api)) {
+      assert.equal(new URL(url).search, '?ref=master')
+      return readFile(new URL('../../.gitcode/portal/legal/' + new URL(url).pathname.split('/').at(-1), import.meta.url))
+    }
     assert.ok(url.startsWith(raw), url)
     assert.equal(new URL(url).search, '')
     return readFile(new URL('../' + url.slice(raw.length), import.meta.url))
@@ -28,8 +34,8 @@ test('the shipped installer reads the master agreements and downloads the two pi
   const manifest = await prepare(source, stage, fromCheckout)
   assert.deepEqual(manifest.legal.documents.map(({ title }) => title), ['用户协议', '隐私政策', '开源软件声明'])
   for (const { id, url, viewUrl } of manifest.legal.documents) {
-    assert.equal(url, raw + 'legal/' + id + '.txt')
-    assert.equal(viewUrl, 'https://gitcode.com/cann/cannbot/blob/master/dsh/legal/' + id + '.txt')
+    assert.equal(url, api + files[id] + '?ref=master')
+    assert.equal(viewUrl, 'https://gitcode.com/cann/cannbot/blob/master/.gitcode/portal/legal/' + files[id])
     assert.deepEqual(await readFile(join(stage, id + '.txt')), await fromCheckout(url))
   }
   for (const edition of ['client', 'server']) {
@@ -63,6 +69,8 @@ test('public feed uses each published tarball and the common build ID without re
   const dir = await assembleFeed(options)
   assert.deepEqual(await readdir(dir), ['manifest.json'])
   const manifest = JSON.parse(await readFile(join(dir, 'manifest.json'), 'utf8'))
+  const shipped = JSON.parse(await readFile(new URL('release/manifest.json', root), 'utf8'))
+  assert.deepEqual(manifest.legal, shipped.legal)
   assert.equal(manifest.buildId, serverBuild)
   assert.equal(manifest.packages.server.url, 'https://registry.npmjs.org/cannbot-dsh-server.tgz')
   serverBuild = 'different-build'
