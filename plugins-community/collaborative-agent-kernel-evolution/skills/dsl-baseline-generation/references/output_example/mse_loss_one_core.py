@@ -5,6 +5,7 @@
 # for the full text of that License.
 
 import tile.language as tl
+import torch
 from vecpipe import ascend_kernel
 
 

@@ -5,6 +5,7 @@
 # for the full text of that License.
 
 import tile.language as tl
+import torch
 
 # bf16 variant: input/output GM data is bfloat16
 # UB computation uses float32 for precision (Cast bf16↔f32 handled during lowering)
