@@ -61,12 +61,19 @@ CANN_SOURCE=""
 IMAGE="quay.io/ascend/verl:verl-8.5.0-a3-ubuntu22.04-py3.11-latest"
 DRY_RUN=0
 
+require_option_value() {
+  if [[ $# -lt 2 || -z "$2" || "$2" == --* || "$2" == -[a-zA-Z]* ]]; then
+    echo "Option $1 requires a non-empty value" >&2
+    exit 2
+  fi
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --agent) AGENT="$2"; shift 2 ;;
-    --host) HOST="$2"; shift 2 ;;
-    --cann-source) CANN_SOURCE="$2"; shift 2 ;;
-    --image) IMAGE="$2"; shift 2 ;;
+    --agent) require_option_value "$@"; AGENT="$2"; shift 2 ;;
+    --host) require_option_value "$@"; HOST="$2"; shift 2 ;;
+    --cann-source) require_option_value "$@"; CANN_SOURCE="$2"; shift 2 ;;
+    --image) require_option_value "$@"; IMAGE="$2"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
     *) echo "Unknown arg: $1" >&2; exit 2 ;;
   esac
