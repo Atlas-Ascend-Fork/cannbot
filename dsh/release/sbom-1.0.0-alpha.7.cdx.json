@@ -1,0 +1,464 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "version": 1,
+  "metadata": {
+    "component": {
+      "bom-ref": "cannbot-dsh-release",
+      "type": "application",
+      "name": "CANNBot开发工作台",
+      "version": "1.0.0-alpha.7",
+      "description": "随包分发清单：实际发布的两个 npm 插件包及其内联组件；三端安装器按主线打包配方列示。DSH 本体单独列示。按需下载的 Node.js、包管理器、工作流、宿主内部依赖和部署时解析的依赖不计入随包组件。",
+      "licenses": [
+        {
+          "license": {
+            "name": "CANN Open Software License Agreement Version 2.0",
+            "url": "https://gitcode.com/cann/cannbot/blob/master/LICENSE"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "cannbot:buildId",
+          "value": "295189c0df4ce2cefba191f636d51eabbaea4beae71480dcaeb63483be2c586d"
+        },
+        {
+          "name": "cannbot:installerSourceCommit",
+          "value": "566fba289fcf93750dbaaa40bf46dc09e410aaf1"
+        }
+      ]
+    }
+  },
+  "components": [
+    {
+      "bom-ref": "client",
+      "type": "application",
+      "name": "@cannbot-plugin/cannbot-dsh",
+      "version": "1.0.0-alpha.7",
+      "description": "公开发布的客户端插件，内含同一构建的 Linux 服务器端包。",
+      "licenses": [
+        {
+          "license": {
+            "name": "CANN Open Software License Agreement Version 2.0",
+            "url": "https://gitcode.com/cann/cannbot/blob/master/LICENSE"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "website",
+          "url": "https://registry.npmjs.org/@cannbot-plugin/cannbot-dsh/-/cannbot-dsh-1.0.0-alpha.7.tgz"
+        }
+      ],
+      "purl": "pkg:npm/%40cannbot-plugin/cannbot-dsh@1.0.0-alpha.7",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "cbbc22779ddd5a6037bb3c9ac5b6ce2dc4285e7fc60890a38088011a94fee9ce"
+        }
+      ],
+      "properties": [
+        {
+          "name": "cannbot:externalRuntimeDependency",
+          "value": "pacote ^21.0.3"
+        },
+        {
+          "name": "cannbot:externalRuntimeDependency",
+          "value": "@cannbot-plugin/workflow-catalog ^1.0.4"
+        }
+      ]
+    },
+    {
+      "bom-ref": "server",
+      "type": "application",
+      "name": "@cannbot-plugin/cannbot-dsh-server",
+      "version": "1.0.0-alpha.7",
+      "description": "公开发布的 Linux 服务器端插件。",
+      "licenses": [
+        {
+          "license": {
+            "name": "CANN Open Software License Agreement Version 2.0",
+            "url": "https://gitcode.com/cann/cannbot/blob/master/LICENSE"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "website",
+          "url": "https://registry.npmjs.org/@cannbot-plugin/cannbot-dsh-server/-/cannbot-dsh-server-1.0.0-alpha.7.tgz"
+        }
+      ],
+      "purl": "pkg:npm/%40cannbot-plugin/cannbot-dsh-server@1.0.0-alpha.7",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "ebc9f8d0fd5b4cc95ea16ae821c9262ee5e66bcb4d13f3d58beb913f237486c9"
+        }
+      ],
+      "properties": [
+        {
+          "name": "cannbot:externalRuntimeDependency",
+          "value": "pacote ^21.0.3"
+        },
+        {
+          "name": "cannbot:externalRuntimeDependency",
+          "value": "@cannbot-plugin/workflow-catalog ^1.0.4"
+        }
+      ]
+    },
+    {
+      "bom-ref": "yaml",
+      "type": "library",
+      "name": "yaml",
+      "version": "2.9.1",
+      "description": "内联的 YAML 解析和序列化代码。",
+      "licenses": [
+        {
+          "license": {
+            "id": "ISC"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "website",
+          "url": "https://github.com/eemeli/yaml/tree/v2.9.1"
+        }
+      ],
+      "copyright": "Copyright Eemeli Aro <eemeli@gmail.com>",
+      "purl": "pkg:npm/yaml@2.9.1"
+    },
+    {
+      "bom-ref": "rolldown",
+      "type": "library",
+      "name": "rolldown",
+      "version": "1.2.19",
+      "description": "生成的运行时辅助代码。随附上游声明列有 Rollup 贡献者和 Evan Wallace 的 MIT 许可。",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "website",
+          "url": "https://github.com/rolldown/rolldown/tree/v1.2.19"
+        }
+      ],
+      "copyright": "Copyright (c) 2024-present VoidZero Inc. & Contributors",
+      "purl": "pkg:npm/rolldown@1.2.19"
+    },
+    {
+      "bom-ref": "oxc",
+      "type": "library",
+      "name": "@oxc-project/runtime",
+      "version": "0.156.0",
+      "description": "内联的 usingCtx 资源释放代码。",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "website",
+          "url": "https://www.npmjs.com/package/@oxc-project/runtime/v/0.156.0"
+        }
+      ],
+      "copyright": "Copyright (c) 2024-present VoidZero Inc. & Contributors\nCopyright (c) 2023 Boshen",
+      "purl": "pkg:npm/%40oxc-project/runtime@0.156.0"
+    },
+    {
+      "bom-ref": "xterm",
+      "type": "library",
+      "name": "@xterm/xterm",
+      "version": "6.0.0",
+      "description": "前端初始化终端。",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "website",
+          "url": "https://github.com/xtermjs/xterm.js/tree/6.0.0"
+        }
+      ],
+      "copyright": "Copyright (c) 2017-2019, The xterm.js authors\nCopyright (c) 2014-2016, SourceLair Private Company\nCopyright (c) 2012-2013, Christopher Jeffrey",
+      "purl": "pkg:npm/%40xterm/xterm@6.0.0"
+    },
+    {
+      "bom-ref": "file-lock",
+      "type": "library",
+      "name": "@cannbot-plugin/cannbot-dsh-install",
+      "version": "1.0.0",
+      "description": "仅内联 packages/install/lib/file-lock.mjs。",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "website",
+          "url": "https://gitcode.com/cann/cannbot/tree/566fba2/dsh/packages/install"
+        }
+      ],
+      "copyright": "Copyright (c) 2026 CANNBot contributors",
+      "purl": "pkg:npm/%40cannbot-plugin/cannbot-dsh-install@1.0.0"
+    },
+    {
+      "bom-ref": "dsh-build-preset",
+      "type": "library",
+      "name": "DeepSeek Harness client build preset",
+      "version": "0.2.1-rc.3",
+      "description": "DSH 0.2.1-rc.3 构建预设生成的模块注册和 CSS 注入代码。",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "website",
+          "url": "https://github.com/deepseek-ai/deepseek-harness"
+        }
+      ],
+      "copyright": "Copyright (c) 2026 DeepSeek"
+    },
+    {
+      "bom-ref": "nsis",
+      "type": "framework",
+      "name": "NSIS (electron-builder distribution)",
+      "version": "3.0.4.1",
+      "description": "Windows 安装器引导程序、Modern UI 2、nsDialogs、nsExec、System、zlib 解压模块。",
+      "licenses": [
+        {
+          "license": {
+            "id": "Zlib"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "website",
+          "url": "https://github.com/electron-userland/electron-builder-binaries/releases/tag/nsis-3.0.4.1"
+        }
+      ],
+      "copyright": "Copyright (C) 1999-2018 Contributors"
+    },
+    {
+      "bom-ref": "installer-windows",
+      "type": "application",
+      "name": "CANNBot Windows installer",
+      "description": "按本期主线安装器源码及打包配方列示。安装时取得工作台及所需宿主。",
+      "licenses": [
+        {
+          "license": {
+            "name": "CANN Open Software License Agreement Version 2.0",
+            "url": "https://gitcode.com/cann/cannbot/blob/master/LICENSE"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "website",
+          "url": "https://gitcode.com/cann/cannbot/tree/566fba2/dsh/installers/windows"
+        }
+      ]
+    },
+    {
+      "bom-ref": "installer-linux",
+      "type": "application",
+      "name": "CANNBot Linux installer",
+      "description": "按本期主线安装器源码及打包配方列示。安装时取得工作台及所需宿主；Linux 也支持选择服务器版。",
+      "licenses": [
+        {
+          "license": {
+            "name": "CANN Open Software License Agreement Version 2.0",
+            "url": "https://gitcode.com/cann/cannbot/blob/master/LICENSE"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "website",
+          "url": "https://gitcode.com/cann/cannbot/tree/566fba2/dsh/installers/linux"
+        }
+      ]
+    },
+    {
+      "bom-ref": "installer-macos",
+      "type": "application",
+      "name": "CANNBot macOS installer",
+      "description": "按本期主线安装器源码及打包配方列示。安装时取得工作台及所需宿主。",
+      "licenses": [
+        {
+          "license": {
+            "name": "CANN Open Software License Agreement Version 2.0",
+            "url": "https://gitcode.com/cann/cannbot/blob/master/LICENSE"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "website",
+          "url": "https://gitcode.com/cann/cannbot/tree/566fba2/dsh/installers/macos"
+        }
+      ]
+    },
+    {
+      "bom-ref": "windows-host",
+      "type": "application",
+      "name": "DeepSeek Harness desktop",
+      "version": "0.2.2-rc.5",
+      "description": "Windows 官方桌面安装器。清单标注版本；下载地址滚动更新，也可复用已有安装。",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "website",
+          "url": "https://download.deepseek.com/desktop/dsh-latest-windows-x64.exe"
+        }
+      ],
+      "copyright": "Copyright (c) 2026 DeepSeek",
+      "properties": [
+        {
+          "name": "cannbot:distribution",
+          "value": "separately-acquired-host"
+        }
+      ]
+    },
+    {
+      "bom-ref": "unix-host",
+      "type": "application",
+      "name": "@deepseek-ai/dsh",
+      "version": "0.2.2-rc.2",
+      "description": "Linux/macOS 整包安装所指定的官方 npm 宿主；可复用本机兼容版本。",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "website",
+          "url": "https://www.npmjs.com/package/@deepseek-ai/dsh"
+        }
+      ],
+      "copyright": "Copyright (c) 2026 DeepSeek",
+      "properties": [
+        {
+          "name": "cannbot:distribution",
+          "value": "separately-acquired-host"
+        }
+      ],
+      "purl": "pkg:npm/%40deepseek-ai/dsh@0.2.2-rc.2"
+    },
+    {
+      "bom-ref": "ssh-host",
+      "type": "application",
+      "name": "@deepseek-ai/dsh",
+      "version": "0.2.2-rc.1",
+      "description": "SSH 部署的默认宿主版本；实际版本取决于远端已有安装及部署配置。",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "website",
+          "url": "https://www.npmjs.com/package/@deepseek-ai/dsh"
+        }
+      ],
+      "copyright": "Copyright (c) 2026 DeepSeek",
+      "properties": [
+        {
+          "name": "cannbot:distribution",
+          "value": "separately-acquired-host"
+        }
+      ],
+      "purl": "pkg:npm/%40deepseek-ai/dsh@0.2.2-rc.1"
+    }
+  ],
+  "dependencies": [
+    {
+      "ref": "cannbot-dsh-release",
+      "dependsOn": [
+        "installer-windows",
+        "installer-linux",
+        "installer-macos",
+        "client",
+        "server"
+      ]
+    },
+    {
+      "ref": "client",
+      "dependsOn": [
+        "yaml",
+        "rolldown",
+        "oxc",
+        "xterm",
+        "file-lock",
+        "dsh-build-preset",
+        "server",
+        "ssh-host"
+      ]
+    },
+    {
+      "ref": "server",
+      "dependsOn": [
+        "yaml",
+        "rolldown",
+        "oxc",
+        "xterm",
+        "file-lock",
+        "dsh-build-preset"
+      ]
+    },
+    {
+      "ref": "installer-windows",
+      "dependsOn": [
+        "client",
+        "nsis",
+        "windows-host"
+      ]
+    },
+    {
+      "ref": "installer-linux",
+      "dependsOn": [
+        "client",
+        "server",
+        "unix-host"
+      ]
+    },
+    {
+      "ref": "installer-macos",
+      "dependsOn": [
+        "client",
+        "unix-host"
+      ]
+    }
+  ]
+}

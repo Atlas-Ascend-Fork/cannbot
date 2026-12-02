@@ -59,6 +59,8 @@ legal:
     href: /legal/privacy.html
   - text: 用户协议
     href: /legal/terms.html
+  - text: 开源软件声明
+    href: /legal/opensource.html
 accountLabels:
   zh: { login: 登录, logout: 退出登录, profile: 个人主页, account: 账户 }
   en: { login: Sign in, logout: Sign out, profile: Profile, account: Account }

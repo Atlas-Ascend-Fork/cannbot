@@ -6,15 +6,15 @@
 
 ## 协议与声明
 
-在 `master` 中替换以下 UTF-8 文本，安装器下次打开时会读取新正文。社区下载页也应提供这三个文件及软件来源说明。
+官网页脚链接到以下 Markdown 页面。安装器下次启动时从 `master` 读取对应的 UTF-8 纯文本。
 
-| 安装器显示 | 替换文件 |
-| --- | --- |
-| 用户协议 | [user-agreement.txt](legal/user-agreement.txt) |
-| 隐私政策 | [privacy-policy.txt](legal/privacy-policy.txt) |
-| 开源软件声明 | [open-source-notices.txt](legal/open-source-notices.txt) |
+| 文档 | 官网 | 安装器 |
+| --- | --- | --- |
+| 用户协议 | [terms.md](../.gitcode/portal/legal/terms.md) | [user-agreement.txt](legal/user-agreement.txt) |
+| 隐私政策 | [privacy.md](../.gitcode/portal/legal/privacy.md) | [privacy-policy.txt](legal/privacy-policy.txt) |
+| 开源软件声明 | [opensource.md](../.gitcode/portal/legal/opensource.md) | [open-source-notices.txt](legal/open-source-notices.txt) |
 
-首次公开下载前填入正式协议和隐私政策。开源软件声明中保留 CANN-2.0 和随包第三方软件的完整许可文本。
+更新正文时同步两份格式，并更新 [协议版本](tools/legal-manifest.json) 和 [发布清单](release/manifest.json) 中的 `legal.version`。开源软件声明保留 CANN-2.0 和随包第三方软件的完整许可文本。
 
 ## 构建安装器
 
