@@ -29,7 +29,6 @@ function Write-Activity($record) {
     }
 }
 try {
-    [IO.File]::WriteAllText((Join-Path $RunRoot 'worker.ini'), "[setup]`r`npid=$PID`r`n", [Text.Encoding]::Unicode)
     $log = Join-Path $RunRoot 'installation.log'
     if (-not [IO.File]::Exists($log)) { [IO.File]::WriteAllText($log, '', [Text.UTF8Encoding]::new($true)) }
     Start-Transcript -LiteralPath $log -Append | Out-Null
@@ -47,7 +46,7 @@ try {
     $code = 0
 } catch {
     $message = $_.Exception.Message
-    if ($message -notin @('DSH_RUNNING','WINDOWS_X64','INCOMPATIBLE_DSH','DISK_FULL','PREPARE_AGAIN','LOW_INTEGRITY','HOST_NOTICE_REQUIRED')) {
+    if ($message -notin @('DSH_RUNNING','WINDOWS_X64','INCOMPATIBLE_DSH','DISK_FULL','PREPARE_AGAIN','LOW_INTEGRITY','HOST_NOTICE_REQUIRED','INSTALL_DIRECTORY_NOT_EMPTY')) {
         $message = if ($_.Exception -is [OperationCanceledException]) { 'CANCELLED' } else { 'STEP_FAILED' }
     }
     Write-Activity $_.Exception.Message

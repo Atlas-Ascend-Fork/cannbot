@@ -160,6 +160,27 @@ test('each retry checks a running DSH, including tray-only processes, before dow
   }
 })
 
+test('a fresh install rejects a leftover directory before downloading and accepts a new or empty target', windows, async t => {
+  const setup = wizard(t, { installed: false })
+  const leftovers = join(setup.target, 'resources')
+  mkdirSync(leftovers)
+  writeFileSync(join(leftovers, 'app.asar'), 'previous installation')
+  for (const action of ['Inspect', 'Prepare', 'Apply']) {
+    const result = await setup.worker(action)
+    assert.equal(result.status, 1)
+    assert.match(result.outcome, /INSTALL_DIRECTORY_NOT_EMPTY/)
+    assert.ok(result.log.includes(setup.target))
+    assert.equal(existsSync(setup.calls), false)
+    assert.equal(existsSync(join(setup.release, 'official-dsh-setup.exe')), false)
+    assert.equal(readFileSync(join(leftovers, 'app.asar'), 'utf8'), 'previous installation')
+  }
+  rmSync(leftovers, { recursive: true })
+  assert.equal((await setup.worker('Inspect')).status, 0)
+  rmSync(setup.target, { recursive: true })
+  assert.equal((await setup.worker('Inspect')).status, 0)
+  assert.equal(existsSync(setup.target), false)
+})
+
 test('a blocked profile directory identifies the user configuration before downloads', windows, async t => {
   const setup = wizard(t)
   writeFileSync(setup.home, 'file in place of profile directory')
@@ -261,7 +282,7 @@ test('explicit agreement precedes detection, directory selection, preflight and 
   assert.match(source, /Function SetupShow\b[^]*?安装环境检查[^]*?NSD_CreateTimer\} BeginEnvironmentCheck/)
   const poll = source.match(/Function PollWorker\b([^]*?)FunctionEnd/)[1]
   assert.match(poll, /\$Action == "Prepare"\s+StrCpy \$Action Apply\s+Call StartWorker/)
-  assert.match(source, /Page custom AgreementDownloadShow AgreementDownloadLeave\s+Page custom AgreementShow AgreementLeave\s+Page custom BootstrapShow BootstrapLeave\s+Page custom DirectoryShow DirectoryLeave\s+Page custom PreflightShow SetupLeave\s+Page custom HostNoticeShow HostNoticeLeave\s+Page custom InstallShow SetupLeave/)
+  assert.match(source, /Page custom AgreementDownloadShow AgreementDownloadLeave\s+Page custom AgreementShow AgreementLeave\s+Page custom BootstrapShow BootstrapLeave\s+Page custom DirectoryShow DirectoryLeave\s+Page custom PreflightShow SetupLeave\s+Page custom InstallShow SetupLeave/)
   assert.match(source, /Function InstallShow\s+StrCmp \$ConsentValue 1 \+2\s+Abort/)
 })
 

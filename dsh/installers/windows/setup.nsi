@@ -72,7 +72,6 @@ Page custom AgreementShow AgreementLeave
 Page custom BootstrapShow BootstrapLeave
 Page custom DirectoryShow DirectoryLeave
 Page custom PreflightShow SetupLeave
-Page custom HostNoticeShow HostNoticeLeave
 Page custom InstallShow SetupLeave
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipInstFiles
 !insertmacro MUI_PAGE_INSTFILES
@@ -249,12 +248,13 @@ FunctionEnd
 
 Function DirectoryShow
   StrCpy $PageState ""
+  Delete "$PLUGINSDIR\package\release\host-download-approved"
   GetDlgItem $0 $HWNDPARENT 2
   SendMessage $0 ${WM_SETTEXT} 0 "STR:$(^CancelBtn)"
-  !insertmacro MUI_HEADER_TEXT "安装位置" "确认安装方式及程序位置。"
   nsDialogs::Create 1018
   Pop $Dialog
   ${If} $ExistingExe != ""
+    !insertmacro MUI_HEADER_TEXT "安装位置" "确认安装方式及程序位置。"
     ${NSD_CreateLabel} 0 0 100% 36u "检测到您已安装 DeepSeek Harness。$\r$\nCANNBot工作台将以插件的形式扩展现有 DeepSeek Harness 软件。"
     Pop $0
     ${NSD_CreateLabel} 0 48u 100% 12u "DeepSeek Harness 安装位置"
@@ -266,22 +266,24 @@ Function DirectoryShow
     Pop $ExistingConsent
     ${NSD_SetState} $ExistingConsent $ExistingConsentValue
     ${NSD_OnClick} $ExistingConsent ExistingConsentChanged
+    GetDlgItem $0 $HWNDPARENT 1
+    SendMessage $0 ${WM_SETTEXT} 0 "STR:开始安装(&I)"
   ${Else}
-    ${NSD_CreateLabel} 0 0 100% 42u "CANNBot工作台当前以 DeepSeek Harness 插件形式提供。$\r$\n下面将先下载安装 DeepSeek Harness，再接入 CANNBot 插件。$\r$\n请选择 DeepSeek Harness 的安装文件夹。"
+    !insertmacro MUI_HEADER_TEXT "安装位置" "将为您下载并安装宿主软件"
+    ${NSD_CreateLabel} 0 0 100% 11u "目标文件夹"
     Pop $0
-    ${NSD_CreateLabel} 0 55u 100% 12u "目标文件夹"
-    Pop $0
-    ${NSD_CreateDirRequest} 0 71u 225u 14u "$INSTDIR"
+    ${NSD_CreateDirRequest} 0 12u 225u 14u "$INSTDIR"
     Pop $DirectoryInput
     ${NSD_OnChange} $DirectoryInput DirectoryChanged
-    ${NSD_CreateBrowseButton} 235u 70u 65u 16u "浏览…"
+    ${NSD_CreateBrowseButton} 235u 11u 65u 16u "浏览…"
     Pop $0
     ${NSD_OnClick} $0 BrowseDirectory
-    ${NSD_CreateLabel} 0 96u 100% 24u ""
+    ${NSD_CreateLabel} 0 28u 100% 11u ""
     Pop $DirectoryHint
+    Call RenderHostDownloadNotice
+    Push "继续下载"
+    Call LegalButtons
   ${EndIf}
-  GetDlgItem $0 $HWNDPARENT 1
-  SendMessage $0 ${WM_SETTEXT} 0 "STR:开始安装(&I)"
   Call UpdateDirectory
   nsDialogs::Show
 FunctionEnd
@@ -353,6 +355,21 @@ Function DirectoryLeave
       MessageBox MB_ICONEXCLAMATION "所选位置是磁盘根目录，请选择盘内的文件夹。"
       Abort
     ${EndIf}
+    IfFileExists "$INSTDIR" 0 directoryReady
+    System::Call 'shlwapi::PathIsDirectoryEmptyW(w "$INSTDIR") i .r0'
+    ${If} $0 == 0
+      MessageBox MB_ICONEXCLAMATION "首次安装需要空文件夹。请重新选择一个空文件夹，或输入新的文件夹路径。"
+      SendMessage $HWNDPARENT ${WM_NEXTDLGCTL} $DirectoryInput 1
+      Abort
+    ${EndIf}
+directoryReady:
+    CreateDirectory "$PLUGINSDIR\package\release"
+    ClearErrors
+    FileOpen $0 "$PLUGINSDIR\package\release\host-download-approved" w
+    IfErrors 0 +3
+      MessageBox MB_ICONEXCLAMATION "无法记录本次下载选择，请检查临时目录后重试。"
+      Abort
+    FileClose $0
   ${EndIf}
 FunctionEnd
 
@@ -502,11 +519,27 @@ unusable:
 done:
 FunctionEnd
 
+; $0 contains the full command line and receives an owned process handle, or zero.
+Function StartBackgroundPowerShell
+  System::Alloc 68 ; sizeof(STARTUPINFOW) for the x86 NSIS executable
+  Pop $1
+  System::Call '*$1(i 68)'
+  System::Call '*(p 0, p 0, i 0, i 0) p .r2'
+  ; CREATE_NO_WINDOW prevents flashing a console before PowerShell starts.
+  System::Call 'kernel32::CreateProcessW(w "$PowerShell", w r0, p 0, p 0, i 0, i 0x08000000, p 0, p 0, p r1, p r2) i .r3'
+  StrCpy $0 0
+  ${If} $3 != 0
+    System::Call '*$2(p .r0, p .r4)'
+    System::Call 'kernel32::CloseHandle(p r4)'
+  ${EndIf}
+  System::Free $2
+  System::Free $1
+FunctionEnd
+
 Function StartWorker
   StrCpy $PageState "busy"
   StrCpy $Phase ""
   StrCpy $WorkerHandle 0
-  StrCpy $StartTicks 0
   GetDlgItem $0 $HWNDPARENT 2
   SendMessage $0 ${WM_SETTEXT} 0 "STR:$(^CancelBtn)"
   GetDlgItem $0 $HWNDPARENT 1
@@ -540,10 +573,8 @@ Function StartWorker
   ${EndIf}
   StrCpy $LogPath "$RunRoot\installation.log"
   Delete "$RunRoot\result.ini"
-  Delete "$RunRoot\worker.ini"
   ; Never accept a previous attempt's result when another process holds the file.
   IfFileExists "$RunRoot\result.ini" stateLocked
-  IfFileExists "$RunRoot\worker.ini" stateLocked
   Delete "$RunRoot\progress.json.ini"
   Delete "$RunRoot\progress.json.cancel"
   ClearErrors
@@ -551,8 +582,10 @@ Function StartWorker
   ${If} $ConsentValue == 1
     StrCpy $0 "-DisclosureAccepted"
   ${EndIf}
-  Exec '"$PowerShell" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$PLUGINSDIR\package\installers\windows\setup-worker.ps1" -RunRoot "$RunRoot" -InstallDirectory "$INSTDIR" -Action $Action $0'
-  IfErrors launchFailed
+  StrCpy $0 '"$PowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\package\installers\windows\setup-worker.ps1" -RunRoot "$RunRoot" -InstallDirectory "$INSTDIR" -Action $Action $0'
+  Call StartBackgroundPowerShell
+  StrCpy $WorkerHandle $0
+  StrCmp $WorkerHandle 0 launchFailed
   StrCpy $Running 1
   ${NSD_CreateTimer} PollWorker 250
   Return
@@ -580,21 +613,9 @@ Function PollWorker
   ReadINIStr $Phase "$RunRoot\progress.json.ini" "setup" "phase"
   Call UpdateProgress
   IfFileExists "$RunRoot\result.ini" workerDone
-  ${If} $WorkerHandle == 0
-    ReadINIStr $0 "$RunRoot\worker.ini" "setup" "pid"
-    ${If} $0 != ""
-      System::Call 'kernel32::OpenProcess(i 0x100000, i 0, i r0) p .r1'
-      StrCpy $WorkerHandle $1
-      StrCmp $WorkerHandle 0 workerStopped
-    ${EndIf}
-    IntOp $StartTicks $StartTicks + 1
-    IntCmp $StartTicks 240 workerStopped
-  ${Else}
-    System::Call 'kernel32::WaitForSingleObject(p $WorkerHandle, i 0) i .r1'
-    StrCmp $1 0 workerStopped
-  ${EndIf}
-  Return
-workerStopped:
+  System::Call 'kernel32::WaitForSingleObject(p $WorkerHandle, i 0) i .r1'
+  StrCmp $1 258 0 +2 ; WAIT_TIMEOUT: worker is still running.
+    Return
   IfFileExists "$RunRoot\result.ini" workerDone
   Call StopPolling
   StrCpy $0 "安装程序意外退出。请确认 Windows PowerShell 可以运行，然后重试。"
@@ -726,6 +747,8 @@ Function ExplainFailure
   ReadINIStr $1 "$RunRoot\result.ini" "setup" "error"
   ${If} $1 == "DSH_RUNNING"
     StrCpy $0 "DeepSeek Harness 仍在运行。$\r$\n$\r$\n请先保存工作，在任务栏右下角右键单击 DeepSeek Harness 图标，选择“退出”。退出后点击“重试”。"
+  ${ElseIf} $1 == "INSTALL_DIRECTORY_NOT_EMPTY"
+    StrCpy $0 "所选安装目录已有文件或子文件夹：$\r$\n$INSTDIR$\r$\n$\r$\n首次安装 DeepSeek Harness 需要空目录。请在“安装位置”选择一个空文件夹，或输入一个新的文件夹路径。"
   ${ElseIf} $1 == "HOST_NOTICE_REQUIRED"
     StrCpy $0 "DeepSeek Harness 的安装状态已改变，请退出并重新打开安装向导。"
   ${ElseIf} $1 == "DISK_FULL"

@@ -15,6 +15,54 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { nsisToolchain } from '../../tools/nsis-toolchain.mjs'
 
+test('the native installer runs its worker and child commands without a visible console', { skip: process.platform !== 'win32' }, async t => {
+  const root = fileURLToPath(new URL('../../', import.meta.url))
+  const compiler = await nsisToolchain(root)
+  const build = await mkdtemp(join(root, '.build-cache', 'background-worker-'))
+  const temp = await mkdtemp(join(tmpdir(), 'cannbot worker '))
+  t.after(() => Promise.all([build, temp].map(dir => rm(dir, { recursive: true, force: true, maxRetries: 3 }))))
+  const setup = await readFile(join(root, 'installers/windows/setup.nsi'), 'utf8')
+  const launcher = setup.match(/^Function StartBackgroundPowerShell\b[^]*?^FunctionEnd/m)[0]
+  const startWorker = setup.match(/^Function StartWorker\b[^]*?^FunctionEnd/m)[0]
+  assert.match(startWorker, /Call StartBackgroundPowerShell\s+StrCpy \$WorkerHandle \$0/)
+  await copyFile(join(root, 'installers/windows/setup-worker.ps1'), join(temp, 'setup-worker.ps1'))
+  await writeFile(join(temp, 'console.ps1'), [
+    'Add-Type -Name ConsoleProbe -Namespace Test -MemberDefinition @\'',
+    '[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();',
+    '[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);',
+    "'@",
+    '[Test.ConsoleProbe]::IsWindowVisible([Test.ConsoleProbe]::GetConsoleWindow())',
+  ].join('\n'))
+  await writeFile(join(temp, 'install-all.ps1'), [
+    'param($Action, [switch]$DisclosureAccepted, $InstallDirectory, $ProgressPath)',
+    "$probe = Join-Path $PSScriptRoot 'console.ps1'",
+    "Write-Host ('worker console visible: ' + (& $probe))",
+    "Write-Host ('child console visible: ' + (& powershell.exe -NoProfile -NonInteractive -File $probe))",
+    '& $env:ComSpec /d /c echo native-command-output',
+    '[IO.File]::WriteAllText($ProgressPath, \'{"phase":"inspected"}\')',
+  ].join('\n'))
+  const script = [
+    'Unicode true', 'RequestExecutionLevel user', 'SilentInstall silent', 'Name "Background worker regression"',
+    'OutFile "${OUTPUT_FILE}"', '!include LogicLib.nsh', 'Var PowerShell', launcher, 'Section',
+    'StrCpy $PowerShell "$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe"',
+    'StrCpy $0 \'"$PowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$EXEDIR\\setup-worker.ps1" -RunRoot "$EXEDIR" -InstallDirectory "$EXEDIR" -Action Inspect\'',
+    'Call StartBackgroundPowerShell', 'StrCmp $0 0 failed',
+    "System::Call 'kernel32::WaitForSingleObject(p r0, i 20000) i .r1'",
+    "System::Call 'kernel32::CloseHandle(p r0)'", 'StrCmp $1 0 done',
+    'failed:', 'SetErrorLevel 1', 'done:', 'SectionEnd',
+  ].join('\n')
+  const src = join(temp, 'worker.nsi'), exe = join(temp, 'worker.exe')
+  await writeFile(src, '\ufeff' + script)
+  execFileSync(compiler, ['/V1', '/DOUTPUT_FILE=' + join(build, 'worker.exe'), src], { windowsHide: true })
+  await copyFile(join(build, 'worker.exe'), exe)
+  execFileSync(exe, [], { windowsHide: true, timeout: 25000 })
+  assert.match(await readFile(join(temp, 'result.ini'), 'utf16le'), /code=0/)
+  const activity = await readFile(join(temp, 'activity.log'), 'utf16le')
+  assert.match(activity, /worker console visible: False/)
+  assert.match(activity, /child console visible: False/)
+  assert.match(activity, /native-command-output/)
+})
+
 test('the native installer follows live output and displays only measured file percentages', { skip: process.platform !== 'win32' }, async t => {
   const root = fileURLToPath(new URL('../../', import.meta.url))
   const compiler = await nsisToolchain(root)

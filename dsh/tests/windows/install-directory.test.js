@@ -70,16 +70,20 @@ test('the native directory page uses the visible choice after Browse, typing, an
   const page = setup.slice(setup.indexOf('Function DirectoryShow'), setup.indexOf('Function SetupShow'))
     .replace(/nsDialogs::SelectFolderDialog [^\r\n]+/, 'Push $PickerResult')
     .replace(/MessageBox MB_ICONEXCLAMATION ("[^\r\n]+")/g, 'StrCpy $Warning $1')
-    .replace(/\bAbort\b/g, 'Return')
     .replace('nsDialogs::Show', '${NSD_CreateTimer} Exercise 1\n  nsDialogs::Show')
   const variables = setup.match(/^Var \w+/gm).join('\n')
+  const legal = await readFile(join(root, 'installers/windows/legal-pages.nsh'), 'utf8')
+  const notice = ['LegalButtons', 'RenderHostDownloadNotice', 'OpenHostLicense', 'OpenHostTerms']
+    .map(name => legal.match(new RegExp('^Function ' + name + '\\b[^]*?^FunctionEnd', 'm'))[0])
   const script = [
     'Unicode true', 'RequestExecutionLevel user', 'AutoCloseWindow true', 'Name "Directory callback regression"',
     'OutFile "${OUTPUT_FILE}"', 'InstallDir "C:\\Initial"', '!include MUI2.nsh', '!include nsDialogs.nsh', '!include FileFunc.nsh',
-    variables, 'Var PickerResult', 'Var Warning', 'Var Report',
-    'Page custom DirectoryShow', 'Page custom FinishTest', '!insertmacro MUI_PAGE_INSTFILES', '!insertmacro MUI_LANGUAGE "SimpChinese"', page,
-    'Function FinishTest', 'SetErrorLevel 0', 'Quit', 'FunctionEnd',
-    'Function Capture', 'Exch $R9', 'StrCpy $Warning ""', 'Call DirectoryLeave',
+    variables, 'Var PickerResult', 'Var Warning', 'Var Report', 'Var Attempt',
+    'Page custom DirectoryShow DirectoryLeave', 'Page custom FinishTest', '!insertmacro MUI_PAGE_INSTFILES', '!insertmacro MUI_LANGUAGE "SimpChinese"', page, ...notice,
+    'Function .onInit', 'InitPluginsDir', 'FunctionEnd',
+    'Function FinishTest', 'IfFileExists "$PLUGINSDIR\\package\\release\\host-download-approved" 0 +2',
+    'FileWriteUTF16LE $Report "accepted|$INSTDIR$\\r$\\n"', 'FileClose $Report', 'SetErrorLevel 0', 'Quit', 'FunctionEnd',
+    'Function Capture', 'Exch $R9', 'Call UpdateDirectory',
     '${NSD_GetText} $DirectoryInput $R8', '${NSD_GetText} $DirectoryHint $R7',
     'FileWriteUTF16LE $Report "$R9|$R8|$INSTDIR|$Warning|$R7$\\r$\\n"', 'Pop $R9', 'FunctionEnd',
     'Function Exercise', '${NSD_KillTimer} Exercise', 'ShowWindow $HWNDPARENT ${SW_HIDE}',
@@ -88,10 +92,19 @@ test('the native directory page uses the visible choice after Browse, typing, an
     '${NSD_SetText} $DirectoryInput "D:\\Program Files (x86)\\"', 'Push shared', 'Call Capture',
     '${NSD_SetText} $DirectoryInput "D:\\开发 工具\\DSH"', 'Push typed', 'Call Capture',
     'StrCpy $PickerResult error', 'Push 0', 'Call BrowseDirectory', 'Push cancelled', 'Call Capture',
-    '${NSD_SetText} $DirectoryInput "D:\\"', 'Push root', 'Call Capture',
-    '${NSD_SetText} $DirectoryInput "relative"', 'Push relative', 'Call Capture',
     'StrCpy $PickerResult "D:\\Program Files\\DSH"', 'Push 0', 'Call BrowseDirectory', 'Push dedicated', 'Call Capture',
-    'FileClose $Report', 'System::Call \'user32::PostMessageW(p $HWNDPARENT, i ${WM_COMMAND}, p 1, p 0)\'', 'FunctionEnd', 'Section', 'SectionEnd',
+    'CreateDirectory "$EXEDIR\\occupied\\resources"', 'CreateDirectory "$EXEDIR\\hidden only"',
+    'FileOpen $0 "$EXEDIR\\hidden only\\leftover" w', 'FileClose $0', 'SetFileAttributes "$EXEDIR\\hidden only\\leftover" HIDDEN',
+    'CreateDirectory "$EXEDIR\\empty"', 'StrCpy $Attempt 0', '${NSD_CreateTimer} TryDirectory 60', 'FunctionEnd',
+    'Function TryDirectory', 'IfFileExists "$PLUGINSDIR\\package\\release\\host-download-approved" 0 +3', 'SetErrorLevel 3', 'Quit',
+    '${If} $Attempt > 0', '${NSD_GetText} $DirectoryInput $R0', 'FileWriteUTF16LE $Report "rejected|$R0|$Warning$\\r$\\n"', '${EndIf}',
+    '${If} $Attempt == 0', '${NSD_SetText} $DirectoryInput "D:\\"',
+    '${ElseIf} $Attempt == 1', '${NSD_SetText} $DirectoryInput "relative"',
+    '${ElseIf} $Attempt == 2', '${NSD_SetText} $DirectoryInput "$EXEDIR\\occupied"',
+    '${ElseIf} $Attempt == 3', '${NSD_SetText} $DirectoryInput "$EXEDIR\\hidden only"',
+    '${Else}', '${NSD_KillTimer} TryDirectory', '${NSD_SetText} $DirectoryInput "$EXEDIR\\empty"', '${EndIf}',
+    'StrCpy $Warning ""', 'IntOp $Attempt $Attempt + 1',
+    'System::Call \'user32::PostMessageW(p $HWNDPARENT, i ${WM_COMMAND}, p 1, p 0)\'', 'FunctionEnd', 'Section', 'SectionEnd',
   ].join('\n')
   const file = join(temp, 'page.nsi')
   await writeFile(file, '\ufeff' + script)
@@ -112,9 +125,14 @@ test('the native directory page uses the visible choice after Browse, typing, an
     assert.equal(target, input, kind)
     assert.equal(warning, '', kind)
   }
-  assert.match(rows[4][3], /磁盘根目录/)
-  assert.match(rows[5][3], /绝对路径/)
-  assert.deepEqual(rows[6], ['dedicated', 'D:\\Program Files\\DSH', 'D:\\Program Files\\DSH', '', ''])
+  assert.deepEqual(rows[4], ['dedicated', 'D:\\Program Files\\DSH', 'D:\\Program Files\\DSH', '', ''])
+  assert.match(rows[5][2], /磁盘根目录/)
+  assert.match(rows[6][2], /绝对路径/)
+  for (const [row,folder] of [[rows[7],'occupied'],[rows[8],'hidden only']]) {
+    assert.deepEqual(row.slice(0,2), ['rejected', join(temp,folder)])
+    assert.match(row[2], /空文件夹/)
+  }
+  assert.deepEqual(rows[9], ['accepted', join(temp,'empty')])
 })
 
 test('native log allocation reports a writable unique directory and recovers from an unusable root', { skip: process.platform !== 'win32' }, async t => {

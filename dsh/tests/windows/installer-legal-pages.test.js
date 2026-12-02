@@ -25,11 +25,13 @@ test('the first native page requires both online agreements and supports retry a
   const fn = name => setup.match(new RegExp('^Function ' + name + '\\b[^]*?^FunctionEnd', 'm'))[0]
   const legal = (await readFile(join(root, 'installers/windows/legal-pages.nsh'), 'utf8'))
     .replaceAll('\r\n','\n')
-    .replace('Call LegalButtons\n  nsDialogs::Show','Call LegalButtons\n  ${NSD_CreateTimer} InspectHost 10\n  nsDialogs::Show')
+    .replace(/^Function RenderHostDownloadNotice\b[^]*?^FunctionEnd/m, block =>
+      block.replaceAll('  Pop $0', '  Pop $0\n  Push $0\n  Call MeasureHostText'))
     .replace('${NSD_CreateTimer} AgreementsReady 100','${NSD_CreateTimer} AgreementsReady 100\n  ${NSD_CreateTimer} InspectDownload 50')
     .replace('ready:\n  StrCpy $AgreementDirectory','ready:\n  ${NSD_KillTimer} InspectDownload\n  StrCpy $AgreementDirectory')
     .replace('EnableWindow $0 0\n  nsDialogs::Show','EnableWindow $0 0\n  ${NSD_CreateTimer} InspectAgreement 50\n  nsDialogs::Show')
   const names = ['user-agreement.txt','privacy-policy.txt'], lengths = []
+  const directoryPage = fn('DirectoryShow').replace('nsDialogs::Show', '${NSD_CreateTimer} InspectHost 10\n  nsDialogs::Show')
   const originals = { 'user-agreement.txt': 'terms.md', 'privacy-policy.txt': 'privacy.md' }
   for (const name of names) {
     const text = (await readFile(join(root, '../.gitcode/portal/legal', originals[name]), 'utf8')).replace(/\r?\n/g, '\r\n')
@@ -53,9 +55,11 @@ test('the first native page requires both online agreements and supports retry a
     'AutoCloseWindow true','SetFont "Microsoft YaHei UI" 9','ManifestDPIAware true','OutFile "${OUTPUT_FILE}"','!include MUI2.nsh','!include nsDialogs.nsh',
     ...setup.match(/^Var \w+/gm),'!define MUI_CUSTOMFUNCTION_ABORT OnCancel',
     'Page custom AgreementDownloadShow AgreementDownloadLeave','Page custom AgreementShow AgreementLeave',
-    'Page custom HostNoticeShow HostNoticeLeave','!insertmacro MUI_PAGE_INSTFILES',
-    '!insertmacro MUI_LANGUAGE "SimpChinese"',legal, fn('LoadDisclosureText'),fn('OnCancel'),fn('.onGUIEnd'),
+    'Page custom DirectoryShow DirectoryLeave','!insertmacro MUI_PAGE_INSTFILES',
+    '!insertmacro MUI_LANGUAGE "SimpChinese"',legal, fn('StartBackgroundPowerShell'),fn('LoadDisclosureText'),fn('OnCancel'),fn('.onGUIEnd'),
+    directoryPage, ...['DirectoryLeave','DirectoryChanged','UpdateDirectory','BrowseDirectory','ExistingConsentChanged'].map(fn),
     'Function .onInit','InitPluginsDir','StrCpy $PowerShell "$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe"',
+    'StrCpy $INSTDIR "$EXEDIR\\chosen folder"',
     'StrCpy $RunRoot "$EXEDIR"','StrCpy $AgreementDownload 0','StrCpy $ConsentValue 0',
     'IfFileExists "$EXEDIR\\reuse" 0 +2','StrCpy $ExistingExe "$EXEPATH"',
     'SetOutPath "$PLUGINSDIR\\package\\staged"',...names.map(name => 'File "' + join(temp,name+'.utf16') + '"'),
@@ -65,9 +69,19 @@ test('the first native page requires both online agreements and supports retry a
     '${NSD_GetText} $R0 $R2','FileOpen $R3 "$EXEDIR\\observed" a','FileSeek $R3 0 END',
     'FileWriteUTF16LE $R3 "$R1|$R2$\\r$\\n"','FileClose $R3','FunctionEnd',
     'Function InspectHost','${NSD_KillTimer} InspectHost','Call Buttons',
+    'IfFileExists "$PLUGINSDIR\\package\\release\\host-download-approved" 0 +3','SetErrorLevel 5','Quit',
+    'StrCmp $ExistingExe "" +2','SendMessage $ExistingConsent ${BM_CLICK} 0 0',
     'IfFileExists "$EXEDIR\\cancel-a" 0 +3',
     "System::Call 'user32::PostMessageW(p $HWNDPARENT, i ${WM_COMMAND}, p 2, p 0)'",'Return',
     "System::Call 'user32::PostMessageW(p $HWNDPARENT, i ${WM_COMMAND}, p 1, p 0)'",'FunctionEnd',
+    'Function MeasureHostText','Pop $R1','${NSD_GetText} $R1 $R0',
+    "System::Call '*(i, i, i, i) p .R2'","System::Call 'user32::GetClientRect(p R1, p R2)'",
+    "System::Call '*$R2(i, i, i .R3, i .R4)'","System::Call 'user32::GetDC(p R1) p .R5'",
+    'SendMessage $R1 ${WM_GETFONT} 0 0 $R6',"System::Call 'gdi32::SelectObject(p R5, p R6) p .R7'",
+    "System::Call 'user32::DrawTextW(p R5, w R0, i -1, p R2, i 0xC10)'",
+    "System::Call '*$R2(i, i, i .R8, i .R9)'","System::Call 'gdi32::SelectObject(p R5, p R7)'",
+    "System::Call 'user32::ReleaseDC(p R1, p R5)'",'System::Free $R2',
+    'FileOpen $R2 "$EXEDIR\\host-layout" a','FileSeek $R2 0 END','FileWrite $R2 "$R3|$R4|$R8|$R9$\\r$\\n"','FileClose $R2','FunctionEnd',
     'Function InspectDownload',
     "System::Call 'user32::FindWindowExW(p $Dialog, p 0, w \"ComboBox\", p 0) p .r0'",
     'StrCmp $0 0 +3','SetErrorLevel 3','Quit',
@@ -109,7 +123,8 @@ test('the first native page requires both online agreements and supports retry a
     "System::Call 'user32::GetWindowRect(p $DisclosureText, p r1)'","System::Call '*$1(i, i, i, i .r5)'",
     "System::Call 'user32::GetWindowRect(p $AgreementCheckbox, p r1)'","System::Call '*$1(i, i .r7, i, i)'",
     'System::Free $1','FileOpen $R3 "$EXEDIR\\notice" w','FileWrite $R3 "$2|$6|$5|$3|$4|$7"','FileClose $R3','FunctionEnd',
-    'Section','FileOpen $R3 "$EXEDIR\\apply" w','FileWrite $R3 "$ConsentValue"','FileClose $R3','SectionEnd',
+    'Section','FileOpen $R3 "$EXEDIR\\apply" w','FileWrite $R3 "$ConsentValue"','FileClose $R3',
+    'IfFileExists "$PLUGINSDIR\\package\\release\\host-download-approved" 0 +3','FileOpen $R3 "$EXEDIR\\host-approved" w','FileClose $R3','SectionEnd',
   ].join('\n')
   const input = join(temp,'fixture.nsi'), built = join(build,'fixture.exe')
   await writeFile(input, '\ufeff'+script)
@@ -128,7 +143,18 @@ test('the first native page requires both online agreements and supports retry a
     if (mode === 'cancel-pending') expected.push('获取中|取消安装')
     else if (mode !== 'offline') expected.push('下一步|取消安装')
     if (['cancel-a','fresh','retry'].includes(mode)) expected.push('继续下载|取消安装')
+    if (mode === 'reuse') expected.push('开始安装(&I)|取消(&C)')
     assert.deepEqual(buttons, expected)
+    if (['cancel-a','fresh','retry'].includes(mode)) {
+      const rows = (await readFile(join(dir,'host-layout'), 'utf8')).trim().split('\r\n')
+      assert.equal(rows.length, 4)
+      for (const row of rows) {
+        const [width,height,textWidth,textHeight] = row.split('|').map(Number)
+        assert.ok(textWidth > 0 && textHeight > 0 && textWidth <= width && textHeight <= height, 'Clipped host notice: ' + row)
+      }
+    } else await assert.rejects(readFile(join(dir,'host-layout')), {code:'ENOENT'})
+    if (['fresh','retry'].includes(mode)) await readFile(join(dir,'host-approved'))
+    else await assert.rejects(readFile(join(dir,'host-approved')), {code:'ENOENT'})
     if (mode !== 'cancel-pending' && mode !== 'offline') {
       assert.equal(await readFile(join(dir,'lengths'),'utf8'), lengths.join('|')+'|0')
       assert.equal(await readFile(join(dir,'checkbox'),'utf8'), '0|0|1|0')

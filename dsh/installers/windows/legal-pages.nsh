@@ -19,29 +19,17 @@ Function LegalButtons
   Pop $0
 FunctionEnd
 
-Function HostNoticeShow
-  StrCmp $ExistingExe "" +2
-    Abort
-  !insertmacro MUI_HEADER_TEXT "将为您下载并安装宿主软件" ""
-  nsDialogs::Create 1018
-  Pop $Dialog
-  ${NSD_CreateLabel} 0 0 100% 60u "CANNBot 需要运行在宿主软件 DeepSeek Harness（DSH）之上。$\r$\n本安装程序将从 DeepSeek 官方地址下载 DSH 安装包，不会修改该安装包。DSH 由杭州深度求索人工智能基础技术研究有限公司开发，依据 MIT 许可证开源，并适用《DeepSeek 用户协议》。"
+Function RenderHostDownloadNotice
+  ${NSD_CreateLabel} 0 40u 100% 48u "CANNBot 需要运行在宿主软件 DeepSeek Harness（DSH）之上。$\r$\n本安装程序将从 DeepSeek 官方地址下载 DSH 安装包，不会修改该安装包。DSH 由杭州深度求索人工智能基础技术研究有限公司开发，依据 MIT 许可证开源，并适用《DeepSeek 用户协议》。"
   Pop $0
-  ${NSD_CreateLabel} 0 61u 100% 11u "MIT 许可证："
-  Pop $0
-  ${NSD_CreateLink} 0 73u 100% 12u "https://github.com/deepseek-ai/deepseek-harness/blob/master/LICENSE"
+  ${NSD_CreateLink} 0 89u 100% 12u "MIT 许可证：https://github.com/deepseek-ai/deepseek-harness/blob/master/LICENSE"
   Pop $0
   ${NSD_OnClick} $0 OpenHostLicense
-  ${NSD_CreateLabel} 0 86u 100% 11u "DeepSeek 用户协议："
-  Pop $0
-  ${NSD_CreateLink} 0 98u 100% 12u "https://www.deepseek.com/harness/terms-of-use/"
+  ${NSD_CreateLink} 0 102u 100% 12u "DeepSeek 用户协议：https://www.deepseek.com/harness/terms-of-use/"
   Pop $0
   ${NSD_OnClick} $0 OpenHostTerms
   ${NSD_CreateLabel} 0 114u 100% -114u "如下载或安装过程中 DSH 官方安装程序呈现协议确认内容，请您自行阅读并确认，本安装程序不会代您作出确认。"
   Pop $0
-  Push "继续下载"
-  Call LegalButtons
-  nsDialogs::Show
 FunctionEnd
 
 Function OpenHostLicense
@@ -51,28 +39,6 @@ FunctionEnd
 Function OpenHostTerms
   Pop $0
   ExecShell "open" "https://www.deepseek.com/harness/terms-of-use/"
-FunctionEnd
-
-Function HostNoticeLeave
-  CreateDirectory "$PLUGINSDIR\package\release"
-  FileOpen $0 "$PLUGINSDIR\package\release\host-download-approved" w
-  FileClose $0
-FunctionEnd
-
-Function StartAgreementDownload
-  StrCpy $0 '"$PowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\package\installers\windows\agreements.ps1"'
-  System::Alloc 68 ; sizeof(STARTUPINFOW) for the x86 NSIS executable
-  Pop $1
-  System::Call '*$1(i 68)'
-  System::Call '*(p 0, p 0, i 0, i 0) p .r2'
-  System::Call 'kernel32::CreateProcessW(p 0, w r0, p 0, p 0, i 0, i 0x08000000, p 0, p 0, p r1, p r2) i .r3'
-  ${If} $3 != 0
-    System::Call '*$2(p .r3, p .r4)'
-    StrCpy $AgreementDownload $3
-    System::Call 'kernel32::CloseHandle(p r4)'
-  ${EndIf}
-  System::Free $2
-  System::Free $1
 FunctionEnd
 
 Function AgreementShow
@@ -140,7 +106,9 @@ Function LoadAgreements
   Call LegalButtons
   GetDlgItem $0 $HWNDPARENT 1
   EnableWindow $0 0
-  Call StartAgreementDownload
+  StrCpy $0 '"$PowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\package\installers\windows\agreements.ps1"'
+  Call StartBackgroundPowerShell
+  StrCpy $AgreementDownload $0
   System::Call 'kernel32::GetTickCount() i .r0'
   StrCpy $StartTicks $0
   ${NSD_CreateTimer} AgreementsReady 100

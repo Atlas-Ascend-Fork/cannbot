@@ -136,6 +136,13 @@ function Assert-Environment([string]$Executable) {
     Report-Setup 'directory'
     if ((-not $Executable -or $Upgrade) -and $InstallDirectory) {
         Assert-InstallDirectory $InstallDirectory
+        if (-not $Executable -and [IO.Directory]::Exists($InstallDirectory)) {
+            $firstEntry = Get-ChildItem -LiteralPath $InstallDirectory -Force -ErrorAction Stop | Select-Object -First 1
+            if ($null -ne $firstEntry) {
+                Say "  fresh DSH installation requires an empty directory: $InstallDirectory"
+                throw 'INSTALL_DIRECTORY_NOT_EMPTY'
+            }
+        }
         Assert-WritableDirectory $InstallDirectory
     }
     if ($InstallDirectory -and (Test-Path -LiteralPath (Join-Path $repoRoot 'legal\version.json'))) {
