@@ -271,50 +271,53 @@ inline void *GetOpApiLibHandler(const char *libName) {
   return handler;
 }
 
-inline void *GetOpApiFuncAddr(const char *apiName) {
-    if (!g_custom_lib_path.empty()) {
-        for (auto &it : g_custom_lib_path) {
-            auto cust_opapi_lib = real_path(it + "/" + GetCustOpApiLibName());
-            if (cust_opapi_lib.empty()) {
+inline void ReleaseUnusedOpApiHandler(void* handler, const char* libPath)
+{
+    if (handler != nullptr && dlclose(handler) != 0) {
+        ASCEND_LOGW("dlclose %s failed, error:%s.", libPath, dlerror());
+    }
+}
+
+inline void* GetOpApiFuncAddr(const char* apiName)
+{
+    struct LibGroup {
+        const std::vector<std::string>* paths;
+        const char* label;
+    };
+    const LibGroup groups[] = {
+        {&g_custom_lib_path, "custom lib"},
+        {&g_default_custom_lib_path, "default custom lib"},
+    };
+    const char* custLibName = GetCustOpApiLibName();
+    for (const auto& group : groups) {
+        if (group.paths->empty()) {
+            continue;
+        }
+        for (const auto& dir : *group.paths) {
+            const auto libPath = real_path(dir + "/" + custLibName);
+            if (libPath.empty()) {
                 break;
             }
-            auto custOpApiHandler = GetOpApiLibHandler(cust_opapi_lib.c_str());
-            if (custOpApiHandler != nullptr) {
-                auto funcAddr =
-                    GetOpApiFuncAddrInLib(custOpApiHandler, GetCustOpApiLibName(), apiName);
-                if (funcAddr != nullptr) {
-                    ASCEND_LOGI("%s is found in %s.", apiName, cust_opapi_lib.c_str());
-                    return funcAddr;
-                }
+            void* handler = GetOpApiLibHandler(libPath.c_str());
+            if (handler == nullptr) {
+                continue;
             }
+            void* funcAddr = GetOpApiFuncAddrInLib(handler, custLibName, apiName);
+            if (funcAddr == nullptr) {
+                ReleaseUnusedOpApiHandler(handler, libPath.c_str());
+                continue;
+            }
+            ASCEND_LOGI("%s is found in %s.", apiName, libPath.c_str());
+            return funcAddr;
         }
-        ASCEND_LOGI("%s is not in custom lib.", apiName);
+        ASCEND_LOGI("%s is not in %s.", apiName, group.label);
     }
 
-    if (!g_default_custom_lib_path.empty()) {
-        for (auto &it : g_default_custom_lib_path) {
-            auto default_cust_opapi_lib = real_path(it + "/" + GetCustOpApiLibName());
-            if (default_cust_opapi_lib.empty()) {
-                break;
-            }
-            auto custOpApiHandler = GetOpApiLibHandler(default_cust_opapi_lib.c_str());
-            if (custOpApiHandler != nullptr) {
-                auto funcAddr =
-                    GetOpApiFuncAddrInLib(custOpApiHandler, GetCustOpApiLibName(), apiName);
-                if (funcAddr != nullptr) {
-                    ASCEND_LOGI("%s is found in %s.", apiName, default_cust_opapi_lib.c_str());
-                    return funcAddr;
-                }
-            }
-        }
-        ASCEND_LOGI("%s is not in default custom lib.", apiName);
+    static auto opApiHandler = GetOpApiLibHandler(GetOpApiLibName());
+    if (opApiHandler == nullptr) {
+        return nullptr;
     }
-
-  static auto opApiHandler = GetOpApiLibHandler(GetOpApiLibName());
-  if (opApiHandler == nullptr) {
-    return nullptr;
-  }
-  return GetOpApiFuncAddrInLib(opApiHandler, GetOpApiLibName(), apiName);
+    return GetOpApiFuncAddrInLib(opApiHandler, GetOpApiLibName(), apiName);
 }
 
 inline c10::Scalar ConvertTensorToScalar(const at::Tensor &tensor) {
