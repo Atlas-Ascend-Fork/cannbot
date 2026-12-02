@@ -57,30 +57,41 @@ NPUBENCH_TASK=""; NPUBENCH_ROOT=""
 SOURCE_KIND=""; SOURCE_ARCH=""; CANDIDATE_KIND=""
 COLD_START=0; RESUME=""; MULTIRANK=0
 
+require_option_value() {
+  if [ "$#" -lt 2 ] || [ -z "${2:-}" ] || [[ "$2" == -* ]]; then
+    echo "launch_orchestrator: $1 requires a value" >&2
+    exit 2
+  fi
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
-    --skill-base) SKILL_BASE="${2:-}"; shift 2 ;;
-    --mode)       MODE="${2:-}";       shift 2 ;;
+    --skill-base) require_option_value "$@"; SKILL_BASE="$2"; shift 2 ;;
+    --mode)       require_option_value "$@"; MODE="$2";       shift 2 ;;
     --multirank)  MULTIRANK=1;          shift ;;
-    --source)     SOURCE="${2:-}";     shift 2 ;;
-    --lane)       LANE="${2:-0}";      shift 2 ;;
-    --harness)    HARNESS="${2:-}";    shift 2 ;;
-    --reference-source)      REFERENCE_SOURCE="${2:-}";      shift 2 ;;
-    --npubench-task)         NPUBENCH_TASK="${2:-}";         shift 2 ;;
-    --npubench-root)         NPUBENCH_ROOT="${2:-}";         shift 2 ;;
-    --source-kind)           SOURCE_KIND="${2:-}";           shift 2 ;;
-    --source-arch)           SOURCE_ARCH="${2:-}";           shift 2 ;;
-    --candidate-kind)        CANDIDATE_KIND="${2:-}";        shift 2 ;;
+    --source)     require_option_value "$@"; SOURCE="$2";     shift 2 ;;
+    --lane)       require_option_value "$@"; LANE="$2";       shift 2 ;;
+    --harness)    require_option_value "$@"; HARNESS="$2";    shift 2 ;;
+    --reference-source)      require_option_value "$@"; REFERENCE_SOURCE="$2";      shift 2 ;;
+    --npubench-task)         require_option_value "$@"; NPUBENCH_TASK="$2";         shift 2 ;;
+    --npubench-root)         require_option_value "$@"; NPUBENCH_ROOT="$2";         shift 2 ;;
+    --source-kind)           require_option_value "$@"; SOURCE_KIND="$2";           shift 2 ;;
+    --source-arch)           require_option_value "$@"; SOURCE_ARCH="$2";           shift 2 ;;
+    --candidate-kind)        require_option_value "$@"; CANDIDATE_KIND="$2";        shift 2 ;;
     --cold-start)            COLD_START=1;                    shift ;;
-    --resume)
-      RESUME="${2:-}"
-      [ -n "$RESUME" ] || { echo "launch_orchestrator: --resume requires a scoped workspace name (op)" >&2; exit 2; }
-      shift 2 ;;
+    --resume)     require_option_value "$@"; RESUME="$2";     shift 2 ;;
     -h|--help)
       sed -n '/^# Usage:/,/^# Optional:/p' "$0"; exit 0 ;;
     *) echo "launch_orchestrator: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
+
+case "$LANE" in
+  ''|*[!0-9]*)
+    echo "launch_orchestrator: --lane must be a non-negative integer (got '${LANE}')" >&2
+    exit 2
+    ;;
+esac
 
 [ -n "$SKILL_BASE" ] || { echo "launch_orchestrator: --skill-base is required" >&2; exit 2; }
 
