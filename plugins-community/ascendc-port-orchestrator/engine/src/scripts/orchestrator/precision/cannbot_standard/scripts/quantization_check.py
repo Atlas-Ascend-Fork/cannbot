@@ -41,8 +41,11 @@ def check_quantization(npu_output, golden_output, third_party_output=None,
     """
     # 推断输入输出类型
     is_int_input = input_dtype is not None and 'int' in str(input_dtype).lower()
-    is_float_input = input_dtype is not None and ('float' in str(
-        input_dtype).lower() or 'float' in str(input_dtype).lower())
+    input_dtype_name = str(input_dtype).lower() if input_dtype is not None else ''
+    is_float_input = any(
+        dtype_marker in input_dtype_name
+        for dtype_marker in ('float', 'half', 'fp', 'bf16')
+    )
     is_int_output = np.issubdtype(npu_output.dtype, np.integer)
     is_float_output = np.issubdtype(npu_output.dtype, np.floating)
 
