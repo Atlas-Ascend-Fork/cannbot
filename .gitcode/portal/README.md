@@ -9,7 +9,7 @@
 |---|---|
 | `chrome.yaml` | 页面外壳：页脚版权、说明、分栏链接、联系方式 |
 | `legal/*.md` | 隐私政策、用户协议等页脚链接指向的站内页面 |
-| `docs/workflows/` | 开发者文档的安装指南来源配置、分工作流的快速入门及算子测试说明 |
+| `docs/guide-sources.yaml` | 安装指南和工作流文档的原文映射 |
 | `sidebar.yaml` | 首页「开发者文档」和各文档页共用的工作流导航 |
 | `home/nav.yaml` | 首页第二行 tab 的站内锚点 |
 | `home/download.yaml` | 本地部署的文案、平台和架构按钮的显示顺序 |
@@ -30,7 +30,7 @@
 
 安装指南在 [guide-sources.yaml](docs/guide-sources.yaml) 中引用仓库原文。更新 `dsh/INSTALL.md`、`dsh/USAGE.md` 或教程中的截图后，文档站下次构建会自动读取更新。
 
-工作流说明更新后，在 CANNBot 仓库根目录运行 `node .gitcode/scripts/sync-portal-docs.mjs`。它将官方插件的快速入门（缺少时使用插件 README）和通用工作流指南同步至 `docs/workflows/`，并按 `home/workflow-aliases.yaml` 的别名和 `home/workflows.yaml` 的领域生成侧栏。将变化的归档文档和 `sidebar.yaml` 一起提交即可。「算子系统测试」是公共技能，其门户说明直接维护在此目录的 `ascendc-st-design.md`。
+工作流正文维护在对应插件的快速入门（按实际文件名匹配 `quickstart.md`）或 `README.md`。通用工作流指南维护在 `script/docs/`。官网构建按 `docs/guide-sources.yaml` 读取原文并处理相对链接。新增、移除工作流，或调整原文路径、展示顺序和名称时，运行 `node .gitcode/scripts/sync-portal-docs.mjs` 更新映射与平铺侧栏。
 本目录不含站点工程，**本地无法独立预览**；需要预览效果请联系官网维护方。
 
 ## 字段说明
@@ -156,7 +156,6 @@ head:
 
 cards:                             # 写几条就渲染几张，顺序即显示顺序
   - id: ops-direct-invoke
-    category: 算子领域
     link: https://gitcode.com/cann/cannbot/tree/master/plugins-official/ops-direct-invoke
     desc: 编写 Ascend C 核函数，在调用端直接启动算子，并验证计算结果。
 ```

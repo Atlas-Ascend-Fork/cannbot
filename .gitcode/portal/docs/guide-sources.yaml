@@ -8,6 +8,19 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # -----------------------------------------------------------------------------------------------------------
 
-# docs/ 下的站内路径对应仓库根目录下的 Markdown 原文，图片路径相对于原文。
+# 由 .gitcode/scripts/sync-portal-docs.mjs 生成。
+
 workflows/cannbot-install: dsh/INSTALL.md
 workflows/dsh-plugin-install: dsh/USAGE.md
+workflows/index: script/docs/cannbot-workflows.md
+workflows/ops-direct-invoke: plugins-official/ops-direct-invoke/QUICKSTART.md
+workflows/ops-direct-invoke-flash: plugins-official/ops-direct-invoke-flash/quickstart.md
+workflows/ops-registry-invoke: plugins-official/ops-registry-invoke/README.md
+workflows/torch-compile: plugins-official/torch-compile/quickstart.md
+workflows/model-infer-optimize: plugins-official/model-infer-optimize/quickstart.md
+workflows/hccl-op-generator: plugins-official/hccl-op-generator/quickstart.md
+workflows/triton-op-generator: plugins-official/triton-op-generator/quickstart.md
+workflows/catlass-op-generator: plugins-official/catlass-op-generator/quickstart.md
+workflows/ops-perf-optimize: plugins-official/ops-perf-optimize/quickstart.md
+workflows/tilelang-op-orchestrator: plugins-official/tilelang-op-orchestrator/quickstart.md
+workflows/pypto-op-orchestrator: plugins-official/pypto-op-orchestrator/quickstart.md
