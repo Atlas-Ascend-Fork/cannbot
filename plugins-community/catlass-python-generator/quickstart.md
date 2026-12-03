@@ -22,7 +22,7 @@ design / develop 前必须成功下载 catlass master 归档到 `.catlass-python
 
 ### 源码安装（当前可用）
 
-使用官方主仓最新 `master`，安装器从 `vendor/cannbot-skills` 链接 6 个 Skill，并下载
+使用官方主仓最新 `master`，安装器从 `vendor/cannbot-skills` 链接 7 个 Skill，并下载
 cannbot-knowledge 知识库：
 
 ```bash
@@ -43,13 +43,14 @@ bash /path/to/cannbot/plugins-community/catlass-python-generator/init.sh \
 
 ```text
 <workspace>/
-├── .agents/skills/catlass-python-*        # Codex / OpenCode 的 6 个 Skill
+├── .agents/skills/catlass-python-*        # Codex / OpenCode 的 7 个 Skill
 └── .cannbot/dependencies/catlass-python-generator/
     └── cannbot-knowledge/knowledge/ops/catlass-dsl/
 ```
 
-6 个 Skill 为 `catlass-python-workflow`、`catlass-python-design`、`catlass-python-develop`、
-`catlass-python-bench`、`catlass-python-optimize`、`catlass-python-knowledge`。Claude Code 使用
+7 个 Skill 为 `catlass-python-workflow`、`catlass-python-design`、`catlass-python-develop`、
+`catlass-python-bench`、`catlass-python-optimize`、`catlass-python-knowledge`、
+`catlass-python-code-review`。Claude Code 使用
 `.claude/skills/`，其他客户端使用其对应 Skill 目录。项目配置目录下的
 `cannbot-plugin.json` 记录知识库依赖路径及已安装 Skill 的路径。
 
@@ -94,7 +95,7 @@ cannbot-skills 仓内直接使用。
 再按「正确性 → 边界 → 性能细节」扩展。骨架只是测量工件，不改变最终 kernel 划分。阶段
 顺序固定为 focused test → **full test #1** → **merge**（仅 `merge_required: true`，
 无融合时记 `not_applicable`）→ **full test #2** → optimize（有目标走模式 A，无目标走模式 B
-2~3 轮，上限 3 轮）→ targeted/final review →
+2~3 轮，上限 3 轮）→ **quality-review（硬门禁，catlass-python-code-review skill）** → targeted/final review →
 全量测试验收（kernel 变化时补跑 **full test #3**，无融合阶段时记 `#2`）→ [benchmark]。
 每次进入下一阶段前都要先跑门禁并通过：
 
@@ -145,8 +146,10 @@ python3 skills/catlass-python-workflow/scripts/gate.py <阶段> --workspace <项
 | `catlass-python-bench` | 独立验证正确性与测量性能 | `用 solution、workload 和 definition 执行 benchmark` |
 | `catlass-python-optimize` | 独立优化已有算子 | `优化 matmul，目标 mean_ms < 0.5` |
 | `catlass-python-knowledge` | 查询或记录 CATLASS Python 知识 | `查询 layout 不一致的排查方法` |
+| `catlass-python-code-review` | 交付代码质量审查（37 条清单 + safety 分级 + delta 复审） | 工作流 optimize 收口后自动执行；或 `对交付代码做质量审查` |
 
-> **提示：** `debug` 和 `review` 已内置在 `develop` 流程中，无需单独调用。冻结后的
+> **提示：** `debug` 与 targeted/final review 已内置在 `develop` 流程中；`quality-review`
+> 是独立 skill，在 optimize 收口后、final review 之前执行（硬门禁）。冻结后的
 > `DESIGN.md` 评测口径不应直接修改；实现方案变化时在 `ITERATIONS.md` 记录设计修订。
 
 ---

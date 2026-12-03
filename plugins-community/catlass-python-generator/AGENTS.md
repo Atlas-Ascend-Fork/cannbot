@@ -8,6 +8,7 @@ skills:
   - catlass-python-bench
   - catlass-python-optimize
   - catlass-python-knowledge
+  - catlass-python-code-review
 ---
 
 # CANNBot · CATLASS Python 算子开发（门禁引导入口）
@@ -69,14 +70,15 @@ CATLASS Python 静态知识来自 cannbot-knowledge 仓库的 `knowledge/ops/cat
 | 独立正确性校验与性能测量 | `catlass-python-bench` |
 | 已通过算子的性能优化 | `catlass-python-optimize` |
 | 知识查询与记录 | `catlass-python-knowledge` |
+| 交付代码质量审查 | `catlass-python-code-review` |
 
 ## 主流程门禁
 
 主流程固定为 `design → develop → full test #1 → merge → full test #2 → optimize →
-full test #3 → [benchmark] → finish`，每一步进入前必须运行对应门禁并通过：
+quality-review → full test #3 → [benchmark] → finish`，每一步进入前必须运行对应门禁并通过：
 
 ```bash
-python3 skills/catlass-python-workflow/scripts/gate.py <design|develop|fulltest|merge|optimize|benchmark|finish> --workspace <项目根>
+python3 skills/catlass-python-workflow/scripts/gate.py <design|develop|fulltest|merge|optimize|qualityreview|benchmark|finish> --workspace <项目根>
 ```
 
 - design：五件交付物齐备、definition/workload 合法、dev 子集总数 ≤40（用户用例 ≥30 条
@@ -90,6 +92,8 @@ python3 skills/catlass-python-workflow/scripts/gate.py <design|develop|fulltest|
   `merge_required: false` 时接受 `not_applicable` 记录；
 - optimize：模式 A ≥1 轮、模式 B 2~3 轮（上限 3 轮）的完整账本；`skeleton_ratio ≥ 0.80`
   时按 `early_stop` 记 0 轮；
+- qualityreview：`Stage=quality-review` passed 记录存在且证据路径存在（只核流程走过）；
+  模式 A、模式 B 与 `early_stop` 三种收尾都必须执行（`catlass-python-code-review` skill）；
 - benchmark：当前 kernel 已有全量测试记录（优化采纳改动了 kernel 时必须重跑 full test #3，
   全部未采纳、kernel 未变化时可复用最近一次全量测试，有融合时 #2、无融合时 #1）；
   `性能要求：requested` 时还要求
