@@ -1,0 +1,43 @@
+title: 工作区与环境准备
+goal:
+- 建立全轮目录骨架，验证已确认环境的可用性，并准备只读 DSL 样例仓。
+approach:
+- |
+  1. 建立目录骨架
+
+    以 `$WORK_DIR` 为根创建 `environment/`、`req-specs/`、`test/`、`design/`、`impl/`、`perf-optimize/`、`output/`、`.workflow/reports/`。已存在的目录保持原样，不删除、不覆盖。
+- |
+  2. 读取来自 PM 的环境声明
+
+    读取 `$WORK_DIR/环境信息.md` 与 `运行环境.sh`，记录其中声明的 Python 绝对路径、CANN 根路径、目标芯片与逻辑设备，作为后续对账的基准。
+- |
+  3. 使用 skill 进行正式的环境探测
+
+    加载 `cannbot-dsl-env-check`，以 `$WORK_DIR` 为 `--output-dir` 执行，产物落在 `$WORK_DIR/environment/`；保留原生 YAML、命令与日志。
+- |
+  4. 与声明逐项对账
+
+    将探测结果与 `环境信息.md` 的声明逐项比对：解释器路径与版本、CANNBotDSL 版本、CANN 版本与激活脚本、逻辑芯片型号。不一致时保留双方证据，以缺口结束并交回调用方，不自行改选环境。
+- |
+  5. 准备只读样例仓
+
+    优先复用 `$WORK_DIR/reference/cannbot-dsl`；不存在时执行 `git clone --depth 1 https://gitcode.com/cann/cannbot-dsl.git "$WORK_DIR/reference/cannbot-dsl"`。记录路径、来源与提交版本；已有目录不得清空、覆盖、pull 或切换版本。拉取失败保留错误与退出码并结束。
+- |
+  6. 写执行记录
+
+    在 `.workflow/reports/workspace-environment-执行记录.md` 记录：建立的目录、对账结果、探测命令与退出码、样例仓提交、遗留缺口。
+procedure:
+- 逐条执行 acceptance 命令并记录退出码；全部通过且执行记录中的对账结果无缺口时提交通过，否则按实际失败项提交失败。不重跑探测、不追加语义审查。
+acceptance:
+- 'grep -q "execution_mode: full" "$WORK_DIR/environment/environment.yaml"'
+- 'test -s "$WORK_DIR/environment/env_selected_soc.yaml"'
+- 'git -C "$WORK_DIR/reference/cannbot-dsl" rev-parse --verify HEAD'
+- 'test -s "$WORK_DIR/.workflow/reports/workspace-environment-执行记录.md"'
+out_of_scope:
+- 不要安装、升级或修复任何组件；不要执行算子 kernel；不要产出精度或性能结论；不向 `output/` 写入任何内容。
+context:
+  execute:
+    skills:
+    - cannbot-dsl-env-check
+  verify:
+    skills: []

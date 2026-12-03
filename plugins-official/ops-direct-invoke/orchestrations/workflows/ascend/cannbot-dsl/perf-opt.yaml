@@ -1,0 +1,12 @@
+use_when: 执行多轮性能优化。用户确认接入且 active performance 用例、目标与预算齐备后，将本轮主图 delivery.performance 设为 true，由组装器挂载 performance-optimize，依赖 implementation，物化为 perf-optimize/workflow.yaml；优化后交付实际选定副本与 HANDOFF.md。 也可独立启动，缺少上游交付信息时由性能任务按 Skill 接入输入，缺项则阻塞，不自动运行上游开发流程。
+workflow: dsl-performance-optimize
+max_parallel: 1
+nodes:
+- id: optimize
+  task_type: normal
+  yaml: ../../../tasks/ascend/cannbot-dsl/性能优化.yaml
+  depends_on: []
+  executor: ops-direct-invoke-perf-coordinator
+  verifier: ops-direct-invoke-verifier
+  max_retries: 2
+  on_exhaust: exit

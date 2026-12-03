@@ -1,0 +1,51 @@
+title: 需求与规格
+goal:
+- 根据已确认需求生成可被下游消费的 spec.yaml，并保存最小来源与校验记录。
+approach:
+- |
+  1. 读取已确认需求与来源
+
+    读取用户需求、需求分析和必要附件；只使用当前任务需要的来源，不扫描整个工作区或寻找最新参考仓。
+- |
+  2. 生成规格与需求记录
+
+    使用 `cannbot-dsl-spec-gen` 按已确认需求与该 Skill 的规格及精度契约生成 `$WORK_DIR/req-specs/spec.yaml`：完整保留用户或来源规格已明确的标准与语义，未指定部分遵循 Skill 默认规则，只写有来源或明确推导的约束；工具无法表达的参考实现交由下游 Golden 完成。在 `$WORK_DIR/req-specs/REQUIREMENTS.md` 仅记录需求来源、交付范围、用户要求、性能目标、关键取舍和未决项，不重复抄写 `spec.yaml` 字段。
+- |
+  3. 执行规格校验与问题处置
+
+    按 `cannbot-dsl-spec-gen` 的校验与判定规范对 `$WORK_DIR/req-specs/spec.yaml` 完成校验，并将校验结果保存至 `$WORK_DIR/.workflow/reports/spec-validation.json`。真实规格错误或来源冲突直接修正；确属校验工具能力缺口时，按规范在 `$WORK_DIR/.workflow/reports/spec-validation-exceptions.yaml` 登记原因与下游义务，禁止篡改业务字段造假通过或反复盲目重试。运行过程中缺 Python 包时，可在当前确认环境用 `"$PYTHON" -m pip install <包>`（优先考虑国内源）补装后重跑，包名、版本与退出码记入报告；不更换环境、不改系统 Python 与 CANN 包，装不上按缺口结束。
+- |
+  4. 写执行报告
+
+    在 `$WORK_DIR/.workflow/reports/requirements-spec.md` 写简短执行报告（记录关键依据、校验结果摘要与遗留事项，叙述控制在约 5KB 内，不重复粘贴完整校验原文）。执行者与验收者共享同一口径，验收只复核产物、关键语义和校验结果。
+procedure:
+- |
+  1. 核对产物与需求一致性
+
+    核对 `$WORK_DIR/req-specs/spec.yaml` 与 `REQUIREMENTS.md` 存在、可解析，且算子语义、支持域和精度声明符合已确认需求及 `cannbot-dsl-spec-gen` 契约。
+- |
+  2. 核对校验结果与证据一致性
+
+    按 `cannbot-dsl-spec-gen` 验收规范核对 `spec-validation.json` 对应当前 `spec.yaml` 且无未豁免的阻断性错误；若存在 `spec-validation-exceptions.yaml`，核对工具缺口依据与下游义务合理完整。不追加独立评审表或额外对拍门槛。
+- |
+  3. 按失败口径裁决
+
+    只有产物缺失、关键语义或精度规则违背已确认需求与 Skill 契约、无依据新增约束、存在未豁免校验失败或阻碍下游的未决项才失败；章节、编号、报告长度和措辞差异记录建议。
+- |
+  4. 按反馈返工
+
+    返工只修受影响字段并重跑受影响校验，不重新开展完整调查。
+acceptance:
+- 'test -s "$WORK_DIR/req-specs/spec.yaml"'
+- 'test -s "$WORK_DIR/req-specs/REQUIREMENTS.md"'
+- 'test -s "$WORK_DIR/.workflow/reports/requirements-spec.md"'
+out_of_scope:
+- 不做方案设计、性能建模、测试用例设计、Golden、实现或设备实验。
+- 执行与验收共享本任务的最小交付边界，不追加逐字段来源表、SPEC_REVIEW、人工确认、独立重试或额外参考实现开发。真实语义和精度错误仍阻断。
+context:
+  execute:
+    skills:
+    - cannbot-dsl-spec-gen
+  verify:
+    skills:
+    - cannbot-dsl-spec-gen

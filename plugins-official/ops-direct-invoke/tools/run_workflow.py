@@ -25,7 +25,7 @@ from pathlib import Path
 
 import yaml
 
-from assemble_workflow import load_yaml, validate_dsl_perf_tail, write_template
+from assemble_workflow import load_yaml, write_template
 from workspace import load_context
 from runtime_tools import prepare as prepare_runtime_tools
 
@@ -169,6 +169,97 @@ def resolve_harness(args, context):
     return harness, orchestrator
 
 
+def dsl_perf_tail_nodes(definition):
+    """Identify the optional DSL tail by its public node IDs, not user prose."""
+    if not isinstance(definition, dict) or definition.get("workflow") != "op-dev":
+        return None
+    nodes = definition.get("nodes")
+    if not isinstance(nodes, list):
+        return None
+    if not any(isinstance(node, dict) and node.get("id") == "perf-opt" for node in nodes):
+        return None
+    selected = {}
+    for tid in ("perf-opt", "review-fix", "documentation"):
+        matches = [node for node in nodes if isinstance(node, dict) and node.get("id") == tid]
+        if len(matches) > 1:
+            raise ValueError(f"op-dev: duplicate {tid} node")
+        selected[tid] = matches[0] if matches else None
+    perf, review, documentation = (selected.get(key) for key in ("perf-opt", "review-fix", "documentation"))
+    if perf.get("task_type") != "subgraph":
+        raise ValueError("op-dev: perf-opt must be a subgraph")
+    if review is not None and review.get("task_type") != "subgraph":
+        raise ValueError("op-dev: cannot replace a non-subgraph review-fix node")
+    if documentation is None:
+        raise ValueError("op-dev with perf-opt requires documentation")
+    return nodes, perf, review, documentation
+
+
+def validate_dsl_perf_tail(definition):
+    """Reject an unsafe complete input without rewriting frozen workflows."""
+    tail = dsl_perf_tail_nodes(definition)
+    if tail is None:
+        return
+    _, _, review, documentation = tail
+    if review is not None:
+        raise ValueError("op-dev with perf-opt must not retain the main review-fix; reassemble the template")
+    dependencies = documentation.get("depends_on")
+    if not isinstance(dependencies, list) or "perf-opt" not in dependencies:
+        raise ValueError("op-dev documentation must depend on perf-opt; reassemble the template")
+
+
+def delivery_nodes(definition):
+    """Index complete workflow nodes after checking their identities."""
+    nodes = definition.get("nodes")
+    if not isinstance(nodes, list):
+        raise ValueError("op-dev nodes must be a list")
+    ids = [node.get("id") for node in nodes if isinstance(node, dict)]
+    if len(ids) != len(nodes) or any(not isinstance(key, str) for key in ids) or len(set(ids)) != len(ids):
+        raise ValueError("op-dev requires unique node IDs")
+    return dict(zip(ids, nodes))
+
+
+def validate_delivery_chain(by_id):
+    """Require each enabled delivery stage to follow its actual predecessor."""
+    if ("delivery-review" in by_id) != ("delivery-fix" in by_id):
+        raise ValueError("delivery-review and delivery-fix must occur together")
+    baseline_needed = "delivery-review" in by_id or "documentation" in by_id
+    if ("delivery-baseline" in by_id) != baseline_needed:
+        raise ValueError("delivery baseline must precede review or documentation")
+    previous = "implementation"
+    for key in ("performance-optimize", "delivery-baseline", "delivery-review", "delivery-fix", "documentation"):
+        if key not in by_id:
+            continue
+        node = by_id[key]
+        dependencies = node.get("depends_on")
+        if not isinstance(dependencies, list) or previous not in dependencies:
+            raise ValueError(f"{key} must depend on {previous}")
+        expected_type = "subgraph" if key == "performance-optimize" else "normal"
+        if node.get("task_type") != expected_type:
+            raise ValueError(f"{key} must be {expected_type}")
+        previous = key
+
+
+def validate_dsl_delivery(definition):
+    """Check new complete DSL inputs without rewriting frozen recovery graphs."""
+    if not isinstance(definition, dict) or definition.get("workflow") != "op-dev":
+        return
+    if "delivery" in definition:
+        raise ValueError("delivery selection must be assembled before --yaml launch")
+    validate_dsl_perf_tail(definition)
+    by_id = delivery_nodes(definition)
+    modern = {"performance-optimize", "delivery-baseline", "delivery-review", "delivery-fix"}
+    legacy = {"perf-opt", "review-fix"}.intersection(by_id)
+    if not modern.intersection(by_id):
+        if "documentation" in by_id and "implementation" in by_id and not legacy:
+            raise ValueError("documentation requires delivery-baseline")
+        return
+    if legacy:
+        raise ValueError("op-dev cannot mix legacy and delivery extension nodes")
+    if "implementation" not in by_id:
+        raise ValueError("delivery requires implementation")
+    validate_delivery_chain(by_id)
+
+
 def prepare_workflow(args, workflow, work):
     if args.template is not None:
         template = workflow
@@ -178,6 +269,8 @@ def prepare_workflow(args, workflow, work):
         write_template(template, workflow)
     # Observe the final input only; never infer, restore or override a user's cap.
     definition = load_yaml(workflow)
+    if not (work / ".workflow/status.json").exists():
+        validate_dsl_delivery(definition)
     cap = definition.get("max_parallel") if isinstance(definition, dict) else None
     SCHEDULING_LOGGER.info(
         "scheduling: top-level max_parallel=%s; %s",
@@ -185,9 +278,6 @@ def prepare_workflow(args, workflow, work):
         "independent branches are serialized" if cap == 1
         else "actual concurrency depends on dependencies and resources",
     )
-    # New complete inputs must obey the same tail contract; recovery keeps frozen inputs.
-    if not (work / ".workflow/status.json").exists():
-        validate_dsl_perf_tail(definition)
     return workflow
 
 

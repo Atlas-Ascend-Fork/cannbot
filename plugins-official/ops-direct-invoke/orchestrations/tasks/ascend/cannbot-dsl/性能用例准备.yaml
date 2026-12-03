@@ -1,0 +1,71 @@
+title: 性能用例准备
+goal:
+- 按三档策略准备 `$WORK_DIR/test/testcase.csv` 的 performance 行：用户明确提供性能 Case 时原样标准化；未提供 Case 但提示词中明确指定了性能 Case 构建方案时，按该方案构造典型 Case；两者皆无时空置该分组。产物供方案设计（离线建模评价）、测试集成、实现（正确性验证）与性能优化消费。
+approach:
+- |
+  1. 判定输入档位
+
+    读取 `$USER_PROMPT` 及其引用的用户资料（需求文档、doc.md、cases.csv 等），判定本轮属于哪一档：用户明确提供了性能 Case 或明确场景点；未提供 Case，但提示词中明确指定了性能 Case 的构建方案(应显式出现性能case或性能用例字样)；两者皆无。判定依据与缺口写入执行记录。
+- |
+  2. 标准化用户 Case
+
+    用户提供了性能 Case 时只标准化用户已给的场景，不新增、不改写、不按 shape 去重，不为提升判别力扩展 ramp/轴/跨度或生成故障对照；同 shape 的不同场景分别保留。场景中未固定的输入取值按资料中的输入定义与第 4 步的配方规则补全并写明。
+- |
+  3. 按用户构建方案构造典型 Case
+
+    未提供 Case、但提示词中明确指定了构建方案时，严格按方案构造典型 Case：
+
+    - 方案给出的维度取值、组合与规模点原样使用，逐项成行；方案未给出的 shape、dtype、布局、取值和组合不自行补全或扩展。
+    - 方案不足以唯一确定具体用例时，记录缺口并结束，不自行补全。
+    - 由数据决定的维度（专家激活数、分组长度、索引分布、动态序列长度等）按方案或资料声明冻结分布规则（均匀、空组、单点稀疏、偏斜等）并在 note 写明。
+- |
+  4. 写 performance 行
+
+    每个 active 场景写成 `$WORK_DIR/test/testcase.csv` 的 performance 行：`PERF-*` ID，用户原始标识与来源写入 `note`（构造行写用户构建方案引用、方案给出的轴值与分布规则），场景说明写入 `condition`，`design_ref` 留空。`expected` 默认写 `match_golden`；用例对输出有额外要求时，按所挂载 cannbot-dsl-test-generator 的用例规则标注。输入配方按资料中的输入定义和给定值填写。资料给了取值区间或特殊值（±inf、nan）时，区间原样使用，不收窄也不放大；没给时由你设计区间并写明。生成方式由你通过合理的设计决定，生成的每个值都必须符合给定范围和特殊值语义；普通有限值用例不得生成非有限值。
+- |
+  5. 控制构造规模
+
+    构造行只覆盖方案给出的点与组合，不做方案之外的扩充；单个用例的估算资源规模明显超出下游 CPU 参考执行能力时，在 note 记录规模并如实交回，不缩小方案给定的 shape。
+- |
+  6. 写入 casebook (testcase.csv)
+
+    使用 `"$PYTHON"` 运行 `cannbot-dsl-test-generator` skill 的 `update_case_group.py --test-dir "$WORK_DIR/test" --sheet performance` 写入 `$WORK_DIR/test/testcase.csv` 的 performance 组，其他分组由该入口保留。
+- |
+  7. 未提供 Case 且未指定构建方案时
+
+    仍通过同一入口向 performance 组提交空数组，保留标准表头，performance 组为空且其他组保留，不生成默认 Case，并在执行记录写明“未提供性能 case 与构建方案”；资料仅给出形状、维度或性能场景描述但未在提示词中指定构建方案时，同样不自行构造，按本档记录。
+- |
+  8. 写执行记录
+
+    在 `.workflow/reports/performance-cases-执行记录.md` 记录资料引用、输入档位判定、用户 Case 或构建方案的引用与构造行清单（方案条款、轴值、分布规则）、写入命令与退出码。
+procedure:
+- |
+  1. 核对档位、场景与出处
+
+    核对输入档位判定与资料一致；用户场景与 performance 行一一对应；构造行逐条回指提示词中的构建方案条款，未超出方案给出的取值与组合；数据相关维有明确的分布规则；note 与 condition 可追溯；其他分组未被改动。
+- |
+  2. 核对方案边界与规模
+
+    构造行无方案之外的 shape/dtype/布局/取值或组合扩展；超出下游执行能力的用例已记录规模并如实交回。
+- |
+  3. 核对空置与缺口
+
+    未提供 Case 且未指定构建方案时，确认表头标准、performance 组为空、其他组保留及执行记录写明“未提供性能 case 与构建方案”；方案不足以确定用例时，缺口记录具体、可定位，未自行补造。
+- |
+  4. 核对记录与退出码
+
+    执行记录的写入命令退出码为零；已提供但输入不足、遗漏或分组破坏判失败，缺少调优预算、性能目标或 spec 级校验不阻断。格式、篇幅和可定位的笔误只记修订意见；返工只核对修改影响及此前未检查项，将结论写入同一执行记录。
+acceptance:
+- 'test -s "$WORK_DIR/test/testcase.csv"'
+- 'test -s "$WORK_DIR/.workflow/reports/performance-cases-执行记录.md"'
+out_of_scope:
+- spec 级校验（dtype/shape/输入名/跨输入关系）、`design_ref` 补全与输入物化由后续具备 spec 的节点承担；其他分组、Golden、生产实现及设备测量由对应节点负责。
+- 不构造性能目标、调优预算或判定阈值。
+- 不要求也不以缺陷可检测性、故障变体、白盒结构观察、TDD 判别力或性能配置搜索作为交付或阻断条件；已有此类分析只作诊断。
+context:
+  execute:
+    skills:
+    - cannbot-dsl-test-generator
+  verify:
+    skills:
+    - cannbot-dsl-test-generator

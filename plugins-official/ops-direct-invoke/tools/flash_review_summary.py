@@ -8,7 +8,22 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 # ----------------------------------------------------------------------------
-"""Summarize existing Flash artifacts without running tests or issuing a verdict."""
+"""Summarize DSL artifacts without running tests or issuing a verdict.
+
+DSL 节点产物身份与运行结果汇总工具（只汇总，不跑测试、不下语义裁决）。
+
+用途：executor/verifier 在节点收尾时运行一次，集中取得：
+  - 交付文件身份（存在性 + 字节数 + sha256）
+  - testcase.csv 的 active Case 分组统计
+  - 代码版本状态（versioning/state.json 对应节点的 attempt/HEAD/changes）
+  - 最近一次有效运行证据（命令、退出码、归档结果 CSV 与 active Case 对账差异）
+
+用法：
+    --work-dir DIR --node {solution-design|test-integration|implementation} [--device DEV]
+
+输出：JSON 到 stdout；status=ok 时退出码 0，status=attention（含 issues 清单）时退出码 1。
+注意：issues 只是定位差异的线索，验收结论仍以任务契约的裁决协议为准。
+"""
 
 import argparse
 import collections
@@ -26,6 +41,7 @@ LOG = logging.getLogger(__name__)
 
 
 def version_status(work, node):
+    # 调 code_versions.py status 子命令取该节点的版本登记（attempt/HEAD/changes）
     result = subprocess.run(
         [sys.executable, str(Path(__file__).with_name("code_versions.py")),
          "--work-dir", str(work), "status", "--node", node],
@@ -37,6 +53,8 @@ def version_status(work, node):
 
 
 class Summary:
+    # 汇总器：files 登记交付文件身份（存在性+sha256），issues 收集全部差异线索
+
     def __init__(self, work):
         self.work = work.resolve()
         self.files = {}
@@ -74,6 +92,8 @@ class Summary:
             wrong_group.add(case_id)
 
     def file(self, name, expected=None, required=True):
+        # 登记一个文件：存在则记录 bytes+sha256；required 缺失记 issue；
+        # expected 提供时哈希不符记 "hash mismatch"
         path = Path(name)
         path = (path if path.is_absolute() else self.work / path).resolve()
         if not path.is_relative_to(self.work):
@@ -94,6 +114,8 @@ class Summary:
         return path
 
     def cases(self, path):
+        # 读 testcase.csv：返回 {active: {case_id: sheet}} 与分组统计；
+        # 空/重复 case_id 记 issue
         if not path.is_file():
             return {}, {}
         with path.open(encoding="utf-8-sig", newline="") as stream:
@@ -117,6 +139,9 @@ class Summary:
             for (sheet, status), count in sorted(groups.items())]}
 
     def evidence(self, state, node, active, device):
+        # 取当前 HEAD 下该节点最近一次 attempt 的运行证据：
+        # 校验证据有效性（verified+当前 sha+exit 0）、冻结输入一致、
+        # 归档日志/产物哈希匹配、结果 CSV 与 active Case 对账
         attempts = self._current_attempts(state, node)
         if not attempts:
             self.issues.append("no attempt for current HEAD")
@@ -162,6 +187,7 @@ class Summary:
         return results
 
     def results(self, paths, active, device):
+        # 对账归档结果 CSV 与 active Case：缺测/多测/失败/重复/设备错/分组错
         rows = [row for path in paths for row in self._read_result_rows(path)]
         seen = set()
         failed, duplicates, wrong_device, wrong_group = set(), set(), set(), set()
@@ -199,11 +225,13 @@ def _validate_op_name(op):
 
 
 def summarize(work, node, device=None):
+    # 主流水线：读 op.name → 登记设计文件 → 版本状态 → testcase 分组 →
+    # 节点交付件 → 版本绑定 → 运行证据 → 汇总 JSON
     summary = Summary(work)
     op = _load_op_name(summary)
-    _register_design_files(summary)
-    state = _load_version_state(summary, work, node)
-    tests = work / "operators" / op / "test"
+    _register_design_files(summary, node)
+    state = _load_version_state(work, node)
+    tests = work / "test"
     casebook = summary.file(tests / "testcase.csv")
     active, cases = summary.cases(casebook)
     delivered = _register_delivered(summary, work, node, op, tests, casebook)
@@ -213,26 +241,27 @@ def summarize(work, node, device=None):
 
 
 def _load_op_name(summary):
-    spec = yaml.safe_load(summary.file("design/doc/spec.yaml").read_text(encoding="utf-8"))
+    spec = yaml.safe_load(summary.file("req-specs/spec.yaml").read_text(encoding="utf-8"))
     op = spec["op"]["name"]
     _validate_op_name(op)
     return op
 
 
-def _register_design_files(summary):
-    for name in ("design/doc/REQUIREMENTS.md", "design/doc/DESIGN.md", "design/selection.yaml"):
+def _register_design_files(summary, node):
+    for name in ("req-specs/REQUIREMENTS.md", "design/doc/DESIGN.md", "design/selection.yaml"):
         summary.file(name)
-    for name in ("environment/environment.yaml", "environment/soc-info.yaml"):
+    for name in ("environment/environment.yaml", "design/soc-info.yaml"):
         summary.file(name, required=False)
+    design_node = node in ("solution-design", "test-integration", "implementation")
+    summary.file("design/capacity/input.yaml", required=design_node)
+    summary.file("design/capacity/report.txt", required=design_node)
 
 
-def _load_version_state(summary, work, node):
-    if node == "solution-design":
+def _load_version_state(work, node):
+    if node in ("solution-design", "test-integration"):
         return None
     if (work / "versioning/state.json").is_file():
         return version_status(work, node)
-    if node == "implementation":
-        summary.issues.append("implementation has no registered code version")
     return None
 
 
@@ -240,9 +269,9 @@ def _register_delivered(summary, work, node, op, tests, casebook):
     delivered = [casebook]
     if node != "solution-design":
         delivered += [summary.file(tests / f"{op}_golden.py"), summary.file(tests / f"test_{op}.py")]
-        summary.file(f"{node}/report.md", required=False)
+        summary.file(f".workflow/reports/{node}.md", required=False)
     if node == "implementation":
-        delivered.append(summary.file(work / "operators" / op / f"{op}.py"))
+        delivered.append(summary.file(work / "impl" / op / f"{op}.py"))
     return delivered
 
 
@@ -263,13 +292,17 @@ def _register_version(summary, state, delivered, node):
 
 
 def _summary_result(summary, node, cases, version, evidence):
+    scope = "artifact identities and recorded results only; no semantic verdict"
+    if node == "test-integration":
+        scope = "artifact identities and case groups only; no run or semantic verdict"
     return {"status": "attention" if summary.issues else "ok", "node": node,
-            "scope": "artifact identities and recorded results only; no semantic verdict",
+            "scope": scope,
             "files": list(summary.files.values()), "cases": cases, "version": version,
             "evidence": evidence, "issues": list(dict.fromkeys(summary.issues))}
 
 
 def main():
+    # 入口：汇总结果打 JSON；有 issues 时退出码 1 提示注意（不作语义裁决）
     logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work-dir", required=True, type=Path)

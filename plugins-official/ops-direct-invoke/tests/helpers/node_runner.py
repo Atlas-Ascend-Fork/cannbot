@@ -33,7 +33,7 @@ def run_node_tests(entry, source, test_names, *, assemble=False):
         return 2
     if assemble:
         build = subprocess.run(
-            ['node', str(repository / 'script/scripts/assemble-plugins.js'), 'dist'], cwd=repository / 'script'
+            ['node', str(root.parent / 'helpers/assemble-plugins.mjs')], cwd=repository / 'script'
         )
         if build.returncode:
             return build.returncode

@@ -36,6 +36,10 @@ _RESULT_HANDLER.setFormatter(logging.Formatter("%(message)s"))
 RESULT_LOGGER.addHandler(_RESULT_HANDLER)
 
 PREFIX = "ops-direct-invoke-"
+LANGUAGE_SPEC_SKILLS = {
+    "ascendc": "ops-spec-gen",
+    "dsl": "cannbot-dsl-spec-gen",
+}
 SKILL_DIRS = {"codex": ".agents/skills", "opencode": ".agents/skills",
               "cannbot": ".agents/skills", "claude": ".claude/skills",
               "dsh": ".dsh/skills", "pi": ".pi/skills", "trae": ".trae/skills",
@@ -230,7 +234,7 @@ def phase_skills(declaration, selection):
     return names
 
 
-def register_snapshot_skills(stage, final, source, selected, overrides):
+def register_snapshot_skills(stage, final, source, selected, overrides, language=None):
     available = {PREFIX + name: str(final / "plugin" / path.relative_to(source))
                  for name, path in selected.items()}
     for name, override in overrides.items():
@@ -240,10 +244,17 @@ def register_snapshot_skills(stage, final, source, selected, overrides):
             raise ValueError(f"override name mismatch: {name}")
         copy_resources(Path(override), stage / "overrides" / name)
         available[name] = str(final / "overrides" / name)
+    disallowed_spec = {
+        skill_name
+        for lang, skill_name in LANGUAGE_SPEC_SKILLS.items()
+        if language is not None and lang != language
+    }
     for path in sorted((stage / "external-skills").iterdir()):
         if not (path / "SKILL.md").is_file():
             continue
         name = metadata(path)["name"]
+        if name in disallowed_spec:
+            continue
         if name in available:
             raise ValueError(f"duplicate Skill name: {name}")
         available[name] = str(final / "external-skills" / path.name)
@@ -330,7 +341,8 @@ def prepare(config_path, work, language, task, engineering, code_dir, provider=N
             copy_resources(source / relative, plugin / relative)
         copy_resources(external, stage / "external-skills")
         overrides = config.get("skill_overrides", {})
-        available = register_snapshot_skills(stage, final, source, selected, overrides)
+        available = register_snapshot_skills(
+            stage, final, source, selected, overrides, language=language)
         perf_skills = {}
         if performance is not None:
             perf_skills = mount_performance_snapshot(config, stage, final, performance, available)

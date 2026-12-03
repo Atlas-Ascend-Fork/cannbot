@@ -23,12 +23,15 @@ import uuid
 LOGGER = logging.getLogger(__name__)
 
 TOOLS = {
+    "delivery_version.py": ["--input", "--output", "--manifest"],
     "validate_contract_consistency.py": ["--units-dir", "--test-dir"],
     "check_impl_progress.py": [
         "--work-dir", "--require-whitebox", "--require-blackbox", "--require-performance",
         "--run-sheet", "--device", "--unit", "--enter-unit",
     ],
     "check_design_evidence.py": ["--work-dir", "--snapshot"],
+    "design_capacity.py": ["--work-dir", "--check"],
+    "resolve_design_refs.py": ["--work-dir"],
     "check_perf_contract.py": ["--contract", "--purpose", "--measurement", "--reference"],
     "validate_unit_contracts.py": ["--units-dir"],
     "review_fix.py": ["baseline", "--work-dir"],

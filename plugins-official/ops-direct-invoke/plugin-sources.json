@@ -23,6 +23,7 @@
     "vendor/cannbot-skills/ops/ascendc-whitebox-design",
     "vendor/cannbot-skills/ops/cann-env-setup",
     "vendor/cannbot-skills/ops/cannbot-dsl-env-check",
+    "vendor/cannbot-skills/ops/cannbot-dsl-spec-gen",
     "vendor/cannbot-skills/ops/cannbot-dsl-op-design",
     "vendor/cannbot-skills/ops/cannbot-dsl-unit-planner",
     "vendor/cannbot-skills/ops/cannbot-dsl-test-generator",

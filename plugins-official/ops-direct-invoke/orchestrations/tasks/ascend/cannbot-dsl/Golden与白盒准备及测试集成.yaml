@@ -1,0 +1,100 @@
+title: Golden、白盒准备与测试集成
+goal:
+- 交付可执行且可追溯的参考测试包，供实现节点验证算子。
+approach:
+- |
+  1. 接收已验收输入
+
+    从 "$WORK_DIR/req-specs/spec.yaml"、"$WORK_DIR/design/" 的已交接设计文件及 "$WORK_DIR/test/testcase.csv" 中已验收的 blackbox、performance 分组直接读取已验收输入，只确认存在且可读取，不复审上游结论。
+- |
+  2. 准备统一测试包
+
+    使用 cannbot-dsl-test-generator 按本轮已确认接口和比较规则准备 Golden、whitebox、统一 CSV 及固定 runner/辅助模块；测试包写入 "$WORK_DIR/test/"，本轮可复用的派生缓存写入 "$WORK_DIR/test/case-cache"，执行报告写入 "$WORK_DIR/.workflow/reports/test-integration.md"，<op> 沿用 spec.op.name；下游直接使用该测试包，不另复制一份，不生成生产实现或另造比较标准。
+- |
+  3. 准备并检查 Golden
+
+    用户提供的 Golden 和文档中的 Golden 示例仅供参考，其精度等实现不一定符合本轮要求。按已确认的算子语义、精度和舍入要求独立实现本轮的主 Golden。续跑时，可复用同一任务先前生成并已验收的主 Golden，前提是它仍符合本轮要求。
+
+    新增或修改 Golden 后沿既有工具检查接口、输出数量/结构及适用的 shape/dtype 等要求。已确认的正式精度契约若要求独立同精度参考，仍按该契约提供 `NATIVE_REFERENCE_FUNCTION`；参考函数按输入设备创建临时和输出 Tensor，不能依赖固定 CPU 设备。不另造比较标准或为自检编写额外 CPU 样例、手算答案及独立数值对照。
+- |
+  4. 选择适用白盒用例
+
+    白盒只针对 DESIGN 明确且本算子适用的路径选择输入，在现有行简记触发条件和观察结果；已有用例能覆盖则复用。仅设计实际需要时补尾块、复用或连续调用场景，不为每种算子统一追加；真实源码和设备触发交实现阶段验证。
+- |
+  5. 汇合用例并安装固定入口
+
+    直接使用 "$WORK_DIR/test/testcase.csv" 中已验收的 blackbox、performance 分组，通过本轮公开分组入口仅更新本节点 whitebox 分组，保留其他分组的原 ID、输入和来源；不重建整表、不回灌副本，不另维护一份测试包。仅做本节点白盒及汇合格式校验，复用上游已有语义校验；prepare_golden.py 的 --spec 指向 req-specs/spec.yaml，--design 指向 design/ 中已交接文件，--test-dir 指向 test/，安装原固定 runner 和辅助模块，不调用 build_tdd_cases.py 制造 Unit/TDD。
+
+    blackbox、performance 分组的非致命问题可在冻结前就地修正：须由冻结 spec、上游资料或主参考唯一确定，且不改变用例意图、覆盖目标和判据强度；其余回上游返工，修正项与依据记入执行报告。
+- |
+  6. 准备并复用参考缓存
+
+    沿用固定 casebook 的实际分组，使用本轮挂载的 cannbot-dsl-test-generator 提供的缓存辅助模块准备适用用例的输入和参考缓存。由该模块在准备时核对输出契约和用例对主参考输出的要求，不调用生产算子的执行入口。运行前设置 `CANNBOTDSL_CASE_CACHE_DIR=$WORK_DIR/test/case-cache`，并设置 `CANNBOTDSL_NATIVE_REFERENCE_DEVICE=npu`。缓存同时物化主参考 Golden 与 staged_relative 所需的 `NATIVE_REFERENCE_FUNCTION` 输出，按 Golden、输入和 Torch 身份派生；同一轮后续节点和重试复用该目录，不能在阶段二比较时重新计算 native reference。
+
+    用例标注与主参考输出不符时，仅在本节点有权修改且 spec 与本例语义明确支持的情况下修正 `expected`，保留输入、Golden 和比较规则；未解决的不一致按原协议记录，不带入实现阶段。记录当前 casebook、Golden、runner 身份和退出结果；输入、参考和比较器未变时复用已有有效检查；已有失败先据原记录修对应产物，只对变化部分补查。只修本节点资产导致的实际错误，不重做上游检查或无关场景。
+- |
+  7. 数值健康自查
+
+    冻结前对本轮全部 active 用例执行数值健康自查。自查对象是"输入配方、参考、比较规则"三者的良态组合，不评估实现；对照材料复用第 6 步已准备的主参考与同精度参考，不新造第三套参考。每条用例给出三项结论：
+
+    - 可计算：输入可按配方物化，参考可完整计算，不崩溃、不违反输出契约。
+    - 可复现：主参考与同精度参考互相核对。数值输出存在差异但落在判据内的，通过。离散输出（如索引、整数）在两套参考下不一致的，说明该输出存在多个合法答案（不是某方算错），逐位比对不适用；冻结前二选一：为该输出声明集合或隶属比对，或让参考给出唯一答案（如并列时用稳定排序）后保留逐位比对。
+    - 可分辨：判据在本用例的输出分布上有区分力。输出值若与浮点舍入噪声（量级由 dtype 精度与累加规模决定）同量级，相对误差由噪声主导，实现正确与否无法区分；非有限值点与同噪声量级的点按占比记录。占比显著、判据无法区分对错的用例，判为病态。
+
+    自查结论逐用例落盘。病态用例不冻结：先按第 5 步就地修正配方；修正后仍病态的回上游，或在上游契约明确支持时声明豁免；两者均不成立时如实记录缺口并交回，不带病冻结。自查证明的是判据在该用例上可分辨，不证明用例优良；两套参考同源的错误不在自查范围内。
+- |
+  8. 冻结测试源与 Golden
+
+    冻结实际交给下游的测试源和 Golden，记录已交接 spec/DESIGN、测试源、Golden、runner 与比较器的文件身份；`$WORK_DIR/test/case-cache` 是本轮可复用的派生缓存，不纳入测试源码冻结和源码交付，但必须保留供 implementation 和重试命中。日志、结果和报告不纳入源码冻结，不冻结整个工作目录。已有 harness 冻结身份直接复用，不创建 Git 检查点或 attempt/evidence。
+- |
+  9. 记录交接信息
+
+    在 "$WORK_DIR/.workflow/reports/test-integration.md" 简记交付路径、必要检查的已有记录、缓存目录及参考设备；沿已确认 DESIGN 给出公开入口及参数约定、固定 runner 路径与后续调用模板，注明 CANNBOTDSL_OP_MODULE、CANNBOTDSL_OP_ENTRY 和包含 WORK_DIR 的导入根，运行环境引用原记录。所挂载的 cannbot-dsl-test-generator 须支持 NPU 参考选项及同精度参考缓存；若不支持，记录具体缺口，不声称该选项已生效或自行更换快照。尚无生产实现时将待回填值明确标出，不代写生产实现或冒充其运行结果；确实待实现阶段验证的事项如实注明。普通成功事实引用原始结果，不抄上游内容或另交证据表；修改后只补失效范围，单纯说明修订不重跑。
+
+procedure:
+- |
+  1. 汇总静态产物
+
+    直接接受已验收上游结论，运行一次 `"$PYTHON" "$OPS_DIRECT_INVOKE_ROOT/tools/flash_review_summary.py" --work-dir "$WORK_DIR" --node test-integration`，集中取得交付文件身份、Case 分组及空/重复编号；复用输出和已有检查记录，不逐文件重算身份或另建证据。汇总只读静态产物，不执行 Golden 或检查运行结果，不替代语义验收。
+- |
+  2. 核查脚本结果与调用模板
+
+    脚本类验收审查适用语义校验、Golden 准备及参考缓存准备的已有命令、退出码和当前身份；核对本轮缓存目录、参考设备、测试资产与已确认 DESIGN 及固定 runner 公开参数一致。当前有效成功结果直接复用。失败结果只用于诊断，不能作为通过；不重复执行来替执行者补证。
+- |
+  3. 扫描必要测试资产
+
+    agent 扫描检查 Golden 和固定入口的接口、输出结构及 shape/dtype、whitebox 输入是否支持其明确判定、三组是否完整保留及辅助模块是否齐备。核对 blackbox、performance 的非致命修正均有依据且未改变意图、覆盖和判据。正式精度契约需要同精度参考时，核对其绑定、设备无关写法及已生成的有效缓存；直接采用已确认语义和比较规则，不索要额外手算答案或独立数值对照，不重新裁决规格、设计、支持域或阈值。
+
+    测试集成验收时，核对原任务中实际会执行的输入处理，确认本轮输入生成入口保留了这些步骤。漏掉或改错的，在冻结前退回。优先用源码和已有缓存核对。
+
+    验收时，核对固定测试入口实际绑定了哪个主 Golden，以及它的计算精度、累加精度和舍入位置。示例里用了某个库、某种精度或某种累加顺序，不能单凭这一点写成正式要求。
+
+    精度规则要求同精度参考时，核对测试入口实际读取的主 Golden 和同精度参考，确认两份结果分别按已确认的精度要求计算和累加。拿错结果、把同一份结果当作两份，或用错计算精度的，在冻结前退回。优先查源码和已有缓存，无需为此重算参考或重跑算子。
+- |
+  4. 按必要交付裁决
+
+    仅本节点交付中影响实际执行或判错的具体缺陷、明确必测遗漏、必要有效结果缺失或冻结不匹配才失败；反馈一次列出具体文件/Case和修复范围，复核只看改动影响。缺少额外数值验证用的独立 oracle、手算样例或对照记录，以及建议场景、额外高精度计算/探针/变异实验、源码覆盖证明及未到期设备证据不构成失败；必要交付满足时正常通过，不因建议或报告形式触发重试。
+- |
+  5. 核验冻结身份与已有记录
+
+    核验冻结测试源的文件身份与原始结果对应，验收通过时引用已有成功记录，不创建版本接受记录；失败结果只用于诊断。只改报告说明不重新冻结或运行。
+- |
+  6. 保存验收结论
+
+    验收结论和必要证据引用写入 `$WORK_DIR/.workflow/reports/test-integration-验收报告.md`，不复制已有原始结果。
+
+acceptance:
+- 'test -s "$WORK_DIR/test/testcase.csv"'
+- 'test -s "$WORK_DIR/test/<op>_golden.py"'
+- 'test -s "$WORK_DIR/test/test_<op>.py"'
+- 'test -s "$WORK_DIR/test/cannbotdsl_case_contract.py"'
+- 'test -s "$WORK_DIR/test/cannbotdsl_case_cache.py"'
+- 'test -s "$WORK_DIR/.workflow/reports/test-integration.md"'
+out_of_scope:
+- 不复审已验收 spec、DESIGN、blackbox、performance 的语义结论；除第 5 步允许的非致命修正外，不修改其内容，不改已提供参考或比较标准，不要求上游回滚、裁决或重新派发；仅实际执行已发生的阻塞按原协议如实记录，不能伪造通过。
+- 不调用或生成生产算子；允许使用 NPU 计算独立同精度参考并准备缓存。不生成 Unit/TDD，不改公共 skill、harness、调度状态或重试预算；不把额外场景、报告篇幅和建议性检查变为拒收门槛。
+context:
+  execute:
+    skills: [cannbot-dsl-test-generator]
+  verify:
+    skills: [cannbot-dsl-test-generator]

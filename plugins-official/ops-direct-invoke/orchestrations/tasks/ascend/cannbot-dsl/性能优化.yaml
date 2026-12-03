@@ -1,0 +1,49 @@
+title: 性能优化
+goal:
+- 优化 CANNBot-DSL 算子的运行性能。
+approach:
+- |
+  1. 接入输入
+
+    从 `$USER_PROMPT`、`$WORK_DIR/req-specs/spec.yaml`、`REQUIREMENTS.md`、`$WORK_DIR/design/doc/DESIGN.md`、`$WORK_DIR/environment/` 下的 `environment.yaml`、`env_selected_soc.yaml`、`$WORK_DIR/design/soc-info.yaml` 及已验收上游交付件，接入算子代码及版本、Golden 及测试入口、编译构建工程、blackbox/whitebox/performance 全量用例与判定标准、环境、性能目标及修改授权。
+    独立启动且没有上游交付件时，按 `ops-perf-optimize-workflow` Skill 的输入接入规则确认输入并创建或校验请求，无需补造开发流程目录或文档；必需输入缺失时直接向用户补问，无交互条件则报告阻塞，输入齐备前不启动优化。
+- |
+  2. 确认性能目标
+
+    用户已给出时逐项沿用其目标、适用 case 与判定口径，不改写、不放宽、不补造阈值；未给出时不得自行假定或套用默认目标，开发流程接入时将缺口报告给 PM，由需求对齐阶段按集中问卷补齐；独立启动时直接向用户确认，未获用户明确答复前保持阻塞、不启动优化。
+- |
+  3. 建立优化工作区
+
+    首次输出目录为 `$WORK_DIR/perf-optimize/`；优化在 `$WORK_DIR/perf-optimize/code/` 的副本上进行，不回写 `$WORK_DIR/impl/`；续跑时接入任务 prompt 指定的已有请求、恢复点及获准续写的运行目录。
+- |
+  4. 执行优化
+
+    加载 `ops-perf-optimize-workflow` Skill，按其中的要求执行。
+- |
+  5. 写交接
+
+    将最终实现、性能结果、全量用例验证记录及恢复入口的路径汇总至 `$WORK_DIR/perf-optimize/HANDOFF.md`；最终版本、身份与证据以该文件为准，交付清单不另更新。
+procedure:
+- |
+  1. 核对目标与结果
+
+    读取本次已确认输入、环境及性能优化交接，核对采用的性能目标与用户答复一致：已给出时逐项对应，未给出时须有用户明确答复依据；开发流程接入按 blackbox、whitebox、performance 全量用例及判定标准，独立启动按 Skill 已确认请求中的性能用例、功能库存及验收规则核对最终版本的逐例原始结果，确认全部执行通过；流程未完成、用例跳过、结果失败、目标缺失或证据不足时不通过。
+- |
+  2. 核对执行过程
+
+    读取 `$WORK_DIR/.workflow/sessions/` 下本节点 execute 阶段的 session 存档（文件名以本节点任务 ID 开头，形如 `<task_id>.execute.<时间戳>.jsonl`；子图节点在同名子目录），核对执行者声明与实际执行过程一致。
+- |
+  3. 写验收报告
+
+    将结论、证据路径及实际读取的存档文件名与时间写入 `.workflow/reports/perf-optimize-验收报告.md`，并执行 test -s "$WORK_DIR/.workflow/reports/perf-optimize-验收报告.md"。
+acceptance:
+- 'test -s "$WORK_DIR/perf-optimize/HANDOFF.md"'
+out_of_scope:
+- 未经授权修改规格、设计、Golden、runner、测试用例、判定标准或写出约定范围。
+context:
+  execute:
+    skills:
+    - ops-perf-optimize-workflow
+  verify:
+    skills:
+    - ops-direct-invoke-doc-templates

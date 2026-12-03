@@ -7,10 +7,6 @@
 - 新增 [kirin_basic](orchestrations/workflows/kirin/ascendc/kirin_basic.yaml) 入口：Kirin 平台 Ascend C 直调开发含性能分析与门禁迭代，门禁不通过时回滚方案重设计节点重做，按 `max_rollbacks` 限次；配套新增文档模板（方案设计、方案重设计、性能分析报告、性能门禁报告），性能基线与诊断由插件内置 Skill `ops-direct-invoke-kirin-perf-baseline-evaluate`、`ops-direct-invoke-kirin-perf-analysis` 承担。
 - Kirin 工程与仓库指南变体更名为 [engineering/kirin-common](skills/custom-skills/engineering/kirin-common/SKILL.md) 与 [repo-guide/kirin-common](skills/custom-skills/repo-guide/kirin-common/SKILL.md)，Kirin 平台安装与工作区准备仍固定链接该变体。
 
-### 【2026-11-13】Flash 前段任务
-
-- 填充 Flash 主图的工作区与环境、需求与规格、性能 Case 和方案设计任务。产物、验收及显式范式降级契约见 [前段说明](../../note/flash-front-stages/README.md)。
-
 ### 【2026-10-31】
 
 - 新增 [perf-optimize](orchestrations/workflows/ascend/ascendc/perf-optimize.yaml) 入口，用于已有 Ascend C 算子的性能优化。
@@ -18,10 +14,10 @@
 
 ### 【2026-10-29】DSL Git 检查点
 
-- 新 DSL 运行在独立代码仓中保存每轮修改，验证证据绑定完整提交 SHA；失败尝试保留，按指定版本恢复并检查代码树一致性。
+- 显式启用受管代码版本协议的任务在独立代码仓中保存每轮修改，验证证据绑定完整提交 SHA；失败尝试保留，按指定版本恢复并检查代码树一致性。
 - 并行 Unit 使用独立 worktree；依赖版本汇合后重新验证，旧依赖证据不能继续放行。
-- 默认单节点 DSL op-dev 将 `CODE_DIR` 绑定到本轮 `WORK_DIR`；受管代码目录模板按其 `CODE_DIR` 执行，报告仍在 `WORK_DIR`，已有运行不原地迁移。Git `rollback` 与 harness 返回节点返工分别处理。
-- 交付附 Git bundle 和版本清单。调用与恢复方法见 [代码版本协议](docs/code-versions.md)。这是任务契约与脚本校验，不是编辑工具强制拦截。
+- 当前 DSL 开发与性能流程采用任务声明的 `impl/`、`test/` 和 `perf-optimize/` 布局；仅显式启用受管协议的任务按 `CODE_DIR` 执行。已有运行不原地迁移，Git `rollback` 与 harness 返回节点返工分别处理。
+- 受管协议的交付附 Git bundle 和版本清单，调用与恢复方法见 [代码版本协议](docs/code-versions.md)。当前 DSL 工作流的交接使用 [交付契约](docs/delivery-modes.md)。
 
 ### 【2026-10-28】
 
@@ -29,11 +25,6 @@
 - Kirin 工程与测试能力位于 [ops-direct-invoke-engineering](skills/custom-skills/engineering/kirin-common/SKILL.md) Skill：面向 Kirin 直调工程的测试方法论与框架。Kirin 直调工程使用该能力。
 - Kirin 环境能力位于 [ops-direct-invoke-env-check](skills/custom-skills/env-check/kirin/ascendc/SKILL.md) Skill：面向 Kirin 平台的启动前环境检查，提供 conda/Python 与 mobile-station CANN 候选，检查 Simulator 支持并记录授权与证据。
 - 安装、启动与恢复命令不变，安装与使用统一见 [QUICKSTART.md](QUICKSTART.md)。
-
-### 【2026-10-14】
-
-- DSL 全量精度验证后新增 [review-fix 子图](orchestrations/workflows/ascend/cannbot-dsl/stable/review-fix.yaml)：由 Agent 通过统一 code_versions 管理 Git 基线、候选提交与恢复，review_fix 脚本只读核对基线提交及冻结资产，检视一次，通过检视报告与修复报告逐项记录置信度 ≥80 的有效意见，由验收者核对实际改动，并按实际改动及有效结果复用规则完成必要的全量回归；验收未通过时由 harness 按节点预算重试。本轮功能失败先恢复已验证基线；有预算时返回失败重试，最后一轮可在恢复提交全量复验后验收基线托底，并在交付中明确整改未通过。组装中断可安全重试；回归中断由 Agent 保持候选源码不变并补齐验证，不计作完整功能失败。
-- 固定子图随主图组装到本轮目录；性能优化与回集成、文档和交付统一使用修复后通过的版本或恢复的基线。安装、启动与恢复命令不变。
 
 ### 【2026-10-13】
 
@@ -154,7 +145,7 @@ PM 入口随 `ops-direct-invoke` Skill 安装，角色与 Skill 路径见安装�
 
 ## 默认流程与角色
 
-需求确认与 PM 环境检查在工作流启动前完成。下图展示开发节点的组织关系；模板的适用场景、使用说明与允许的调整统一以生成引导中的 `use_when` 为准，节点依赖和验收由模板及 task 定义。
+需求确认与 PM 环境检查在工作流启动前完成。下图展示 AscendC 开发节点的组织关系；模板的适用场景、使用说明与允许的调整统一以生成引导中的 `use_when` 为准，节点依赖和验收由模板及 task 定义。
 
 ```mermaid
 flowchart TD
@@ -260,17 +251,8 @@ ops-direct-invoke/
 └── tests/                          # 维护回归，共享测试脚本放 helpers/
 ```
 
-
 ### DSL 性能扩展
 
 用户确认接入后，按选中模板挂接 DSL 性能子图，保留寻优基线、联合迭代、检视修复与最终回归；完整独立性能流程由专用任务通过原公开接口接入，并保留独立验收。优化能力及依赖随本插件安装；不另做摸底，也不复制内部优化策略。功能库存沿用生成测试，候选隔离执行，最终回集成版本通过后再生成文档与交付。详细交接契约由性能任务维护。
 
 知识库增强沿原性能 Skill 的可选契约：已有 cannbot-knowledge 时复用，不可用记录原因，以无知识增强模式继续。既有 AscendC 工作流保持原范围。
-
-## DSL 定制流程
-
-默认 DSL 流程保留同会话建模与单文件设计、单节点逐 Unit TDD、Golden/白盒/TDD 三路并行及独立测试集成。关闭后续实测调优仍保留面向性能的初始设计目标；启动前按需求能力确认是否接入后续优化。精度、设计与测试交接沿用冻结契约，恢复保留原快照和原生重试。
-
-DSL 开发提供两个独立主图：[Stable](orchestrations/workflows/ascend/cannbot-dsl/op-dev.yaml) 与 [Flash](orchestrations/workflows/ascend/cannbot-dsl/op-dev-flash.yaml)。子图及任务分别按 `stable/`、`flash/` 组织。
-
-Flash 包含工作区与环境、需求与规格、性能 case、黑盒、方案、Golden 与白盒、测试集成、实现与自检；可选性能子图包含冻结对照和探索选优。实际运行仍须满足任务声明的环境、工具及验证条件。

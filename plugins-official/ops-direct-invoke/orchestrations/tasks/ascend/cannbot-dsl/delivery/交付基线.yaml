@@ -1,0 +1,33 @@
+title: 交付基线｜冻结最终源码与证据
+goal:
+- 为后续交付能力建立可恢复且可追溯的版本基线。
+approach:
+- 读取已验收的 {{var:source_handoff}}，直接消费其中最终选定版本与原始证据；性能优化后使用 perf-optimize/code/ 中实际选定版本，不退回 impl/。源码、测试、实际导入根、module/entry、目标设备、环境、完整
+  --all 命令/退出码、逐例结果及性能测量证据均沿用交接，不重跑上游测试。缺失必要交接时本节点失败。
+- 按本轮固定插件 $OPS_DIRECT_INVOKE_ROOT/docs/delivery-modes.md 的统一契约，在 delivery/input.json 填实际绝对路径与来源；inputs 至少包括 req-specs/spec.yaml、DESIGN.md、selection.yaml、testcase.csv、固定
+  runner 和实际环境配置；evidence 索引上游原始完整设备正确性结果、命令/退出码、加载记录、交接清单，以及存在 active performance 时的原始测量记录。status 仅在上游已验收时填 validated，limitations
+  如实记录，无则填“无”。
+- 运行 "$PYTHON" "$WORK_DIR/scripts/delivery_version.py" --input "$WORK_DIR/delivery/input.json" --output "$WORK_DIR/delivery/baseline.json"。已存在时仅
+  --manifest 只读复核并复用，不覆盖冻结基线。脚本不生成、修改或补签原始测试证据。
+- 在 delivery/baseline-source/ 保存 source_root 的完整独立副本，排除缓存、结果和 Git 元数据；保持相对路径，逐文件与 baseline.json 的 source_files 哈希对应，禁止链接回当前生产源码。副本已存在则只读复用，不覆盖；本节点不修改生产源码。
+- 记录执行过程及独立验收结论到 $WORK_DIR/.workflow/reports/，使用本节点 ID 命名；执行者不代写验收报告。
+procedure:
+- 沿用已验收的 {{var:source_handoff}}，核对本节点生成的映射使用其中实际选定版本；不重新验收上游实现。
+- 直接消费上游验收，审查本节点生成的路径映射和基线：source_root、导入入口、测试与证据对应上游最终交接，性能优化后未回退旧实现；清单中的 inputs/evidence 足够标识冻结输入及原始执行，不以工具 PASS
+  代表功能验收。
+- 运行 delivery_version.py --manifest "$WORK_DIR/delivery/baseline.json" 只读核对，确认 baseline-source/ 独立副本与 source_files
+  对应且可恢复；不重复运行上游设备测试。
+- 记录执行过程及独立验收结论到 $WORK_DIR/.workflow/reports/，使用本节点 ID 命名；执行者不代写验收报告。
+acceptance:
+- test -s "$WORK_DIR/delivery/baseline.json"
+- test -d "$WORK_DIR/delivery/baseline-source"
+out_of_scope:
+- 不修改冻结的规格、设计、Golden、测试、阈值、harness 状态或本轮图，不新增性能优化或依赖安装。
+- 工具失败不等于验收失败或通过，身份工具只核对内容哈希，不代替语义审查与真实设备验证。
+context:
+  execute:
+    skills: []
+  verify:
+    skills: []
+variables:
+  source_handoff: null

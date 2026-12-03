@@ -1,117 +1,71 @@
-# CANNBot-DSL 完整算子开发工作流
-use_when: Stable 默认版本，提供完整的 CANNBotDSL 算子开发流程（需求、规格、设计、TDD 实现、精度验证与交付；性能优化按需挂载）。用户明确指定 Stable、完整流程或完整商用交付，或未表达流程偏好时选择；用户明确指定 Flash，或表达快速开发、快速生成、精简流程、轻量开发等缩短开发流程的意图时，转选同目录 op-dev-flash.yaml 并遵守其运行限制。仅要求提高算子运行性能不触发 Flash，否定或引用快速开发表述不视为选择；未指定流程名称且快速开发与完整交付要求冲突时，启动前确认。用户明确指定的流程名称优先；同时明确指定两个流程时先确认。
+use_when: CANNBotDSL 唯一正式开发主图。启动前按需求问卷确认 delivery.mode：quick（快速开发，默认预选）或 complete（完整交付，默认挂载 Review 与文档交付）；已有明确要求直接沿用，未答不当作确认。复制本模板为本轮引用图，仅修改 delivery 配置：mode 为 quick/complete；review、documentation 为可选布尔值，省略时随模式；performance 默认为 false，仅在用户确认多轮寻优且目标、case、预算齐备时设 true。组装器自动连接 implementation → 可选性能优化 → 可选 Review → 可选文档交付；不手改扩展依赖。完整交付明确裁剪模块时记录用户依据。最终汇总按已挂载能力选择交付：有 documentation 使用 DELIVERY.md；仅有 Review 使用 delivery/HANDOFF.md 与 reviewed.json；仅有性能优化使用 perf-optimize/HANDOFF.md；均未挂载使用 impl/DELIVERY.md，不回退到上游旧版本。快速开发保留全部基础验证、源码及证据索引。
+delivery:
+  mode: quick
+  performance: false
 workflow: op-dev
 max_parallel: 4
-max_rollbacks: 4
 nodes:
-- id: create-workspace
+- id: workspace-environment
   task_type: normal
-  yaml: ../../../tasks/ascend/cannbot-dsl/stable/创建工作区.yaml
+  yaml: ../../../tasks/ascend/cannbot-dsl/工作区与环境准备.yaml
   depends_on: []
   executor: ops-direct-invoke-developer
   verifier: ops-direct-invoke-verifier
   max_retries: 1
   on_exhaust: exit
-- id: environment
+- id: requirements-spec
   task_type: normal
-  yaml: ../../../tasks/ascend/cannbot-dsl/stable/环境就绪.yaml
+  yaml: ../../../tasks/ascend/cannbot-dsl/需求与规格.yaml
   depends_on:
-  - create-workspace
-  executor: ops-direct-invoke-developer
-  verifier: ops-direct-invoke-verifier
-  max_retries: 0
-  on_exhaust: exit
-- id: requirements
-  task_type: normal
-  yaml: ../../../tasks/ascend/cannbot-dsl/stable/需求分析.yaml
-  depends_on:
-  - create-workspace
-  executor: ops-direct-invoke-architect
-  verifier: ops-direct-invoke-verifier
-  max_retries: 2
-  on_exhaust: exit
-- id: spec
-  task_type: normal
-  yaml: ../../../tasks/ascend/cannbot-dsl/stable/规格生成.yaml
-  depends_on:
-  - requirements
+  - workspace-environment
   executor: ops-direct-invoke-architect
   verifier: ops-direct-invoke-verifier
   max_retries: 2
   on_exhaust: exit
 - id: performance-cases
   task_type: normal
-  yaml: ../../../tasks/ascend/cannbot-dsl/stable/性能用例准备.yaml
+  yaml: ../../../tasks/ascend/cannbot-dsl/性能用例准备.yaml
   depends_on:
-  - spec
+  - workspace-environment
   executor: ops-direct-invoke-architect
   verifier: ops-direct-invoke-verifier
-  max_retries: 2
+  max_retries: 1
   on_exhaust: exit
 - id: blackbox-design
   task_type: normal
-  yaml: ../../../tasks/ascend/cannbot-dsl/stable/黑盒用例设计.yaml
+  yaml: ../../../tasks/ascend/cannbot-dsl/黑盒用例设计.yaml
   depends_on:
-  - spec
+  - requirements-spec
   executor: ops-direct-invoke-architect
   verifier: ops-direct-invoke-verifier
   max_retries: 2
   on_exhaust: exit
 - id: solution-design
-  task_type: subgraph
-  template: stable/design-opt.yaml
-  file: design-opt/workflow.yaml
-  depends_on:
-  - performance-cases
-  - spec
-  - environment
-- id: unit-planning
   task_type: normal
-  yaml: ../../../tasks/ascend/cannbot-dsl/stable/单元任务拆分.yaml
+  yaml: ../../../tasks/ascend/cannbot-dsl/方案设计.yaml
   depends_on:
+  - requirements-spec
+  - performance-cases
+  executor: ops-direct-invoke-architect
+  verifier: ops-direct-invoke-verifier
+  max_retries: 2
+  on_exhaust: exit
+- id: test-integration
+  task_type: normal
+  yaml: ../../../tasks/ascend/cannbot-dsl/Golden与白盒准备及测试集成.yaml
+  depends_on:
+  - blackbox-design
   - solution-design
   executor: ops-direct-invoke-architect
   verifier: ops-direct-invoke-verifier
   max_retries: 2
   on_exhaust: exit
-- id: test-generator
-  task_type: subgraph
-  template: stable/test-generation.yaml
-  file: test-generation/workflow.yaml
-  depends_on:
-  - performance-cases
-  - unit-planning
-  - blackbox-design
 - id: implementation
   task_type: normal
-  yaml: ../../../tasks/ascend/cannbot-dsl/stable/全量实现.yaml
+  yaml: ../../../tasks/ascend/cannbot-dsl/实现与自检.yaml
   depends_on:
-  - test-generator
+  - test-integration
   executor: ops-direct-invoke-developer
   verifier: ops-direct-invoke-verifier
   max_retries: 3
-  on_exhaust: exit
-- id: precision-validation
-  task_type: subgraph
-  template: stable/precision.yaml
-  file: precision/workflow.yaml
-  depends_on:
-  - performance-cases
-  - implementation
-  - blackbox-design
-  - test-generator
-- id: review-fix
-  task_type: subgraph
-  template: stable/review-fix.yaml
-  file: review-fix/workflow.yaml
-  depends_on:
-  - precision-validation
-- id: documentation
-  task_type: normal
-  yaml: ../../../tasks/ascend/cannbot-dsl/stable/文档生成.yaml
-  depends_on:
-  - review-fix
-  executor: ops-direct-invoke-developer
-  verifier: ops-direct-invoke-verifier
-  max_retries: 2
   on_exhaust: exit

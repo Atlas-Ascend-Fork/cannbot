@@ -1,0 +1,62 @@
+title: 黑盒用例设计
+goal:
+- 将已确认规格转换为能检查约定外部行为的黑盒用例。
+approach:
+- |
+  1. 接收已验收规格
+
+    从 "$WORK_DIR/req-specs/spec.yaml"（含 numerical_tolerance 精度声明）读取已验收规格，并核对 ".workflow/reports/spec-validation-exceptions.yaml"（如存在，继承其中登记的下游义务）；复用用户测试要求及已有 blackbox 资产，只确认存在且可读取；不重新论证支持域、精度标准或上游结论。
+- |
+  2. 提取黑盒测试要求
+
+    使用 cannbot-dsl-test-generator 的黑盒能力提取规格中明确的接口、类型、合法域、边界和异常；围绕这些要求选择代表输入，不自行增加未声明行为或内部结构要求。
+- |
+  3. 编写用例与预期
+
+    每例在现有 CSV 字段中写明输入、规格关联及预期判定，通常一句说明即可。边界和条件组合仅覆盖本算子实际适用的要求；额外性质、随机探索、故障变体和全组合不作为必做项。
+- |
+  4. 保存用例与覆盖结果
+
+    用例和覆盖结果写入 "$WORK_DIR/test/"，现有执行记录写入 "$WORK_DIR/.workflow/reports/blackbox-design.md"；使用本轮测试 skill 的分组更新入口维护其中 testcase.csv 的 blackbox 组，用原覆盖工具输出 coverage.json：执行 `"$PYTHON" "$WORK_DIR/.context/external-skills/cannbot-dsl-test-generator/scripts/build_blackbox_cases.py" --spec "$WORK_DIR/req-specs/spec.yaml" --test-dir "$WORK_DIR/test" --coverage > "$WORK_DIR/test/coverage.json"`，检查命令退出码；失败时修复对应问题，不能把失败输出当作覆盖报告。黑盒工具的 --spec 指向 req-specs/spec.yaml，--test-dir 指向 test/；只更新 blackbox 分组，保留 performance 等已有分组；过程文件使用本节点名称，避免与其他节点同名覆盖，不另造格式或逐例分析文档。
+- |
+  5. 执行本组自检
+
+    自检时运行 "$PYTHON" "$OPS_DIRECT_INVOKE_ROOT/tools/flash_backend_checks.py" cases --casebook "$WORK_DIR/test/testcase.csv" --sheet blackbox 及原黑盒语义校验，将命令和结果引用保存在上述执行记录；只修本组字段、配方、判定和明确必测遗漏。已有当前有效结果直接复用。
+- |
+  6. 按反馈恢复
+
+    恢复时读取现有 CSV 和具体失败反馈，只修受影响行，不重建整表。保留上游已允许后续设备验证的事项；仅按需简记对应 Case 和消费阶段，不为它增加本阶段运行。
+
+procedure:
+- |
+  1. 确认验收范围
+
+    直接接受上游规格和已验收结论，只验收本节点的 blackbox 资产。
+- |
+  2. 复用脚本检查结果
+
+    脚本类验收审查执行者已有字段及语义校验结果，确认对应当前文件且未改写其他节点产物；已有证据足够时不重复运行，不要求额外清单或重算身份。
+- |
+  3. 核查必要行为与判定
+
+    agent 扫描只核对本组是否覆盖规格明确必测行为、预期是否符合已确认标准、输入能否支持该判定。正常用例的现有字段和工具覆盖结果足够，不逐例索要长篇理由。
+- |
+  4. 按实际缺陷裁决
+
+    仅本组存在影响执行或判错的具体缺陷时失败，并一次指出对应 Case、缺陷及最小修复范围。建议性边界或组合、额外性质/随机/故障场景、报告形式及未到期设备事项不构成失败；必要交付已满足时按原协议通过，建议留备注，不为建议消耗重试。
+- |
+  5. 保存验收结论
+
+    验收结论和必要证据引用写入 `$WORK_DIR/.workflow/reports/blackbox-design-验收报告.md`，不复制已有原始结果。
+
+acceptance:
+- 'test -s "$WORK_DIR/test/testcase.csv"'
+- 'test -s "$WORK_DIR/test/coverage.json"'
+out_of_scope:
+- 不复审或修改已验收上游规格、支持域和精度标准，不新增上游裁决、回滚或重派要求；仅实际执行已发生的阻塞按原协议如实记录，不能伪造通过。
+- 不实现算子、不生成 Golden、白盒、Unit/TDD 或运行设备，不改其他 Case 分组；不以用例数量、固定覆盖比例或额外工具设置门槛。
+context:
+  execute:
+    skills: [cannbot-dsl-test-generator]
+  verify:
+    skills: [cannbot-dsl-test-generator]

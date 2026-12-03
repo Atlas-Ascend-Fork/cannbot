@@ -425,15 +425,15 @@ def is_reference_template(definition):
     )
 
 
-def read_content_task(source):
+def read_content_task(source, supplied=None):
     """Load a content task: prompt fields only, scheduling stays in the workflow graph."""
     task = load_yaml(source)
-    if not isinstance(task, dict) or set(task) - {"procedure", "context"} != set(
+    if not isinstance(task, dict) or set(task) - {"procedure", "context", "variables"} != set(
         CONTENT_TASK_FIELDS
     ) - {"procedure", "context"}:
         raise ValueError(
             f"{source}: content task requires title, goal, approach, acceptance, "
-            "out_of_scope and optional procedure/context; scheduling fields stay in the workflow"
+            "out_of_scope and optional procedure/context/variables; scheduling fields stay in the workflow"
         )
     if not isinstance(task["title"], str) or not task["title"].strip():
         raise ValueError(f"{source}: title must be a nonempty string")
@@ -446,6 +446,12 @@ def read_content_task(source):
         ):
             raise ValueError(f"{source}: {key} must be a list of nonempty strings")
     validate_context(task, source)
+    values = bind_variables(task.pop("variables", {}), {} if supplied is None else supplied)
+    bind_skill_variables(task, values)
+    for key in ("title", "goal", "approach", "procedure", "acceptance", "out_of_scope"):
+        if key in task:
+            task[key] = (expand_variables(task[key], values) if isinstance(task[key], str)
+                         else [expand_variables(item, values) for item in task[key]])
     return task
 
 
@@ -454,7 +460,11 @@ def merge_content_task(node, base):
     if "context" in node:
         raise ValueError("context belongs to the referenced task, not the workflow node")
     source = (base / node["yaml"]).resolve(strict=True)
-    task = read_content_task(source)
+    # Preserve the same explicit variable contract as reference tasks.
+    supplied = node.get("variables", {})
+    if not isinstance(supplied, dict):
+        raise ValueError("variables must be a mapping")
+    task = read_content_task(source, supplied)
     overlap = set(node) & set(task) - {"yaml"}
     if overlap:
         raise ValueError(
@@ -462,7 +472,7 @@ def merge_content_task(node, base):
             + ", ".join(sorted(overlap))
         )
     merged = {key: task[key] for key in CONTENT_TASK_FIELDS if key in task}
-    merged.update({key: value for key, value in node.items() if key != "yaml"})
+    merged.update({key: value for key, value in node.items() if key not in {"yaml", "variables"}})
     unknown = set(merged) - set(NODE_KEY_ORDER)
     if unknown:
         raise ValueError(
@@ -602,63 +612,59 @@ def assemble_static_child(node, path, children, ancestors):
     return {key: value for key, value in node.items() if key != "template"}
 
 
-def dsl_perf_tail_nodes(definition):
-    """Identify the optional DSL tail by its public node IDs, not user prose."""
-    if not isinstance(definition, dict) or definition.get("workflow") != "op-dev":
-        return None
+def configure_delivery(definition):
+    """Expand an explicit delivery selection before standard harness assembly."""
+    if not isinstance(definition, dict) or "delivery" not in definition:
+        return
+    selection = definition.pop("delivery")
+    if definition.get("workflow") != "op-dev" or not isinstance(selection, dict):
+        raise ValueError("delivery requires an op-dev selection mapping")
+    if set(selection) - {"mode", "review", "documentation", "performance"}:
+        raise ValueError("unknown delivery option")
+    mode = selection.get("mode", "quick")
+    if not isinstance(mode, str) or mode not in {"quick", "complete"}:
+        raise ValueError("delivery.mode must be quick or complete")
+    flags = {key: selection.get(key, mode == "complete" if key != "performance" else False)
+             for key in ("review", "documentation", "performance")}
+    if any(not isinstance(value, bool) for value in flags.values()):
+        raise ValueError("delivery switches must be booleans")
     nodes = definition.get("nodes")
-    if not isinstance(nodes, list):
-        return None
-    if not any(isinstance(node, dict) and node.get("id") == "perf-opt" for node in nodes):
-        return None
-    selected = {}
-    for tid in ("perf-opt", "review-fix", "documentation"):
-        matches = [node for node in nodes if isinstance(node, dict) and node.get("id") == tid]
-        if len(matches) > 1:
-            raise ValueError(f"op-dev: duplicate {tid} node")
-        selected[tid] = matches[0] if matches else None
-    perf, review, documentation = (selected.get(key) for key in ("perf-opt", "review-fix", "documentation"))
-    if perf.get("task_type") != "subgraph":
-        raise ValueError("op-dev: perf-opt must be a subgraph")
-    if review is not None and review.get("task_type") != "subgraph":
-        raise ValueError("op-dev: cannot replace a non-subgraph review-fix node")
-    if documentation is None:
-        raise ValueError("op-dev with perf-opt requires documentation")
-    return nodes, perf, review, documentation
+    if not isinstance(nodes, list) or not all(isinstance(n, dict) for n in nodes):
+        raise ValueError("delivery requires the implementation node")
+    if not any(n.get("id") == "implementation" for n in nodes):
+        raise ValueError("delivery requires the implementation node")
+    root = Path(__file__).resolve().parents[1]
+    catalogue_path = root / "orchestrations/extensions/cannbot-dsl/delivery.yaml"
+    catalogue = load_yaml(catalogue_path)["nodes"]
+    by_id = {node["id"]: node for node in catalogue}
+    if any(n.get("id") in by_id for n in nodes):
+        raise ValueError("delivery extensions are assembled from selection, not manual nodes")
+    enabled = {node["id"] for node in catalogue if any(flags[key] for key in node["selected_by"])}
 
+    def parents(identifier, visiting=()):
+        if identifier in enabled or identifier not in by_id:
+            return [identifier]
+        if identifier in visiting:
+            raise ValueError("cycle in delivery extension catalogue")
+        return [ancestor for parent in by_id[identifier]["depends_on"]
+                for ancestor in parents(parent, (*visiting, identifier))]
 
-def validate_dsl_perf_tail(definition):
-    """Reject an unsafe complete input without rewriting frozen workflows."""
-    tail = dsl_perf_tail_nodes(definition)
-    if tail is None:
-        return
-    _, _, review, documentation = tail
-    if review is not None:
-        raise ValueError("op-dev with perf-opt must not retain the main review-fix; reassemble the template")
-    dependencies = documentation.get("depends_on")
-    if not isinstance(dependencies, list) or "perf-opt" not in dependencies:
-        raise ValueError("op-dev documentation must depend on perf-opt; reassemble the template")
-
-
-def normalize_dsl_perf_tail(definition):
-    """Wire an explicitly mounted optimization tail before expanding any children."""
-    tail = dsl_perf_tail_nodes(definition)
-    if tail is None:
-        return
-    nodes, perf, _, documentation = tail
-    if "review-fix" in perf.get("depends_on", []):
-        raise ValueError("perf-opt cannot depend on the main review-fix it replaces")
-    definition["nodes"] = [node for node in nodes if node.get("id") != "review-fix"]
-    for node in definition["nodes"]:
-        dependencies = node.get("depends_on")
-        if not isinstance(dependencies, list) or any(not isinstance(value, str) for value in dependencies):
-            raise ValueError(f"node {node.get('id')}: depends_on must be a list of strings")
+    for declaration in catalogue:
+        if declaration["id"] not in enabled:
+            continue
+        node = {key: value for key, value in declaration.items() if key != "selected_by"}
         node["depends_on"] = list(dict.fromkeys(
-            "perf-opt" if parent == "review-fix" else parent for parent in dependencies
-        ))
-    if "perf-opt" not in documentation["depends_on"]:
-        documentation["depends_on"].append("perf-opt")
-    validate_dsl_perf_tail(definition)
+            ancestor for parent in node["depends_on"] for ancestor in parents(parent)))
+        for field in ("yaml", "template"):
+            if field in node:
+                node[field] = str((catalogue_path.parent / node[field]).resolve(strict=True))
+        if node["id"] == "delivery-baseline":
+            node["variables"] = {"source_handoff": "$WORK_DIR/perf-optimize/HANDOFF.md"
+                                 if flags["performance"] else "$WORK_DIR/impl/DELIVERY.md"}
+        elif node["id"] == "documentation":
+            node["variables"] = {"version_manifest": "$WORK_DIR/delivery/reviewed.json"
+                                 if flags["review"] else "$WORK_DIR/delivery/baseline.json"}
+        nodes.append(node)
 
 
 def assemble_template(path, children=None, ancestors=()):
@@ -669,7 +675,7 @@ def assemble_template(path, children=None, ancestors=()):
     if children is None:
         children = {}
     template = load_yaml(path)
-    normalize_dsl_perf_tail(template)
+    configure_delivery(template)
     if isinstance(template, dict) and isinstance(template.get("nodes"), list):
         template["nodes"] = [
             assemble_static_child(node, path, children, (*ancestors, path))

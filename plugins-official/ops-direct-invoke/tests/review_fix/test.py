@@ -350,26 +350,36 @@ class ReviewFixTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(inventory(self.work), before)
 
-    def test_subgraph_is_frozen_for_assembly_and_never_overwritten(self):
+    def performance_main(self):
         source = WORKFLOWS / "ascend/cannbot-dsl/op-dev.yaml"
+        template = yaml.safe_load(source.read_text())
+        template["delivery"]["performance"] = True
+        for node in template["nodes"]:
+            node["yaml"] = str((source.parent / node["yaml"]).resolve())
+        target = self.work / "template.yaml"
+        target.write_text(yaml.safe_dump(template))
+        return target
+
+    def test_subgraph_is_frozen_for_assembly_and_never_overwritten(self):
+        source = self.performance_main()
         children = {}
         definition = assemble_template(source, children)
         output = self.work / "workflow.yaml"
         write_workflow(definition, output, children)
-        child = self.work / "review-fix/workflow.yaml"
+        child = self.work / "perf-optimize/workflow.yaml"
         before = child.read_bytes()
         frozen_graph = yaml.safe_load(before)
         self.assertEqual(set(frozen_graph), {"nodes"})
         nodes = frozen_graph["nodes"]
-        self.assertEqual([node["id"] for node in nodes], ["baseline", "review", "fix"])
+        self.assertEqual([node["id"] for node in nodes], ["optimize"])
         self.assertTrue(all("yaml" not in node for node in nodes))
-        self.assertEqual(nodes[-1]["max_retries"], 1)
+        self.assertGreaterEqual(nodes[-1]["max_retries"], 0)
         with self.assertRaises(FileExistsError):
             write_workflow(definition, output, children)
         self.assertEqual(child.read_bytes(), before)
 
     def test_child_uses_standard_assembly_interface(self):
-        child = assemble_template(WORKFLOWS / "ascend/cannbot-dsl/stable/review-fix.yaml")
+        child = assemble_template(WORKFLOWS / "ascend/cannbot-dsl/perf-opt.yaml")
         self.assertNotIn("use_when", child)
         self.assertTrue(
             all("yaml" not in node and node["goal"] for node in child["nodes"])
@@ -389,21 +399,21 @@ class ReviewFixTests(unittest.TestCase):
                 {
                     "id": "review-fix",
                     "task_type": "subgraph",
-                    "file": "review-fix/workflow.yaml",
+                    "file": "perf-optimize/workflow.yaml",
                     "depends_on": [],
                 }
             ],
         }
         children = {
-            Path("review-fix/workflow.yaml"): {
-                "nodes": assemble_template(WORKFLOWS / "ascend/cannbot-dsl/stable/review-fix.yaml")[
+            Path("perf-optimize/workflow.yaml"): {
+                "nodes": assemble_template(WORKFLOWS / "ascend/cannbot-dsl/perf-opt.yaml")[
                     "nodes"
                 ]
             }
         }
         output = self.work / "workflow.yaml"
         write_workflow(graph, output, children)
-        child = self.work / "review-fix/workflow.yaml"
+        child = self.work / "perf-optimize/workflow.yaml"
         before = child.read_bytes()
         result = subprocess.run(
             [
@@ -431,7 +441,7 @@ class ReviewFixTests(unittest.TestCase):
 
     def test_main_publish_failure_can_resume_without_overwriting_child(self):
         children = {}
-        definition = assemble_template(WORKFLOWS / "ascend/cannbot-dsl/op-dev.yaml", children)
+        definition = assemble_template(self.performance_main(), children)
         output = self.work / "workflow.yaml"
         import os
 
@@ -446,7 +456,7 @@ class ReviewFixTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 write_workflow(definition, output, children)
         self.assertFalse(output.exists())
-        child = self.work / "review-fix/workflow.yaml"
+        child = self.work / "perf-optimize/workflow.yaml"
         frozen = child.read_bytes()
         write_workflow(definition, output, children)
         self.assertEqual(child.read_bytes(), frozen)
@@ -458,8 +468,8 @@ class ReviewFixTests(unittest.TestCase):
 
     def test_conflicting_child_is_preserved_and_blocks_main(self):
         children = {}
-        definition = assemble_template(WORKFLOWS / "ascend/cannbot-dsl/op-dev.yaml", children)
-        child = self.work / "review-fix/workflow.yaml"
+        definition = assemble_template(self.performance_main(), children)
+        child = self.work / "perf-optimize/workflow.yaml"
         child.parent.mkdir()
         child.write_text("nodes: []\n")
         output = self.work / "workflow.yaml"

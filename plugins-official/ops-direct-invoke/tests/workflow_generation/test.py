@@ -42,7 +42,7 @@ def _assert_flash_node(testcase, node, declaration, template, contexts, front_ta
 
 class WorkflowGenerationTests(unittest.TestCase):
     def test_flash_main_template_preserves_tasks_and_stage_contexts(self):
-        template = SCRIPTS.parent / "orchestrations/workflows/ascend/cannbot-dsl/op-dev-flash.yaml"
+        template = SCRIPTS.parent / "orchestrations/workflows/ascend/cannbot-dsl/op-dev.yaml"
         reference = load_yaml(template)
         front_tasks = {"工作区与环境准备", "需求与规格", "性能用例准备", "方案设计"}
         with tempfile.TemporaryDirectory() as tmp:

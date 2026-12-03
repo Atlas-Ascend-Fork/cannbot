@@ -420,7 +420,7 @@ prepare(Path(sys.argv[2]))
                 sys.executable,
                 str(script),
                 "--template",
-                str(WORKFLOWS / "ascend/cannbot-dsl/stable/performance.yaml"),
+                str(WORKFLOWS / "ascend/cannbot-dsl/perf-opt.yaml"),
                 "--output",
                 str(output),
             ],

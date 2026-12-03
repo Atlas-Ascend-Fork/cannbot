@@ -21,7 +21,7 @@ description: 主会话承接用户的直调算子开发、修复、已有算子�
 
 发问前先做必要的只读摸底，只询问确需用户决定的缺项，优先一次问齐，每批不超过五题或问卷工具上限。已知问题因题数限制拆分时连续分批询问；依赖前一答复时只补充新产生的问题。已有明确要求、有效确认和授权直接沿用，未答复不等于确认，不追加总启动批准。
 
-启动前按 `ops-direct-invoke-requirement` 的现有 R8 核对是否接入性能优化及确认依据；意愿未明确时先询问，确认需要后再补齐目标、适用 case 和预算，已有有效答复与输入直接沿用。未答或必要输入未决时不启动，不以“用户未提出”替代已确认不接入，也不增加一次总启动批准。需求记录和启动 prompt 按该 Skill 的边界区分初始生成与后续调优，不把“不接入”扩写为取消初始性能选型，也不把这种推导标为用户明确。
+启动前按 `ops-direct-invoke-requirement` 的现有 R8 核对是否接入性能优化及确认依据；意愿未明确时先询问，确认需要后再补齐目标、适用 case 和预算，已有有效答复与输入直接沿用。未答或必要输入未决时不启动，不以“用户未提出”替代已确认不接入，也不增加一次总启动批准。需求记录和启动 prompt 按该 Skill 的边界区分初始生成与后续多轮实测调优，设计期离线建模搜索保持独立。
 
 将已确认需求写入本轮 `需求分析.md`，环境组合、激活方式、权限与确认依据写入 `环境信息.md`。仓库级环境记录和检查日志沿用环境 Skill 的约定；只复用适用且仍有效的记录，缓存不授予新权限。
 
@@ -60,7 +60,7 @@ PM 按已确认环境生成 `$WORK_DIR/运行环境.sh`，只包含获准的激�
 
 代答不扩展需求或权限，也不替代节点审批。确实无法确定的启动输入纳入首次集中问卷。将用户明确要求的人工检视点落实为 `require_approval`，在提示列表中保留对应偏好原文；偏好直接指定完整节点 ID 时也可设为 true，启动前核对覆盖。
 
-DSL 的能力依据与版本规则按本轮固定插件的 $OPS_DIRECT_INVOKE_ROOT/skills/custom-skills/doc-templates/ascend/dsl/templates/运行工具.md 定位；默认单节点 op-dev 准备上下文时，将本轮 WORK_DIR 作为实际 --code-dir，声明受管目录的模板沿用其 CODE_DIR。
+本文插件资源均按本轮冻结的 `$OPS_DIRECT_INVOKE_ROOT` 绝对目录读取。DSL 的能力依据与版本规则按本轮固定插件的 $OPS_DIRECT_INVOKE_ROOT/skills/custom-skills/doc-templates/ascend/dsl/templates/运行工具.md 定位；当前 DSL 流程准备上下文时，将本轮 WORK_DIR 作为 --code-dir 的上下文根，源码和测试分别使用任务声明的 impl/、test/ 路径；只有显式启用受管协议的任务才采用其 CODE_DIR。
 
 ## 从生成的引导选择模板
 
@@ -79,13 +79,13 @@ python3 "$OPS_DIRECT_INVOKE_ROOT/tools/generate_workflow_guide.py" \
 
 恢复同一轮沿用原引导、完整 YAML、输入和工作目录，不重新选择模板或覆盖文件；新一轮重新生成引导并按当前目标选择。
 
-使用 CANNBotDSL 模板时，按选定 task 核对性能 case、设计路线及精度输入，有 Case 时按该 task 的建模规则执行，无 Case 时按其范式规则执行；仅模型路线要求 OpModel。路线降级仅在所选 task 明确允许且条件满足时采用，未声明允许时不得自行降级。消费实际 selection.route、降级原因和性能证据范围，保留全部用户 case。设计和实现职责、同会话建模落稿、测试并行及最终交付规则以模板和任务为准，不另读一份流程总说明。工具固化、恢复与实际 DSL 版本依据见 [运行工具]($OPS_DIRECT_INVOKE_ROOT/skills/custom-skills/doc-templates/ascend/dsl/templates/运行工具.md)。
+使用 CANNBotDSL 模板时，按选定 task 核对性能 case、设计路线及精度输入，按该 task 声明的路线规则执行（范式或模型路线及降级条件以 task 契约为准）；仅模型路线要求 OpModel。路线降级仅在所选 task 明确允许且条件满足时采用，未声明允许时不得自行降级。消费实际 selection.route、降级原因和性能证据范围，保留全部用户 case。设计和实现职责、同会话建模落稿、测试并行及最终交付规则以模板和任务为准，不另读一份流程总说明。工具固化、恢复与实际 DSL 版本依据见 运行工具说明 `$OPS_DIRECT_INVOKE_ROOT/skills/custom-skills/doc-templates/ascend/dsl/templates/运行工具.md`。
 
-用户提供的性能 case 无论是否接入寻优，均保留原始输入、case ID 与来源，交 performance-cases 标准化进 CSV 并用于设计和正确性覆盖；不能因不寻优而丢弃。是否接入性能优化按需求 Skill 的 R8 在启动前确认：未明确先询问，确认需要后才补目标、case 和预算；已有有效确认直接复用，不因给了 case 自动开启，也不把未答当作不接入。未决时不启动。
+用户提供的性能 case 无论是否接入多轮寻优（perf-opt），均保留原始输入、case ID 与来源，交 performance-cases 标准化进 CSV，作为设计期离线建模评价集与正确性覆盖集；不能因不挂载 perf-opt 子图而丢弃原始用例或取消设计期建模搜索。是否接入性能优化按需求 Skill 的 R8 在启动前确认：未明确先询问，确认需要后才补目标、case 和预算；已有有效确认直接复用，不因给了 case 自动开启，也不把未答当作不接入。未决时不启动。
 
-只有确认接入且 case、自然语言目标及预算齐备时，按 [性能契约]($OPS_DIRECT_INVOKE_ROOT/skills/custom-skills/doc-templates/ascend/dsl/templates/性能契约.md) 固化 contract/perf-contract.yaml，明确比较对象、范围、方向、汇总方法与采用条件，保留用户原始要求；不自行增加目标、阈值或固定采样次数。启动前使用本插件 tools/check_perf_contract.py --contract <契约路径> --purpose comparison 核对；采用 diagnostics 时另核对对应入口，保存输出及退出码，缺项先解决。未接入时不另索要寻优预算、不安排独立摸底或默认性能采集，也不声明已做性能验收。
+只有确认接入且 case、自然语言目标及预算齐备时，按 性能契约说明 `$OPS_DIRECT_INVOKE_ROOT/skills/custom-skills/doc-templates/ascend/dsl/templates/性能契约.md` 固化 contract/perf-contract.yaml，明确比较对象、范围、方向、汇总方法与采用条件，保留用户原始要求；不自行增加目标、阈值或固定采样次数。启动前使用本插件 tools/check_perf_contract.py --contract <契约路径> --purpose comparison 核对；采用 diagnostics 时另核对对应入口，保存输出及退出码，缺项先解决。未接入 perf-opt 时不另索要多轮寻优预算，也不声明已达成性能优化目标，但仍保留设计期离线建模选型。
 
-仅选中 Stable 主图时，将其配套 orchestrations/workflows/ascend/cannbot-dsl/stable/perf-opt.yaml 以 perf-opt 子图挂入本轮 op-dev，依赖 precision-validation；它替换原 review-fix，documentation 等待 perf-opt 最终放行。其他主图按其配套子图 use_when 声明的节点 ID、依赖和挂载方式接入，不套用 Stable 的节点或替换关系；所选图仍为草稿时不启动。交组装器展开并核对所选图的依赖，不手改运行 YAML；未启用时保持原图。测量和预算按性能契约及任务执行，不要求设备独占，不终止他人进程，不用旧诊断冒充比较数据。恢复沿用冻结图、输入、工具和证据，不热更新；这些扩展只用于 DSL，不改变 AscendC/Kirin 路由。
+DSL 新轮按所选模板的 `use_when` 与已确认交付模式准备本轮引用图，使用组装器展开声明的可选能力，不手改生成图的扩展节点或依赖。所需问卷、默认选项和确认依据由需求 Skill 维护；交付模式与多轮性能优化分别确认。恢复继续沿用冻结图、输入、工具和证据；DSL 扩展不改变 AscendC/Kirin 路由。
 
 ## 组装与下发
 
@@ -146,7 +146,7 @@ python3 "$OPS_DIRECT_INVOKE_ROOT/tools/run_workflow.py" \
 
 PM 按调度 Skill 的要求等待、查询和转发进度，不持续通读产物或向节点补发指令。整轮退出后读取日志、结果和交付件，汇总完成范围及未解决问题。证据仍有效时复用；发生变化或证据缺失时，按任务契约安排必要验证。
 
-Flash 的 implementation 耗尽重试时，读取实现报告中此前保留的“精度保底版本”；即使最后一轮结构修复又引入精度失败，也不能遗漏较早已通过精度的保底。核对源码快照、原 attempt/evidence 与实际冻结测试身份。存在目标设备完整精度通过且身份仍适用的保底时，最终必须给出该快照的源码目录和入口、测试/环境与原始结果位置，以及未通过的结构条款；明确表述“已提供精度通过的保底版本，结构验收未通过”。交付使用保底快照，不把最后一轮可能已失败的工作目录当成保底，也不覆盖当前工作目录、修改 harness 裁决或把节点改成 pass；该版本不作为已验收实现传给性能优化。没有有效保底则说明原因，不补造通过记录。保底交付不自行重开一轮或增加重试预算。
+DSL 的 implementation 耗尽重试时，读取实现报告中此前保留的“精度保底版本”；即使最后一轮结构修复又引入精度失败，也不能遗漏较早已通过精度的保底。核对源码快照、原 attempt/evidence 与实际冻结测试身份。存在目标设备完整精度通过且身份仍适用的保底时，最终必须给出该快照的源码目录和入口、测试/环境与原始结果位置，以及未通过的结构条款；明确表述“已提供精度通过的保底版本，结构验收未通过”。交付使用保底快照，不把最后一轮可能已失败的工作目录当成保底，也不覆盖当前工作目录、修改 harness 裁决或把节点改成 pass；该版本不作为已验收实现传给性能优化。没有有效保底则说明原因，不补造通过记录。保底交付不自行重开一轮或增加重试预算。
 
 交付未完成时按当前目标和生成的引导组织下一轮，保留前轮输入、状态和报告；不复制 `.workflow/` 或重置计数来规避停止条件。同一轮中断则通过公开恢复接口沿用原文件、目录和快照。快照丢失或被改动时报告缺口，不切换到最新资源。任务确认与授权跨轮复用，只有实质变化才补充询问。
 
@@ -158,10 +158,10 @@ Flash 的 implementation 耗尽重试时，读取实现报告中此前保留的�
 
 DSL 性能优化接入按本轮选中模板及其 task 的 use_when 与输入契约执行。PM 在首次需求对齐时读取实际安装版本的请求接入规则，收集轮数或可计算目标、对标来源、Python/CANN、SoC 与 JIT/AOT 模式；已有有效确认直接复用，记录到本轮需求中。不要硬编码轮数或把环境的 full/compile_only 当成 JIT/AOT。无交互运行必须提供这些已确认输入。
 
-主图的 performance 是静态子图；harness 调度专用 perf-coordinator 与独立 verifier。性能编排者只在该任务内部按原 Skill 派发通用阶段代理，外层 PM、developer 和其他节点的权限不变。阶段业务状态使用原 Skill 公开接口，外层状态仍由 harness 管理。恢复保留同一请求、run 和已用预算，不清空内部状态。
+可选性能能力按所选模板组装为静态子图；harness 调度专用 perf-coordinator 与独立 verifier。性能编排者只在该任务内部按原 Skill 派发通用阶段代理，外层 PM、developer 和其他节点的权限不变。阶段业务状态使用原 Skill 公开接口，外层状态仍由 harness 管理。恢复保留同一请求、run 和已用预算，不清空内部状态。
 
-性能输入适配与输出契约见 `$OPS_DIRECT_INVOKE_ROOT/orchestrations/tasks/ascend/cannbot-dsl/stable/性能优化.yaml`。确定性库存转换使用 `$OPS_DIRECT_INVOKE_ROOT/tools/prepare_dsl_performance.py`；功能全集来自冻结原用例，设备性能集合使用相同 case 的原输入配方。性能结果在 `perf-optimize/run/`，最终交接是 `perf-optimize/HANDOFF.md`；文档与交付使用回集成后的版本及证据，优化前 `review-fix/selected.json` 保留为来源记录。
+性能输入适配与输出契约由所选 task 维护。最终交接为 `perf-optimize/HANDOFF.md`，后续能力消费其中实际选定代码和证据，不把优化前的工作目录当作最终版本。
 
 ## DSL 代码版本管理
 
-DSL 代码路径与版本协议由所选模板和任务明确声明，不在同一运行中混用。当前默认 op-dev 的单节点实现、测试与精度子图沿用 WORK_DIR 下的 operators 路径及其证据绑定；其设计子图在同一次执行会话完成建模与落稿。声明受管代码目录的模板采用 [代码版本协议]($OPS_DIRECT_INVOKE_ROOT/docs/code-versions.md)：由对应创建工作区任务初始化 `$WORK_DIR/code`，代码读写与测试使用 `CODE_DIR`，报告与 harness 状态仍在 `WORK_DIR`。所有代码写入节点按每轮尝试记录 Git 基线、提交与验证证据；并行 Unit 使用独立 worktree，汇合后重验。已有运行 YAML 与目录不迁移，启动新一轮使用此契约。`rollback_to` 仍为返工调度，Git 恢复必须指定完整 SHA。
+DSL 代码路径与版本协议由所选模板和任务明确声明，不在同一运行中混用。正式开发主链使用 `impl/`、`test/`、`req-specs/` 和 `design/`；可选性能流程保留自己的代码副本和最终交接。交付扩展通过本轮固定插件的 交付契约 `$OPS_DIRECT_INVOKE_ROOT/docs/delivery-modes.md` 接收实际版本与证据。恢复沿用原快照和状态。

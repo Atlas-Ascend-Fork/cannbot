@@ -1,0 +1,22 @@
+title: 代码检视｜可读性意见与整改依据
+goal:
+- 对最终已验证实现形成可执行的可读性整改意见。
+approach:
+- 读取 delivery/baseline.json，从 source_root 定位实际选定实现，使用 cannbot-dsl-code-reviewer 的可读性规则进行只读检视。规格与设计用于理解代码，不重复做设计或实现验收。
+- 将发现写入 delivery/review-report.md，逐项记录唯一意见 ID、规则、真实源码路径及行号、片段、证据、FAIL/非问题判定、0–100 数值置信度和建议；语料外发现单独标明，零发现也明确记录。检视通过仅表示清单可用于整改。
+- 记录执行过程及独立验收结论到 $WORK_DIR/.workflow/reports/，使用本节点 ID 命名；执行者不代写验收报告。
+procedure:
+- 对照冻结源码审查本节点意见是否真实、有证据、定位准确、规则适用且置信度合理，ID 唯一；只验收清单，不把清单通过视为整改完成。
+- 记录执行过程及独立验收结论到 $WORK_DIR/.workflow/reports/，使用本节点 ID 命名；执行者不代写验收报告。
+acceptance:
+- test -s "$WORK_DIR/delivery/review-report.md"
+out_of_scope:
+- 不修改冻结的规格、设计、Golden、测试、阈值、harness 状态或本轮图，不新增性能优化或依赖安装。
+- 工具失败不等于验收失败或通过，身份工具只核对内容哈希，不代替语义审查与真实设备验证。
+- 不修改源码或基线，不执行修复、设备测试或性能采集。
+context:
+  execute:
+    skills:
+    - cannbot-dsl-code-reviewer
+  verify:
+    skills: []

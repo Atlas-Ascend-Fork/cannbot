@@ -68,7 +68,7 @@ def _assert_flash_skill_binding(testcase, node, bindings, context):
 
 
 def _run_flash_front_tasks_bind_skills(testcase):
-    template = testcase.source / "orchestrations/workflows/ascend/cannbot-dsl/op-dev-flash.yaml"
+    template = testcase.source / "orchestrations/workflows/ascend/cannbot-dsl/op-dev.yaml"
     reference = yaml.safe_load(template.read_text(encoding="utf-8"))
     front_tasks = {"工作区与环境准备", "需求与规格", "性能用例准备", "方案设计"}
     external = testcase.root / "external"
@@ -636,6 +636,26 @@ if phase['phase'] == 'verify':
         (self.work / "generated.yaml").write_text(yaml.safe_dump(changed))
         with self.assertRaisesRegex(ValueError, "frozen workflow changed"):
             validate_graph_context(workflow, self.work, context)
+
+    def test_spec_skill_is_selected_by_language(self):
+        external = self.root / "external"
+        for name in ("ops-spec-gen", "cannbot-dsl-spec-gen"):
+            skill(external / name, name)
+        cases = [
+            ("ascendc", "common", "ops-spec-gen", "cannbot-dsl-spec-gen"),
+            ("dsl", "cannbot-dsl", "cannbot-dsl-spec-gen", "ops-spec-gen"),
+        ]
+        for language, engineering, expected, excluded in cases:
+            with self.subTest(language=language):
+                self.work = self.root / f"lang-spec-{language}" / "workflow1"
+                context = self.freeze(language=language, engineering=engineering)
+                self.assertIn(expected, context["skills"])
+                self.assertNotIn(excluded, context["skills"])
+                self.bind(names=[expected], verify=[expected])
+                prepared = prepare_phase(self.entry(), self.work)
+                self.assertIn(expected, prepared["skills"])
+                with self.assertRaisesRegex(ValueError, excluded):
+                    self.bind(names=[excluded], verify=[])
 
 
 class TaskDirectoryNameTests(unittest.TestCase):

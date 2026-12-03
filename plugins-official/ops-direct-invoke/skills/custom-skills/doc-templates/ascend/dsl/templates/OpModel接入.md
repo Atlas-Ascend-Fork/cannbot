@@ -1,6 +1,14 @@
 # OpModel wheel 接入与工作区
 
-本工作流加载已安装的 ops-theoretical-performance-estimation，读取其 ops-opmodel-toolkit/SKILL.md 进入 OpModel 路径并使用公共 wheel 接口。父 skill 的纯 Vector Roofline 路径与 OpModel 分开，不能把 Roofline 时延下界、平台范围或阈值套到 OpModel 方案。Skill 提供方法、参考和可编辑示例，运行能力由选定 Python 环境中的 opmodel 包提供；不依赖源码 runtime Skill、私有 checkout 或在安装目录内写入模型。
+本工作流加载已安装的 ops-theoretical-performance-estimation，按该 Skill 的说明进入 OpModel toolkit 并使用公共 wheel 接口。模型结果按实际硬件、成本与适用范围解释。Skill 提供方法、参考和可编辑示例，运行能力由选定 Python 环境中安装的模型 wheel 提供；不依赖源码 runtime Skill、私有 checkout 或在安装目录内写入模型。
+
+## 模型选择与验证
+
+优先复用适用的 OpModel；没有则按 `references/new-operator.md` 和随包模板自建。用代表 Case 实际运行，核对任务映射、搬运、依赖、容量与关键成本。仅导入包或查询内置列表不算完成建模。
+
+存在实际表达、成本或运行时阻塞时，保留模型、命令与结果或失败记录，再采用可行替代；已证实的阻塞不重复试跑。缺实测成本可按 `references/framework/vf-costs.md` 使用有来源的估算，未知值不填零。关键成本缺口可能改变选择时，保留未决候选并限定结论。
+
+模型与证据沿用 `design/model/`、selection 和现有节点报告，不新增字段、台账或固定实验数量；预算及评价范围沿用下文约束。
 
 ## 环境与实际加载
 
@@ -8,7 +16,7 @@
 
 模型执行必须使用独立子进程，工作目录位于 OPMODEL_WORKSPACE 或其隔离子目录；按该子进程设置模块路径，不能继承含生产包根目录的 PYTHONPATH，也不能仅换工作目录而保留冲突路径。所需用户模型/hooks 路径按公开契约显式提供，核对实际 operators/hardware/accel_model 均来自本次 wheel；设备执行的环境不因此全局改变。生产入口则核对实际加载文件属于本轮算子源码，不能误用 wheel 的同名包。
 
-工作流默认生产入口使用 operators.<op>.<op>，而 wheel 也提供 operators 包。所需包标记或注册/构建元数据必须在 Unit 规划时纳入允许源码路径；只有命名空间目录而无包标记时，即使生产根目录在 PYTHONPATH 前端，也可能被后续的普通包覆盖。已有项目先确认包形态，按实际需要声明并实现，不强加无关文件；不能在实现阶段越过 Unit 写集临时补文件。生产包与模型包分别在各自进程验证，不把加上包标记当作模型侧隔离已解决。
+当前开发工作流的生产入口使用 `impl.<op>.<op>`，生产源码写集为 `impl/<op>/`；所需包标记或注册/构建元数据按当前 task 的授权范围处理。既有项目若采用与模型 wheel 同名的包，先核对实际包形态与加载来源：只有命名空间目录而无包标记时，即使生产根目录在 PYTHONPATH 前端，也可能被后续普通包覆盖。仅按实际需要处理，不强加无关文件或越过源码写集。生产包与模型包分别在各自进程验证，不把加上包标记当作模型侧隔离已解决。
 
 从已安装的 ops-theoretical-performance-estimation 定位其 ops-opmodel-toolkit 子目录，将该子目录的绝对路径设为 OPMODEL_SKILL_DIR；不能将父 skill 根目录作为模型参考根目录。OPMODEL_WORKSPACE 指向本轮用户目录，设计默认使用 $WORK_DIR/design/model，优化使用 $WORK_DIR/opt/model，按当前阶段设置并在其中或其隔离子目录运行。完整 case 输出不在系统 /tmp 下，搜索会话位于 OPMODEL_WORKSPACE 内；Skill 和 wheel 安装目录保持只读。没有模型工作时不强制这些变量或依赖就绪。
 

@@ -1,0 +1,41 @@
+title: 检视修复｜整改、回归与版本选择
+goal:
+- 落实有效检视意见并保持已验证功能。
+approach:
+- 读取 delivery/baseline.json、review-report.md 及已有本节点反馈；只修改 baseline.source_root 内生产源码，加载 cannbot-dsl-best-practice。落实置信度
+  ≥80 的有效 FAIL 项，保持算法、接口、分块、同步、搬运、布局及导出契约；其余意见按需处理，豁免给出真实理由。不得修改原检视报告。
+- 修改前从 baseline-source 保留恢复依据；修改后的候选源码和证据按 attempt 隔离保存，不覆盖基线或旧失败记录。按意见 ID 在 delivery/fix-report.md 记录落实、豁免及未完成项。
+- 任何生产源码或决定结果的输入发生变化后，沿 baseline 的 import_root、module、entry、设备及原始完整 --all 命令运行全部 active 用例（blackbox、whitebox 以及非空
+  performance，若冻结测试声明 tdd 则包括 tdd）。使用独立编译缓存并保存实际加载路径、源码/测试身份、命令、退出码、日志和逐例 CSV；Native 产物按当前源码重新生成。不以定向测试拼接全量结果。
+- 存在 active performance 时，源码变化后同样重新测量全部性能用例并归档命令、退出码和逐例计时；已启用性能契约时核对整改后最终版本仍满足原采用条件，不能复用旧源码的收益或以正确性通过替代性能目标。测量只承接原
+  case 与标准，不另开寻优。
+- 零修改时运行 delivery_version.py --manifest baseline.json，仅当输入、源码、测试、实际环境及原始证据仍有效且意见已处置时复用上游全量结果；明确“零修改、复用、未重跑”，不生成空提交或补签证据。
+- 候选完整功能失败时，在交给验收者前从 baseline-source 恢复原 source_root，清理本次新增文件及失效 Native/缓存，保留失败候选与证据。中断、环境错误或结果缺失不得作为完整功能失败托底。由
+  harness 决定重试，不在节点内部新增循环。
+- 将当前选定版本按统一契约写 delivery/reviewed-input.json，再运行 delivery_version.py --input ... --output "$WORK_DIR/delivery/reviewed.json"；原记录先按
+  attempt 归档，不覆盖历史。正常版本 status=validated；仅最后一次重试候选完整功能失败且基线已恢复、原通过证据仍适用时 status=baseline_fallback，并在 limitations
+  明确整改未通过和未落实意见。未获验收的候选不能交付。
+- 在 delivery/HANDOFF.md 索引 reviewed.json 对应的最终源码、入口、测试/设备、原始正确性及性能证据、意见处置和限制；单独启用 Review 时 PM 直接使用此交接，不能继续交付 impl/DELIVERY.md
+  指向的旧版本。
+- 记录执行过程及独立验收结论到 $WORK_DIR/.workflow/reports/，使用本节点 ID 命名；执行者不代写验收报告。
+procedure:
+- 独立审查逐项整改与豁免及真实源码差异；validated 要求全部 ≥80 的有效 FAIL 已落实或有真实可接受豁免，且当前版本对应完整设备结果与适用的性能测量/采用条件。未完成或证据不足则失败，不代跑补证据。
+- 零修改复用审查真实身份、当前环境及原证据适用性和意见处置，不只看工具 PASS。存在变化时核对实际全量执行、加载位置和全部适用组覆盖，不接受旧版本 CSV。
+- baseline_fallback 只在 harness 当前节点 retries+1 > max_retries、已有本轮完整功能失败证据、恢复基线且原证据有效时允许；从只读状态及落盘图核对预算，无法确认则失败。仍有预算则返回失败让
+  harness 重试；未落实意见但功能通过、环境中断或性能采用条件失败不得托底放行。托底通过只表示恢复功能基线，明确整改未通过；启用性能契约时恢复版本仍须满足原采用条件。
+- 运行 delivery_version.py --manifest "$WORK_DIR/delivery/reviewed.json"，核对实际交付版本、来源、证据与限制；不修改 harness 状态。
+- 核对 delivery/HANDOFF.md 指向本节点实际选定版本，正常整改与基线托底的结论及未解决项准确。
+- 记录执行过程及独立验收结论到 $WORK_DIR/.workflow/reports/，使用本节点 ID 命名；执行者不代写验收报告。
+acceptance:
+- test -s "$WORK_DIR/delivery/fix-report.md"
+- test -s "$WORK_DIR/delivery/reviewed.json"
+- test -s "$WORK_DIR/delivery/HANDOFF.md"
+out_of_scope:
+- 不修改冻结的规格、设计、Golden、测试、阈值、harness 状态或本轮图，不新增性能优化或依赖安装。
+- 工具失败不等于验收失败或通过，身份工具只核对内容哈希，不代替语义审查与真实设备验证。
+context:
+  execute:
+    skills:
+    - cannbot-dsl-best-practice
+  verify:
+    skills: []

@@ -1,0 +1,55 @@
+# 可选交付节点声明；未挂载节点的依赖由组装器沿本图回溯至最近启用的上游。
+nodes:
+- id: performance-optimize
+  selected_by:
+  - performance
+  task_type: subgraph
+  template: ../../workflows/ascend/cannbot-dsl/perf-opt.yaml
+  file: perf-optimize/workflow.yaml
+  depends_on:
+  - implementation
+- id: delivery-baseline
+  selected_by:
+  - review
+  - documentation
+  task_type: normal
+  yaml: ../../tasks/ascend/cannbot-dsl/delivery/交付基线.yaml
+  depends_on:
+  - performance-optimize
+  executor: ops-direct-invoke-developer
+  verifier: ops-direct-invoke-verifier
+  max_retries: 0
+  on_exhaust: exit
+- id: delivery-review
+  selected_by:
+  - review
+  task_type: normal
+  yaml: ../../tasks/ascend/cannbot-dsl/delivery/代码检视.yaml
+  depends_on:
+  - delivery-baseline
+  executor: ops-direct-invoke-verifier
+  verifier: ops-direct-invoke-verifier
+  max_retries: 0
+  on_exhaust: exit
+- id: delivery-fix
+  selected_by:
+  - review
+  task_type: normal
+  yaml: ../../tasks/ascend/cannbot-dsl/delivery/检视修复.yaml
+  depends_on:
+  - delivery-review
+  executor: ops-direct-invoke-developer
+  verifier: ops-direct-invoke-verifier
+  max_retries: 1
+  on_exhaust: exit
+- id: documentation
+  selected_by:
+  - documentation
+  task_type: normal
+  yaml: ../../tasks/ascend/cannbot-dsl/delivery/文档与交付.yaml
+  depends_on:
+  - delivery-fix
+  executor: ops-direct-invoke-developer
+  verifier: ops-direct-invoke-verifier
+  max_retries: 2
+  on_exhaust: exit
