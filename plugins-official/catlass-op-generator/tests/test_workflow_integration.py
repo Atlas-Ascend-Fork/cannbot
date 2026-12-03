@@ -4,209 +4,122 @@
 # CANN Open Software License Agreement Version 2.0 (the "License").
 # Please refer to the License for details. You may not use this file except in compliance with the License.
 # THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
-# INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
-# See LICENSE in the root of the software repository for the full text of the LICENSE file.
+# INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+# See LICENSE in the root of the software repository for the full text of the License.
 # ----------------------------------------------------------------------------------------------------------
 
-"""Integration checks for the CATLASS C++ workflow entry and state routing."""
+"""Three-repository installation and CLI integration for the six-stage workflow."""
 
-from __future__ import annotations
-
-import importlib.util
+import json
 import os
-import sys
 from pathlib import Path
-from types import ModuleType
+import re
+import subprocess
+import sys
 
-import pytest
-
-
-PLUGIN_ROOT = Path(__file__).resolve().parents[1]
-REPO_ROOT = PLUGIN_ROOT.parents[1]
-STAGE_SKILLS = {
-    "interface": "catlass-cpp-interface",
-    "reference": "catlass-cpp-reference",
-    "design": "catlass-cpp-design",
-    "implementation": "catlass-cpp-develop",
-    "validation": "catlass-cpp-test",
-    "complete": "catlass-cpp-test",
-}
-
-
-def _skills_root() -> Path:
-    configured = os.environ.get("CANNBOT_SKILLS_ROOT")
-    root = Path(configured) if configured else REPO_ROOT / "vendor/cannbot-skills"
-    return root if root.name == "ops" else root / "ops"
-
-
-def _load(name: str, path: Path) -> ModuleType:
-    spec = importlib.util.spec_from_file_location(name, path)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-@pytest.fixture(scope="module")
-def workflow() -> ModuleType:
-    interface = _skills_root() / "catlass-cpp-interface"
-    path = interface / "scripts/validate_workflow.py"
-    assert path.is_file()
-    return _load("catlass_workflow_validator", path)
-
-
-@pytest.fixture(scope="module")
-def transition() -> ModuleType:
-    path = _skills_root() / "catlass-cpp-interface/scripts/transition_workflow.py"
-    assert path.is_file()
-    return _load("catlass_workflow_transition", path)
-
-
-@pytest.fixture(scope="module")
-def validation() -> ModuleType:
-    path = _skills_root() / "catlass-cpp-test/scripts/validate_validation.py"
-    assert path.is_file()
-    return _load("catlass_validation_validator", path)
-
-
-def _state(
-    stage: str,
-    issue_type: str | None = None,
-    architecture: str = "atlas_a2_a3",
-    family: str = "linear_attention",
-) -> dict[str, object]:
-    return {
-        "algorithm_family": family,
-        "target_architecture": architecture,
-        "stage": stage,
-        "issue_type": issue_type,
-    }
-
-
-def test_entry_routes_every_state_to_an_installed_skill() -> None:
-    entry = (PLUGIN_ROOT / "AGENTS.md").read_text(encoding="utf-8")
-    skills_root = _skills_root()
-    assert "target_architecture_reset" in entry
-    for stage, skill in STAGE_SKILLS.items():
-        assert f"| {stage} | `{skill}` |" in entry
-        assert (skills_root / skill / "SKILL.md").is_file()
-
-
-def test_entry_covers_every_registered_family_and_architecture(
-    workflow: ModuleType,
-) -> None:
-    entry = (PLUGIN_ROOT / "AGENTS.md").read_text(encoding="utf-8")
-    for family in workflow.ALGORITHM_FAMILIES:
-        assert f"`{family}`" in entry
-        for architecture in workflow.TARGET_ARCHITECTURES:
-            assert (
-                workflow.validate_workflow(
-                    _state("reference", architecture=architecture, family=family)
-                )
-                == []
-            )
-
-
-def test_completion_gate_rejects_pending_validation_evidence(
-    validation: ModuleType,
-) -> None:
-    template = (
-        _skills_root() / "catlass-cpp-test/templates/validation.md.template"
-    ).read_text(encoding="utf-8")
-    errors = validation.validate(
-        template,
-        _state("validation"),
-        "validation_accepted",
-    )
-    assert any("requires passed V1 evidence" in error for error in errors)
-    assert any("requires passed V2 evidence" in error for error in errors)
-
-
-@pytest.mark.parametrize(
-    ("initial", "steps"),
-    (
-        (
-            _state("interface", architecture="pending"),
-            (
-                ("interface_accepted", "atlas_a2_a3", ("reference", None)),
-                ("reference_accepted", None, ("design", None)),
-                ("design_accepted", None, ("implementation", None)),
-                ("implementation_accepted", None, ("validation", None)),
-                ("validation_accepted", None, ("complete", None)),
-            ),
-        ),
-        (_state("reference"), (("interface_problem", None, ("interface", None)),)),
-        (_state("design"), (("reference_problem", None, ("reference", None)),)),
-        (
-            _state("implementation"),
-            (("design_problem", None, ("design", None)),),
-        ),
-        (
-            _state("validation"),
-            (("implementation_problem", None, ("implementation", None)),),
-        ),
-        (
-            _state("validation"),
-            (
-                (
-                    "precision_problem",
-                    None,
-                    ("implementation", "precision_debug"),
-                ),
-                ("implementation_accepted", None, ("validation", None)),
-            ),
-        ),
-        (
-            _state("validation"),
-            (
-                ("performance_candidate", None, ("design", "performance_optimize")),
-                ("design_accepted", None, ("implementation", None)),
-                ("implementation_accepted", None, ("validation", None)),
-            ),
-        ),
-        (
-            _state("complete"),
-            (("complete_evidence_invalid", None, ("validation", None)),),
-        ),
-    ),
-    ids=(
-        "normal",
-        "interface-problem",
-        "reference-problem",
-        "design-problem",
-        "implementation-problem",
-        "precision-loop",
-        "performance-loop",
-        "complete-reopen",
-    ),
+PLUGIN = Path(__file__).resolve().parents[1]
+REPO = PLUGIN.parents[1]
+SKILLS = Path(os.environ.get("CANNBOT_SKILLS_ROOT", REPO / "vendor/cannbot-skills"))
+KNOWLEDGE = Path(
+    os.environ.get("CANNBOT_KNOWLEDGE_ROOT", REPO / "vendor/cannbot-knowledge")
 )
-def test_workflow_routes(
-    transition: ModuleType,
-    initial: dict[str, object],
-    steps: tuple[tuple[str, str | None, tuple[str, str | None]], ...],
-) -> None:
-    state = initial
-    for event, architecture, expected in steps:
-        family = (
-            str(state["algorithm_family"]) if event == "interface_accepted" else None
+STAGES = ("interface", "reference", "design", "develop", "test", "perf-tune")
+
+
+def test_plugin_installs_exact_current_skills():
+    data = json.loads((PLUGIN / "plugin-sources.json").read_text(encoding="utf-8"))
+    assert set(data["skills"]) == {
+        *(f"ops/catlass-op-{s}" for s in STAGES),
+        "ops/npu-arch",
+    }
+    for relative in data["skills"]:
+        assert (SKILLS / relative / "SKILL.md").is_file(), relative
+
+
+def test_required_knowledge_matches_installed_repository():
+    data = json.loads((PLUGIN / "plugin-install.json").read_text(encoding="utf-8"))
+    for dependency in data["dependencies"]:
+        assert dependency["name"] == "cannbot-knowledge"
+        for relative in dependency["requiredPaths"]:
+            assert (KNOWLEDGE / relative).is_file(), relative
+        shared = set()
+        for stage in STAGES:
+            for path in (SKILLS / ("ops/catlass-op-" + stage)).rglob("*.md"):
+                shared.update(
+                    re.findall(
+                        r"knowledge/ops/shared/[A-Za-z0-9_./-]+\.md",
+                        path.read_text(encoding="utf-8"),
+                    )
+                )
+        assert shared <= set(dependency["requiredPaths"]), (
+            "Declare shared runtime knowledge dependencies"
         )
-        state = transition.transition_workflow(state, event, architecture, family)
-        assert (state["stage"], state["issue_type"]) == expected
 
 
-def test_interface_acceptance_freezes_selected_family_and_architecture(
-    transition: ModuleType,
-) -> None:
-    state = _state("interface", architecture="pending", family="general")
-    state = transition.transition_workflow(
-        state,
-        "interface_accepted",
-        "ascend950",
-        "flash_attention_grad",
+def test_metadata_names_and_stage_descriptions():
+    for path in [
+        *(PLUGIN.glob(".*-plugin/*.json")),
+        REPO / ".claude-plugin/marketplace.json",
+    ]:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        # Restrict the root marketplace check to this plugin.
+        if path.parent.parent == REPO:
+            data = [p for p in data["plugins"] if p["name"] == "catlass-op-generator"]
+        text = json.dumps(data, ensure_ascii=False)
+        assert "catlass-cpp-" not in text and "五阶段" not in text
+    cursor = json.loads(
+        (PLUGIN / ".cursor-plugin/plugin.json").read_text(encoding="utf-8")
     )
-    assert state == _state(
-        "reference",
-        architecture="ascend950",
-        family="flash_attention_grad",
+    assert cursor["displayName"] == "CATLASS C++/DSL Operator Generator"
+
+
+def test_entry_installed_skill_routing():
+    entry = (PLUGIN / "AGENTS.md").read_text(encoding="utf-8")
+    for short in STAGES:
+        assert "catlass-op-" + short in entry
+    assert "template_execution" in entry and "optimization" in entry
+    assert "target_architecture_reset" not in entry
+    assert "catlass-op-knowledge" not in entry
+
+
+def _run_workflow_cli(script, *arguments):
+    return subprocess.run(
+        [sys.executable, "-X", "utf8", str(script), *arguments],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
     )
+
+
+def test_initialization_and_language_boundary_through_real_cli(tmp_path):
+    script = SKILLS / "ops/catlass-op-interface/scripts/init_operator_project.py"
+    arguments = ["sample", "--work-dir", str(tmp_path)]
+    assert _run_workflow_cli(script, *arguments).returncode != 0
+    result = _run_workflow_cli(script, *arguments, "--target-architecture", "ascend950")
+    assert result.returncode == 0, result.stdout + result.stderr
+    root = tmp_path / "operators/sample"
+    marker = root / "docs/workflow.json"
+    state = json.loads(marker.read_text())
+    assert (
+        state["target_architecture"] == "ascend950"
+        and state["implementation_language"] == "pending"
+    )
+    assert state["stage"] == "interface" and not state["templates"]
+    assert state["schema_version"] == 2
+    assert "current_record" not in state
+    transition = script.with_name("transition_workflow.py")
+    request = root / "request.json"
+    request.write_text('{"confirmed":true}')
+    result = _run_workflow_cli(
+        transition,
+        "--workflow",
+        str(marker),
+        "--event",
+        "implementation_language_selected",
+        "--implementation-language",
+        "catlass_cpp",
+        "--request",
+        str(request),
+    )
+    assert result.returncode != 0
+    assert json.loads(marker.read_text()) == state

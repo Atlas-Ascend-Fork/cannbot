@@ -3,12 +3,13 @@
   "skillInstallMode": "symlink",
   "preserveSkillInvocationPolicy": true,
   "skills": [
-    "ops/catlass-cpp-interface",
-    "ops/catlass-cpp-reference",
-    "ops/catlass-cpp-design",
-    "ops/catlass-cpp-develop",
-    "ops/catlass-cpp-test",
-    "ops/catlass-cpp-knowledge",
+    "ops/catlass-op-interface",
+    "ops/catlass-op-reference",
+    "ops/catlass-op-design",
+    "ops/catlass-op-develop",
+    "ops/catlass-op-test",
+    "ops/catlass-op-perf-tune",
     "ops/npu-arch"
-  ]
+  ],
+  "takeoverCopiedSkills": true
 }

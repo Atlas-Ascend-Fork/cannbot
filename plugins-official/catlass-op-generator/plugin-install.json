@@ -7,9 +7,19 @@
       "required": true,
       "requiredPaths": [
         "knowledge/ops/catlass/index.md",
-        "knowledge/ops/catlass/guides/precision_policy.md",
-        "knowledge/ops/catlass/guides/stage_design_atlas_a2_a3.md",
-        "knowledge/ops/catlass/guides/stage_design_ascend950.md"
+        "knowledge/ops/shared/guides/testing/cpu_reference_alignment.md",
+        "knowledge/ops/shared/guides/testing/test_coverage_and_workspace.md",
+        "knowledge/ops/shared/guides/performance_bottleneck_analysis.md",
+        "knowledge/ops/catlass/guides/reference/precision_policy.md",
+        "knowledge/ops/catlass/guides/design/stage_design_atlas_a2_a3.md",
+        "knowledge/ops/catlass/guides/design/stage_design_ascend950.md",
+        "knowledge/ops/catlass/guides/implementation/catlass_cpp/references.json",
+        "knowledge/ops/catlass/guides/implementation/catlass_cpp/catlass_cpp_implementation_guide.md",
+        "knowledge/ops/catlass/guides/implementation/catlass_cpp/catlass_cpp_development_rules.md",
+        "knowledge/ops/catlass/guides/implementation/catlass_cpp/catlass_cpp_rules_atlas_a2_a3.md",
+        "knowledge/ops/catlass/guides/implementation/catlass_cpp/catlass_cpp_rules_ascend950.md",
+        "knowledge/ops/catlass/guides/implementation/catlass_dsl/references.json",
+        "knowledge/ops/catlass/guides/optimization/performance_candidates.md"
       ]
     }
   ]

@@ -1,6 +1,6 @@
 {
   "name": "catlass-op-generator-dev",
-  "interface": {"displayName": "CATLASS C++ Operator Generator"},
+  "interface": {"displayName": "CATLASS C++/DSL Operator Generator"},
   "plugins": [
     {
       "name": "catlass-op-generator",

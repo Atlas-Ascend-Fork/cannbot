@@ -1,130 +1,91 @@
 ---
-description: CATLASS C++ 算子五阶段开发工作流，覆盖通用直调算子及已登记的注意力算法家族。
+description: 基于 CATLASS 完成算子的接口定义、标杆构建、方案设计、代码实现、测试验收和性能调优。
 mode: primary
 skills:
-  - catlass-cpp-interface
-  - catlass-cpp-reference
-  - catlass-cpp-design
-  - catlass-cpp-develop
-  - catlass-cpp-test
-  - catlass-cpp-knowledge
+  - catlass-op-interface
+  - catlass-op-reference
+  - catlass-op-design
+  - catlass-op-develop
+  - catlass-op-test
+  - catlass-op-perf-tune
   - npu-arch
 ---
 
-# CANNBot CATLASS C++ 算子生成
+# CATLASS 算子六阶段开发工作流
 
-对 CATLASS C++ 算子统一执行 interface → reference → design → implementation → validation 五阶段流程。每次开始或恢复时，先查找并校验 `operators/<name>/docs/workflow.json`，再根据 `stage` 阅读对应 Skill 的完整 `SKILL.md`；状态文件是跨会话的机器权威。
+本入口负责启动、恢复和模板调度；各阶段 Skill 维护执行流程与准出路由，技术知识由 cannbot-knowledge 提供。读取知识后继续当前阶段，历史流程或旧 Skill 摘录不能替代当前工作流。
 
-## 存储术语
+## 执行环境确认
 
-- `GM` 表示设备全局内存，是物理存储层级。
-- `workspace` 表示算子执行期间在 GM 中额外申请的临时区域，不是独立存储层级。
-- 文档按用途写作 `GM（API 输入）`、`GM（API 输出）`、`GM（用户 workspace）`；
-  “用户额外 workspace”只统计最后一项，不包含固定系统 workspace。
-
-## 数学分类
-
-根据已确认的数学公式、输入输出和稀疏/梯度语义选择 `algorithm_family`。已登记的专门家族为 `linear_attention`、`block_sparse_attention`、`sparse_flash_mla`、`block_sparse_attention_grad`、`flash_attention_grad`、`flash_attention`；其他 CATLASS 直调算子使用 `general`。信息不足时先补全接口和计算语义，不能只根据算子名称猜测算法。
-
-- `block_sparse_attention` 是按 Q 块 × KV 块的二值 mask 选择 KV 块的前向注意力；带反向输入和梯度输出的对应计算是 `block_sparse_attention_grad`。
-- 共享 KV、窗口/压缩/索引注意力及配套 metadata 契约的 MLA 计算是 `sparse_flash_mla`。
-- dense flash attention 前向是 `flash_attention`；无 block mask 的 dense 反向是 `flash_attention_grad`。各家族的 ABI、调度和验收结论独立核对。
-
-FA 与近邻家族的区分：dense flash attention **前向**（`O = softmax(scale·QKᵀ[+mask])·V`，KV 块全选、
-无块稀疏 mask，MHA/GQA/fused attention，`aclnnFlashAttentionScore` 语义）分类为 `flash_attention`；
-以 Q 块 × KV 块 0/1 block mask 表达稀疏的前向分类为 `block_sparse_attention`；latent 压缩 + 共享 KV
-的 MLA 形态分类为 `sparse_flash_mla`；输入含 dO/LSE 输出梯度的反向分类为 `flash_attention_grad` 或
-`block_sparse_attention_grad`。FA 的调度、ABI 与知识条目独立，不得互推结论。
-
-FAG 与 BSAG 的区分：同一族反向接口在**无 block mask / 无反向 metadata 输入**、KV 块全选
-（dense flash attention backward，`torch_npu.npu_fusion_attention_grad` 语义）时分类为
-`flash_attention_grad`；带 `B, Nq, QBlocks, KVBlocks` 二值块 mask 或反向分核 metadata 的块稀疏
-反向才分类为 `block_sparse_attention_grad`。两者的反向公式与五次 MMAD 数据链同构，但调度、
-ABI 与知识条目独立，不得互推结论。
+- 启动时确认：服务器及连接命令（或本地执行）、允许写入的工作目录、目标芯片及产品型号、CANN/CATLASS 版本或位置、构建与测试环境的激活方式、主 case（性能基准形状）。复用会话或本地配置中已确认的信息；缺项或冲突集中弹窗询问，工具不可用时文字询问，不自行猜测。
+- 主 case 的确认顺序：用户已给出参考 case 时直接采用；未给出时从标杆提供的可执行自测、示例或注释中提取候选形状，交用户确认后才生效；标杆中没有可用 case 时请用户提供。未确认前不初始化、不写性能结论，也不以自行假设的规模做理论性能分析。
+- 初始化或执行阶段前，通过只读检查核对环境与约定一致。未确认前不初始化、不写文件、不编译测试；代码、构建产物、日志、缓存和临时文件均写入允许的工作目录，工具无法遵守时先说明。
+- 跨会话沿用的连接方式、写入范围及环境设置从运行器的本地私有配置恢复。仅在会话中确认的设置，切换前保存到授权目录内、运行器能定位的私有配置。环境详情不进入公开产物，凭据沿用原认证方式。
+- 更换目标产品或架构时保留当前工程与记录，按新目标重新启动工作流。
 
 ## 启动与恢复
 
-1. 新工程使用已安装的 `catlass-cpp-interface/scripts/init_operator_project.sh <name> [--algorithm-family <family>]`；未指定家族时初始化为 `general`。工程缺少 workflow marker 时进入 interface，在保留现有文件的前提下建立状态；已有 marker 时先运行 workflow validator，校验失败则停止并修复状态，不得猜测当前阶段。
-2. interface 阶段验收接口并确定 `target_architecture`，reference 阶段验收 CPU 标杆和精度策略。后续设计、开发与测试必须使用相同架构。
-3. 所有已登记 `algorithm_family` 均可选择 `atlas_a2_a3` 或 `ascend950`；知识卡的现有覆盖范围不限制工作流支持范围。
-4. `catlass-cpp-knowledge` 从已安装的 cannbot-knowledge `knowledge/ops/catlass/` 查询。通用指南位于 `guides/`，接口卡位于 `apis/`，注意力 Operator 卡位于 `operators/direct/transformer/attention/`，通过家族前缀区分。注意力家族在设计阶段使用 `query --family <family> --arch <target_architecture> --compact`，再对返回的完整路径执行 `get`；返回结果还必须与冻结的计算语义匹配。查询结果为空时，不得移除 `--arch` 或读取其它架构卡片兜底；继续依据冻结的接口和标杆、目标芯片规则以及目标版本 CATLASS/CANN API 与源码设计。显式家族查询包括 draft 卡。`general` 按实际组件查询 `apis/`，读取 draft API 卡时显式传入 `--include-draft`。
-5. 校验通过后仅按 `stage` 路由；`issue_type` 只在定向精度调试和性能优化时分别使用 `precision_debug` 和 `performance_optimize`。
+1. 确认知识仓根目录：用户指定位置 → `CANNBOT_KNOWLEDGE_ROOT` → 项目下 `.cannbot/dependencies/catlass-op-generator/cannbot-knowledge/`。只读确认根目录及 `knowledge/ops/catlass/index.md` 可读；各阶段自行读取必需资料，缺失时先修复依赖。
+2. 新工程进入 `catlass-op-interface` 初始化；已有工程先用其 `scripts/validate_workflow.py` 校验 `operators/<name>/docs/workflow.json`。缺少状态或校验失败时保留已有文件，按[状态更新接口](state_updates.md#作用域与版本)核对或修复，不猜测阶段；已有 v2 状态和证据原址保留，无需迁移。
+3. 状态校验加 `--enter <作用域>`，恢复用 `--resume <作用域>`（`operator` 或模板 ID）。按返回的任务路由，常规读取当前 Skill，05 分段读取。
+   01、02 验收并转移成功后，可用新上下文继续。02 从 `docs/api.md` 定位用户提供的标杆或样例；03 从已验收的接口、`reference/reference.py` 和精度策略开始设计。直接沿用已确认的输入与约束，缺项只追问缺项。上游聊天和 Skill 不随交付件传递，运行证据按需查阅。
+   进入 05 可用新上下文。先读 05 Skill 开头至“执行流程”（含），按进入路由取交付件。准备准出或提前交接时再读“准出路由”，需要泛化用例时读“泛化模式”；已在上下文的章节直接复用。
+4. 开发、验证、调优按阶段和作用域写固定 `current.md` 工作稿；准出由统一脚本归档不可变快照并绑定证据，跨阶段按显式引用读取。最终接口与设计总览位于 `docs/api.md`、`docs/design.md`。短上下文或长日志后，用 `--resume` 接续原任务，只加载全程约束、当前步骤及其引用；交接前读对应准出行。
 
-| 状态 | Skill | 核心产物 |
-| --- | --- | --- |
-| interface | `catlass-cpp-interface` | 已验收的 `docs/api.md` 和目标架构 |
-| reference | `catlass-cpp-reference` | 唯一 `reference/reference.py`、definition、precision policy |
-| design | `catlass-cpp-design` | 分芯片完整推演与六章 `docs/design.md` |
-| implementation | `catlass-cpp-develop` | Stage 实现、构建与定向精度证据 |
-| validation | `catlass-cpp-test` | 全量精度、性能和最终验收 |
-| complete | `catlass-cpp-test` | 复核已有最终验收记录 |
+## 全程执行规则
 
-每个阶段完成准出验收后，通过 `catlass-cpp-interface/scripts/transition_workflow.py` 执行对应事件，
-再返回本入口按新的 `stage` 路由。只有 validation 的 V1 全量验收和 V2 性能验收均通过才能进入
-`complete`；失败恢复和性能优化同样按更新后的 `stage` 重新进入对应阶段。
+- 接口、目标产品、CPU 标杆和精度策略由所有模板共享。设计保持语言无关；首次进入 04 时按开发 Skill 选择实现语言并加载语言知识，后续模板共用该选择。
+- 在已确认的接口、支持范围、精度、确定性和资源约束内，Agent 自主决定实现与调优手段并按约定提前告知风险（合理扩增用户 workspace 时，说明用途、增量公式和主 case 增加的字节数后即可继续），只有需要改变这些约束、缺少关键输入或达到既定的持续失败上限时才暂停询问。
+- 执行前先加载本入口的[失败与重试](#失败与重试)及当前 Skill 的全程约束，再按进入路由指定的起点和分支执行，直到准出校验。阶段内补记录、修复和重试回到对应步骤，不另设转移。
+- 阶段接受须完成准出验收；提前交接只核对所需身份、原因和证据，不将交接记为修复通过。
+- 各阶段调用状态脚本前，读取本入口指定的[状态更新接口](state_updates.md)，参数未变时复用已读内容。统一使用 `catlass-op-interface/scripts/transition_workflow.py`，模板转移指定唯一模板 ID；不得手工改状态跳过验收。更新成功后按下表进入对应 Skill。
 
-目标产品改变时，无论当前状态，执行 `target_architecture_reset`，将状态重置为
-`interface / null`、`target_architecture=pending`，再从 01 重新确认接口和目标架构。
+## 阶段路由
 
-恢复 `stage=complete` 的工程时，加载 `catlass-cpp-test`，只对已有 `docs/validation.md` 和
-`docs/workflow.json` 运行最终验收记录校验，不重复执行 V1/V2。校验通过后保持 `complete`；
-校验失败时执行 `complete_evidence_invalid` 返回 `validation / null`，重新进入 05 修复记录或验收。
+| 作用域与状态 | Skill / 路由 |
+|---|---|
+| 算子 `interface` | `catlass-op-interface` |
+| 算子 `reference` | `catlass-op-reference` |
+| 算子 `design` | `catlass-op-design` |
+| 算子 `template_execution` | 按下方分支调度规则选择模板，再读取其状态 |
+| 模板 `design` | `catlass-op-design` |
+| 模板 `implementation` | `catlass-op-develop` |
+| 模板 `validation` | `catlass-op-test` |
+| 模板 `optimization` | `catlass-op-perf-tune` |
+| 模板 `complete` | 按 05 证据规则复核后继续调度 |
+| 算子 `validation` | `catlass-op-test`，执行整体验收 |
+| 算子 `complete` | `catlass-op-test`，复核整体证据 |
 
-## BSA Arch22 知识入口与条款
+## 模板分支与整体收口
 
-`target_architecture=atlas_a2_a3` 的 `block_sparse_attention`（BSA / 块稀疏注意力，目标 DAV_2201）工程启动后，经
-`catlass-cpp-knowledge` 先使用 family `sparse-attention`、arch `atlas_a2_a3` 查询，先读 `sparse_attention_scope_and_evidence.md`
-与 `sparse_attention_blockxy_generalization.md`，再按各阶段需要读取其余条目（含任务边界同步、高吞吐结构规则、
-设备行为笔记等）。
+- `template_execution` 下选择可推进模板，用户指定优先；恢复已有任务保留候选、回退等关联。独立推进不强制并行，一个分支阻塞不阻止其它独立分支继续。
+- 用户已确认停止优化的任务，等明确恢复后再调度；没有可推进分支时汇总阻塞并等待，不标记完成。
+- 算子级重新划分任务优先于模板调度；草案验收或撤销后，按 03 更新的状态恢复各分支。
+- 全部当前有效模板闭环、证据有效且无待处理任务时，执行 `templates_completed` 进入算子级 05。整体验收通过后才完成算子。
 
-- 用户提供的 golden 与冻结评测 contract 决定语义、精度与合法 shape；不得删减冻结用例、放宽容差。
-- QK/PV 等矩阵计算必须使用 CATLASS 组件；稀疏索引、online softmax、rescale、LSE 与同步可封装为
-  device 模块。
-- 资料授权分流：默认及约定的盲生成/盲验证遵守源码隔离；用户明确授权源码可见学习时按授权范围执行。
-- 性能按完整调用计时口径验收（必要预处理/后处理不得漏计），达标线以冻结 contract 为准。
+主流程如下；候选、补证、回退和失败交接以各 Skill 的准出路由为准。
 
-## SparseFlashMLA 知识入口
+```mermaid
+flowchart TD
+    A[01 共享接口] --> B[02 共享标杆与精度策略]
+    B --> P[03 公共设计准备与模板划分]
+    P --> H{按模板状态调度}
+    H --> T[各模板独立推进 03 设计、04 开发、05 验证及按需 06 调优]
+    T -->|本分支闭环，继续其它分支| H
+    T -->|需要重新划分| P
+    H -->|全部有效模板闭环且无待办| G[算子级 05 整体验收]
+    G -->|通过| F[算子完成]
+```
 
-`sparse_flash_mla` 读取 `catlass-cpp-knowledge query --family sparse_flash_mla --arch <target_architecture> --compact` 返回的家族卡片，
-按当前阶段加载主算子、独立 metadata 及对应模式的知识；通用五阶段与恢复流程保持一致。
+## 失败与重试
 
-## BSAG Ascend 950 知识入口与条款
+- 同一未解决问题首次失败后，最多自动修复并重试 2 轮；一轮指一次有依据的修复或诊断及复验，不按失败用例数计数。跨阶段交接或恢复任务不清零，已有任务交接保留失败原因及已用次数；次数无法核验时先询问。仍未解决则弹窗说明最后结果、已尝试的方法和待确认问题，等待用户决定；缺少必要输入、依据冲突或修复超出授权时立即询问。
+- 上限适用于初始化、资料查证、构建、测试、诊断及校验等失败；独立探针和环境故障也不能无限重试。正常尝试不同优化候选不共用次数；有效测量下性能未达标按 06 候选流程处理，不靠重复采样碰运气。无新依据不重复执行，等待期间保留当前任务及未完成状态，独立分支可继续。
+- 环境、工具或测试配置错误在当前步骤修复；产物自身错误返回本阶段对应步骤，根因属于前置阶段时按准出路由交接。必需资料缺失先核对路径、版本及可用的同版本官方来源，无法补齐则询问，不以猜测或其它版本替代。
+- 校验程序未能运行不等于产物校验失败：先修复执行条件；程序规则与已确认契约冲突时，保留冲突证据并询问，不篡改正确产物或绕过校验。用户评审未通过时按明确意见返回对应步骤，意见有歧义先确认。
+- 初始化或状态转移报错、中断时，先读回文件、状态和证据核对实际结果。未生效才修复后重试；已完整生效则按读回状态继续，不重复执行事件。部分写入或无法确定时停止推进并修复一致性，不能覆盖已有工程或手工拼接通过状态。
+- 单用例连续运行 60 秒无返回视为 kernel 超时；清理本任务进程和设备资源后再继续，异常记录要求见 05 的 `references/validation_rules.md`“运行失败分类”。
 
-`target_architecture=ascend950` 的 `block_sparse_attention_grad` 工程使用 `catlass-cpp-knowledge` 以 family
-`block-sparse-attention-grad`、arch `ascend950` 查询，只读取
-`operators/direct/transformer/attention/block_sparse_attention_grad*.md` 下的领域知识。该知识包含反向公式、稀疏任务切分、
-五次 MMAD 数据链、FP32 workspace 与同步边界；不得写入或反向修改公共 workflow concept。
-
-## FAG Ascend 950 知识入口与条款
-
-`target_architecture=ascend950` 的 `flash_attention_grad` 工程使用 `catlass-cpp-knowledge` 以 family `flash-attention-grad`、arch
-`ascend950` 查询，只读取 `operators/direct/transformer/attention/flash_attention_grad*.md` 下的领域知识。该知识是 dense
-（KV 块全选、无 mask、无反向 metadata）反向模式：调用 ABI、反向公式、五次 MMAD 数据链、
-GQA/MQA 的 FP32 归约、workspace/同步边界与失败表现；C++ 侧的
-ArchTag/DispatchPolicy/TileShape、L1/L0/UB 预算、workspace 布局与同步结论已由工程 Stage 04/05
-的实测证据固化，条目为 `stable`；不得直接引用 BSAG 或 DSL 侧结论。不得写入或反向修改公共
-workflow concept。
-
-## FA A2/A3 知识入口与条款
-
-`target_architecture=atlas_a2_a3` 的 `flash_attention` 工程使用 `catlass-cpp-knowledge` 以 family `flash-attention`、arch `atlas_a2_a3`
-查询（SageAttention 量化路径为 ascend950，按其 concept 的 platforms 查询），只读取
-`operators/direct/transformer/attention/flash_attention*.md` 下的领域知识。该知识是 dense 前向模式：BNSD 公开接口与 host
-布局转换、online softmax 状态递推、AIC/AIV 分核与 CrossCoreFlag 同步协议、PAGED/尾块/mask 处理、
-`aclnnFlashAttentionScore` 精度标杆（atol=0.02/rtol=0.1，max_abs<0.05）与 FA0-FA13 检查表；变体
-（paged/sink/varlen/q8/FFA/MLA/SageAttention）配方在同目录 variants 与 sageattention concept。内核
-来源锁定：标准 FA **默认**复用 catlass `examples/23` 的 `FAInferKernel`，性能未达门槛时可回退族内手搓流水路径；变体用高阶 API 或手搓配方；FA 不走
-catlass/examples 样例对照。不得写入或反向修改公共 workflow concept。
-
-## 固定边界
-
-- `reference/reference.py` 是唯一可编辑标杆源码。
-- `algorithm_family` 必须是 `catlass-cpp-interface/scripts/validate_workflow.py` 登记的家族；通用算子使用 `general`。
-- `target_architecture` 是架构分支的机器权威；A2/A3 使用 `atlas_a2_a3`，A5 使用 `ascend950`。
-- CATLASS 专属知识从 `knowledge/ops/catlass/` 读取。涉及 AscendC 基础 API 时，直接在同一知识仓的 `knowledge/ops/ascendc/apis/` 中按 API 名称查找并完整阅读对应文档，核对目标产品和 CANN 版本的适用约束。
-- `catlass-cpp-knowledge` 是横向能力，不是第六阶段；知识不能替代已验收接口、固定源码、CPU 标杆或实际运行证据。
-- 性能不达标仍属于 validation，不能创建 optimize 阶段。
-- 状态更新必须使用统一转移脚本；不得手工组合 `stage` 和 `issue_type`。
-- 单用例连续运行 60 秒无返回视为 kernel 超时；清理进程和设备资源后记录现象、Stage、TilingKey 和 `blockDim`。
+不新增逐次修复记录表；验收记录保留本次任务最后一次验证结果及证据，已有版本对照、候选实验和必要的失败交接证据按各阶段要求保留。
 
 始终使用中文交流。

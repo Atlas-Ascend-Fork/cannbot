@@ -3,7 +3,7 @@
 // See script/LICENSE for the full license text.
 
 import assert from "node:assert/strict";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -15,8 +15,11 @@ const packageRoot = resolve(import.meta.dirname, "..");
 const repositoryRoot = resolve(packageRoot, "..");
 const pluginId = "catlass-op-generator";
 const pluginPath = join("plugins-official", pluginId);
-const names = ["interface", "reference", "design", "develop", "test", "knowledge"].map((part) => `catlass-cpp-${part}`).concat("npu-arch");
-const knowledgeFiles = ["knowledge/ops/catlass/index.md", "knowledge/ops/catlass/apis/block_mmad.md"];
+const names = ["interface", "reference", "design", "develop", "test", "perf-tune"].map((part) => `catlass-op-${part}`).concat("npu-arch");
+const knowledgeFiles = [
+  "knowledge/ops/catlass/index.md",
+  "knowledge/ops/catlass/operators/index.md",
+];
 const sandboxes = new Set();
 test.afterEach(() => {
   for (const path of sandboxes) rmSync(path, { recursive: true, force: true });
@@ -111,6 +114,11 @@ for (const packaged of [false, true]) {
       const result = install(f, tool);
       assert.equal(result.status, 0, result.stderr || result.stdout);
       assert.match(result.stdout, /skills: 7/);
+      const instructions = readFileSync(join(f.target, tool === "claude" ? "CLAUDE.md" : "AGENTS.md"), "utf8");
+      const stateGuide = `.cannbot/plugins/${pluginId}/state_updates.md`;
+      assert.ok(instructions.includes(`](${stateGuide})`));
+      assert.ok(instructions.includes(`](${stateGuide}#作用域与版本)`));
+      assert.deepEqual(readFileSync(join(f.target, stateGuide)), readFileSync(join(f.plugin, "state_updates.md")));
       const skillDir = join(f.target, tool === "opencode" || tool === "codex" ? ".agents" : `.${tool}`, "skills");
       for (const name of names) {
         const original = join(f.repos["cannbot-skills"], "ops", name, "SKILL.md");
@@ -186,4 +194,35 @@ test("failed CATLASS reinstall preserves existing instructions and Skill links",
   assert.notEqual(result.status, 0);
   assert.deepEqual(readFileSync(join(f.target, "CLAUDE.md")), instructions);
   assert.equal(realpathSync(join(f.target, ".claude", "skills", names[0])), skill);
+});
+
+
+test("CATLASS replaces a copied Skill directory with a symlink instead of failing", () => {
+  const f = fixture();
+  assert.equal(install(f).status, 0);
+  const destination = join(f.target, ".claude", "skills", names[0]);
+  rmSync(destination, { force: true });
+  mkdirSync(destination, { recursive: true });
+  writeFileSync(join(destination, "SKILL.md"), `---\nname: ${names[0]}\ndescription: copied install\n---\n`);
+  const result = install(f);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.equal(lstatSync(destination).isSymbolicLink(), true);
+  const backups = readdirSync(join(f.target, ".claude", "skills"))
+    .filter((name) => name.startsWith(`${names[0]}.backup-`));
+  assert.equal(backups.length, 1);
+});
+
+test("failed CATLASS reinstall restores the shared Skills revision", () => {
+  const f = fixture();
+  assert.equal(install(f).status, 0);
+  const shared = join(f.source, "vendor", "cannbot-skills");
+  const before = git(shared, "rev-parse", "HEAD");
+  writeFileSync(join(f.repos["cannbot-skills"], "ops", names[0], "SKILL.md"),
+    `---\nname: ${names[0]}\ndescription: updated fixture\n---\n# Updated body\n`);
+  commit(f.repos["cannbot-skills"]);
+  rmSync(checkout(f, "cannbot-knowledge"), { recursive: true });
+  mkdirSync(checkout(f, "cannbot-knowledge"));
+  const result = install(f);
+  assert.notEqual(result.status, 0);
+  assert.equal(git(shared, "rev-parse", "HEAD"), before);
 });

@@ -204,13 +204,19 @@ function instructionMarkers(pluginName) {
   };
 }
 
-function installSkill(source, destination, mode) {
+function installSkill(source, destination, mode, options = {}) {
   if (mode === "symlink") {
     if (pathExists(destination)) {
       if (!lstatSync(destination).isSymbolicLink()) {
-        fail(`Skill destination already exists and is not a symlink: ${destination}`);
+        if (!options.takeoverCopied) {
+          fail(`Skill destination already exists and is not a symlink: ${destination}`);
+        }
+        const backup = `${destination}.backup-${Date.now()}`;
+        renameSync(destination, backup);
+        console.warn(`cannbot: moved copied Skill aside before linking: ${destination} -> ${backup}`);
+      } else {
+        rmSync(destination, { force: true });
       }
-      rmSync(destination, { force: true });
     }
     const linkTarget = process.platform === "win32"
       ? resolve(source)
@@ -241,7 +247,7 @@ function installPluginAssets(pluginDir, plugin, target, sourceDefinition, skillR
   }
   const canonicalDestination = resolve(realpathSync(existing), ...missing);
   const sources = [];
-  for (const name of ["workflows", "scripts", "agents", "hooks", "config.json", "framework", "quickstart.md", "LICENSE", "SKILLS_LICENSE"]) {
+  for (const name of ["workflows", "scripts", "agents", "hooks", "config.json", "framework", "quickstart.md", "state_updates.md", "LICENSE", "SKILLS_LICENSE"]) {
     let source = join(pluginDir, name);
     if (name === "SKILLS_LICENSE" && sharedSkills) {
       source = join(sharedSkills.root, "LICENSE");
@@ -297,6 +303,8 @@ function rewritePluginReferences(markdown, assets, skillRewrites) {
   return rewritten
     .replaceAll("../workflows/", "workflows/")
     .replaceAll("workflows/", `${assets.relativeRoot}/workflows/`)
+    .replace(/\]\((?:\.\/)?(state_updates\.md(?:#[^\s)]*)?)\)/g,
+      (_, document) => `](${assets.relativeRoot}/${document})`)
     .replace(/\]\((?:\.\/)?agents\/([^\s)]+\.md(?:#[^\s)]*)?)\)/g,
       (_, agent) => `](${assets.relativeRoot}/agents/${agent})`);
 }
@@ -691,17 +699,18 @@ function prepareSharedDependency(dependency, dependencyRoot, skills, target) {
 
 function provisionDependencies(pluginDir, plugin, target, skills) {
   const definitionPath = join(pluginDir, "plugin-install.json");
-  if (!existsSync(definitionPath)) return [];
+  if (!existsSync(definitionPath)) return { installed: [], pendingCleaners: [] };
   const definition = readJson(definitionPath);
   const dependencies = Array.isArray(definition.dependencies) ? definition.dependencies : [];
   if (process.env.CANNBOT_SKIP_DEPENDENCY_REPOS === "1") {
     if (dependencies.length) console.log("Skipping dependency repositories (CANNBOT_SKIP_DEPENDENCY_REPOS=1)");
-    return [];
+    return { installed: [], pendingCleaners: [] };
   }
 
   const dependencyRoot = join(target, ".cannbot", "dependencies", plugin.name);
   mkdirSync(dependencyRoot, { recursive: true });
   const installed = [];
+  const pendingCleaners = [];
   for (const dependency of dependencies) {
     if (!dependency?.name || !dependency?.repository || /[\\/]/.test(dependency.name)) {
       fail(`invalid dependency in ${definitionPath}`);
@@ -760,8 +769,12 @@ function provisionDependencies(pluginDir, plugin, target, skills) {
         fail(`required dependency ${dependency.name} is missing required file: ${requiredPath}`);
       }
     }
-    if (!shared && !linked) {
-      runMarkdownCleaner(dependency, skills, destination, target);
+    if (!shared && !linked && dependency.cleanMarkdownWithSkill) {
+      if (!skills) {
+        pendingCleaners.push({ dependency, destination });
+      } else {
+        runMarkdownCleaner(dependency, skills, destination, target);
+      }
     }
     if (exposedPath) exposeDependency(destination, exposedPath);
     installed.push({
@@ -771,7 +784,13 @@ function provisionDependencies(pluginDir, plugin, target, skills) {
       path: join(".cannbot", "dependencies", plugin.name, dependency.name),
     });
   }
-  return installed;
+  return { installed, pendingCleaners };
+}
+
+function applyDependencyCleaners(pending, skills, target) {
+  for (const entry of pending ?? []) {
+    runMarkdownCleaner(entry.dependency, skills, entry.destination, target);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1352,6 +1371,8 @@ async function install(options, initializing = [], skipInitializer = false) {
       || (existsSync(assetRoot) && isWithin(realpathSync(assetRoot), realpathSync(pluginDir)))) {
     fail(`plugin source is inside its assets destination: ${pluginDir}`);
   }
+  // 依赖仓库先于共享 Skills 切换完成校验：失败时不能把已安装链接指向被替换的版本。
+  const preProvisioned = provisionDependencies(pluginDir, plugin, options.target, null);
   const sharedSkills = prepareSharedSkills(sourceRepositoryRoot, sourceDefinition, options.skills);
   mkdirSync(options.target, { recursive: true });
   const skillInstallMode = sourceDefinition?.skillInstallMode ?? "copy";
@@ -1383,14 +1404,17 @@ async function install(options, initializing = [], skipInitializer = false) {
   }
   // Prerequisite plugins can add their own catalogue entries during initialization.
   const codexMarketplace = options.tool === "codex" && registerNative ? loadCodexMarketplace() : null;
-  // Resolve required repositories before replacing any live Skills or instructions.
-  const provisioned = provisionDependencies(pluginDir, plugin, options.target, resolvedSkills);
+  // 依赖仓库已在共享 Skills 切换前校验通过；这里补做需要 Skill 源码的 Markdown 清理。
+  applyDependencyCleaners(preProvisioned.pendingCleaners, resolvedSkills, options.target);
+  const provisioned = preProvisioned.installed;
   const skillsDir = toolSkillsDir(options.target, options.tool);
   mkdirSync(skillsDir, { recursive: true });
   const installedSkills = [];
   for (const skill of resolvedSkills) {
     const destination = join(skillsDir, skill.name);
-    installSkill(skill.source, destination, skillInstallMode);
+    installSkill(skill.source, destination, skillInstallMode, {
+      takeoverCopied: Boolean(sourceDefinition?.takeoverCopiedSkills),
+    });
     installedSkills.push(destination);
   }
 
