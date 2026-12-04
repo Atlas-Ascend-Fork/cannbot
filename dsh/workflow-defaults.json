@@ -11,6 +11,7 @@
       "id": "ops-direct-invoke",
       "title": "算子开发工作流",
       "package": "@cannbot-plugin/workflow-ops-direct-invoke",
+      "minimumInitializationVersion": "1.0.2",
       "default": true
     },
     {

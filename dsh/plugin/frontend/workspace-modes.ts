@@ -10,6 +10,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { CANNBOT_WORKSPACES_PATH, type CANNBotWorkspace, type CANNBotSession, type CANNBotWorkspaceOperation, type CANNBotOperationResult } from '../contracts/workspace-mode-types.ts'
+import { createWorkflowInitialization } from './workflow-initialization.ts'
 import { announceEmbedded } from './embedded-navigation.ts'
 import { createWorkbenchState, type WorkbenchState } from './workbench-state.ts'
 
@@ -50,6 +51,7 @@ export function createWorkspaceModes(ctx: Context, edition: 'client' | 'server' 
   }
   let state: ModeSnapshot = { mode: allowModeSwitch && preference.mode === 'deepseek' ? 'deepseek' : 'cannbot', workspaces: [], sessions: [], ready: false, error: '', navigationError: '', creating: false, selectedWorkspaceId: preference.workspace || '', serverId: '', list: 'projects', activeSessionId: '', restoringSession: embedded && !createRequested && !!(params.get('cannSession') || params.get('cannWorkspace')) }
   const listeners = new Set<() => void>(), drafts = new Map<string, Partial<WorkbenchState>>()
+  const initialization = createWorkflowInitialization(ctx.layout)
   const workbench = createWorkbenchState()
   workbench.set({ workflow: '' })
   const pages: Record<ProductMode, Page> = { deepseek: { panel: null }, cannbot: { panel: CANNBOT_HOME } }
@@ -213,7 +215,7 @@ export function createWorkspaceModes(ctx: Context, edition: 'client' | 'server' 
     } finally { switching = false; capture() }
   }
   const api = {
-    embedded, workbench, getSnapshot: () => state,
+    embedded, workbench, initialization, getSnapshot: () => state,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener) } },
     refresh, refreshAfterOperation, selectWorkspace, setMode, openSession,
     async operate(operation: CANNBotWorkspaceOperation): Promise<CANNBotOperationResult> {
@@ -305,7 +307,7 @@ export function createWorkspaceModes(ctx: Context, edition: 'client' | 'server' 
       })()
       return () => { unlisten(); unpanel(); api.dispose() }
     },
-    dispose() { if (lifetime.signal.aborted) return; lifetime.abort(); clearTimeout(timer); workbench.dispose(); listeners.clear() },
+    dispose() { if (lifetime.signal.aborted) return; lifetime.abort(); clearTimeout(timer); initialization.dispose(); workbench.dispose(); listeners.clear() },
   }
   return api
 }

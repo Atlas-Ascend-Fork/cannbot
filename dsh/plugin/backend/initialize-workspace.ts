@@ -26,7 +26,7 @@ export async function initializeBeforeLaunch(directory: string, workflow: string
   const unavailable = async (): Promise<never> => { throw new Error('Host is not running') }
   const modes = new WorkspaceModes(join(content.root, 'workspace-modes'), {
     available: id => content.getSource().catalog.plugins.some(item => item.id === id),
-    prepare: (cwd, id) => content.prepare(cwd, id), createWorkspace: unavailable, listWorkspaces: unavailable, readSession: unavailable,
+    prepare: (cwd, id) => content.prepare(cwd, id, { forCreation: true }), createWorkspace: unavailable, listWorkspaces: unavailable, readSession: unavailable,
   })
   content.setPreparationGuard((cwd, id, run) => modes.withPreparation(cwd, id, run))
   await modes.prepareBeforeLaunch(path, workflow)

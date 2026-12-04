@@ -274,7 +274,7 @@ export function createManager(deps = {}) {
       const deployed = await (deps.deployPackage || deployCurrentPackage)({
         server, binary: sshBin, profile: config.profile, registry: config.registry,
         remotePort: config.remotePort, ascendEnv: parsed.ascendEnv, exec: execute,
-        progress: message => emit({ phase: 'deploy', level: 'info', message }),
+        progress: (message, level = 'info') => emit({ phase: 'deploy', level, message }),
       })
       assertActive()
       parsed = { ...parsed, ...deployed, dshVersion: deployed.dshVersion || parsed.dshVersion, ascendEnv: deployed.ascendEnv || parsed.ascendEnv }

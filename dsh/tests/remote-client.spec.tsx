@@ -350,6 +350,10 @@ describe('embedded remote navigation', () => {
       f.client.dispose()
       return { flag: stream[0].searchParams.get('syncLogin'), asked: prompt.mock.calls.length }
     }
+    const legacyKey = 'cannbot.ssh.model-login.v1.' + JSON.stringify(['dev', 'DevEnv950', 'legacy', '', '22', ''])
+    localStorage.setItem(legacyKey, '1')
+    expect(await connect('legacy', false)).toEqual({ flag: '0', asked: 1 })
+    expect(await connect('legacy', true)).toEqual({ flag: '0', asked: 0 })
     expect(await connect('host-one', true)).toEqual({ flag: '1', asked: 1 })
     expect(await connect('host-one', false)).toEqual({ flag: '1', asked: 0 })
     expect(await connect('host-two', false)).toEqual({ flag: '0', asked: 1 })
@@ -555,22 +559,37 @@ describe('embedded remote navigation', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it('shows the SSH destination and lets the user opt out before saving it', async () => {
+  it.each([false, true])('sends the checkbox choice on save and reconnect, with opt-in %s', async (optIn) => {
     const f = fixture(); await waitFor(() => expect(f.client.getSnapshot().servers).toHaveLength(1))
-    const added = { ...f.server, id: 'new', alias: 'worker' }
-    f.fetcher.mockImplementation(async (_address, init) => Response.json(init?.method === 'POST' ? { ok: true, server: added } : { servers: [f.server, added] }))
+    const added = { ...f.server, id: 'new', alias: 'worker', connected: false }
+    const syncFlags: (string | null)[] = []
+    f.fetcher.mockImplementation(async (url, init) => {
+      if (url.pathname.endsWith('/connect-stream')) {
+        syncFlags.push(url.searchParams.get('syncLogin'))
+        added.connected = true
+        return new Response('data: ' + JSON.stringify({ phase: 'done', ok: true, url: added.url }) + '\n\n')
+      }
+      if (url.pathname.endsWith('/disconnect')) { added.connected = false; return Response.json({ ok: true }) }
+      return Response.json(init?.method === 'POST' ? { ok: true, server: added } : { servers: [f.server, added] })
+    })
     render(f.slots.get('cannbot-add-server')!()); act(() => f.client.showConnections())
     expect(screen.getByRole('tab', { name: '填写连接信息' }).getAttribute('aria-selected')).toBe('true')
     expect((screen.getByLabelText('端口') as HTMLInputElement).value).toBe('22')
-    expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(true)
-    fireEvent.click(screen.getByRole('checkbox'))
+    const checkbox = screen.getByRole('checkbox', { name: '将本机模型账号授权同步至此服务器' }) as HTMLInputElement
+    expect(checkbox.checked).toBe(false)
+    expect(document.getElementById(checkbox.getAttribute('aria-describedby')!)?.textContent).toContain('管理员可能使用您的账号额度')
+    if (optIn) fireEvent.click(checkbox)
     fireEvent.change(screen.getByLabelText('服务器地址'), { target: { value: '10.0.0.2' } })
     fireEvent.change(screen.getByLabelText('用户名'), { target: { value: 'worker' } })
     fireEvent.click(screen.getByRole('button', { name: '保存并连接' }))
     await waitFor(() => expect(f.client.getSnapshot().target).toEqual({ serverId: 'new' }))
     const save = f.fetcher.mock.calls.find(([, init]) => init?.method === 'POST')!
     expect(JSON.parse(save[1]!.body as string)).toEqual({ connection: { hostName: '10.0.0.2', user: 'worker', port: '22', identityFile: '', proxyJump: '' } })
-    expect(f.client.getSnapshot().syncLogin).toBe(false)
+    await act(async () => { await f.client.disconnect('new'); await f.client.connect('new') })
+    expect(syncFlags).toEqual(optIn ? ['1', '1'] : ['0', '0'])
+    expect(window.confirm).not.toHaveBeenCalled()
+    act(() => f.client.showConnections())
+    expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(false)
   })
 
   it('returns an added server to workspace creation and connects without navigating away', async () => {

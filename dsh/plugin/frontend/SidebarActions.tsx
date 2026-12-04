@@ -13,7 +13,7 @@ import {
   IconQueueOutlineRegular, IconSlidersTwoOutlineRegular, IconTrashOutlineRegular, IconUnarchiveOutlineRegular, Menu, MenuItemButton, Modal, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { CANNBotWorkspaceOperation } from '../contracts/workspace-mode-types.ts'
-import { InitializationDialog } from './InitializationDialog.tsx'
+import type { WorkflowInitialization } from './workflow-initialization.ts'
 import { WORKFLOWS } from '../contracts/workflows.ts'
 import { zh } from './locales.ts'
 
@@ -107,24 +107,34 @@ export function ConfirmAction({ title, description, action, pending, confirm, cl
   </Modal>
 }
 
-export function WorkspaceActions({ workspace, allWorkspaces, run, disabled, readback, endpoint, platform }: { workspace: SidebarWorkspace; allWorkspaces: readonly Pick<SidebarWorkspace, 'workspaceId' | 'title'>[]; run: SidebarOperation; disabled?: boolean; readback?: SidebarReadback; endpoint?: string; platform?: string }) {
+export function WorkspaceActions({ initialization, openWorkspace, workspace, allWorkspaces, run, disabled, readback, endpoint, platform }: { initialization: WorkflowInitialization; openWorkspace(): void; workspace: SidebarWorkspace; allWorkspaces: readonly Pick<SidebarWorkspace, 'workspaceId' | 'title'>[]; run: SidebarOperation; disabled?: boolean; readback?: SidebarReadback; endpoint?: string; platform?: string }) {
   const [dialog, setDialog] = useState<'rename' | 'remove' | 'workflow' | null>(null)
   return <><MoreMenu label={`${workspace.title}的工作区操作`} disabled={disabled}>{close => <>
     <MenuItemButton icon={<IconEditOutlineRegular size={16} />} onSelect={() => { close(); setDialog('rename') }}>重命名</MenuItemButton>
     {workspace.pluginId && <MenuItemButton icon={<IconSlidersTwoOutlineRegular size={16} />} onSelect={() => { close(); setDialog('workflow') }}>切换工作流</MenuItemButton>}
     <MenuItemButton danger icon={<IconTrashOutlineRegular size={16} />} onSelect={() => { close(); setDialog('remove') }}>删除工作区</MenuItemButton>
   </>}</MoreMenu>
-    {dialog === 'workflow' && <SwitchWorkflow workspace={workspace} endpoint={endpoint} platform={platform} close={() => setDialog(null)} readback={readback} />}
+    {dialog === 'workflow' && <SwitchWorkflow initialization={initialization} openWorkspace={openWorkspace} workspace={workspace} endpoint={endpoint} platform={platform} close={() => setDialog(null)} readback={readback} />}
     {workspace && dialog === 'rename' && <RenameDialog title="重命名工作区" field="工作区名称" initial={workspace.title} readback={readback} validate={title => title && allWorkspaces.some(item => item.workspaceId !== workspace.workspaceId && item.title === title) ? `已存在名为“${title}”的工作区。` : undefined} close={() => setDialog(null)} save={title => run({ action: 'rename-workspace', workspaceId: workspace.workspaceId, title })} />}
     {workspace && dialog === 'remove' && <ConfirmAction title="删除工作区" description={`将把“${workspace.title}”从工作区列表中移除。文件夹与会话记录会保留，其会话不再显示在 CANNBot 列表中。`} action="删除工作区" pending="正在移除工作区…" readback={readback} close={() => setDialog(null)} confirm={() => run({ action: 'remove-workspace', workspaceId: workspace.workspaceId })} />}
   </>
 }
 
-function SwitchWorkflow({ workspace, endpoint, platform, close, readback }: { workspace: SidebarWorkspace; endpoint?: string; platform?: string; close(): void; readback?: SidebarReadback }) {
+function SwitchWorkflow({ initialization, openWorkspace, workspace, endpoint, platform, close, readback }: { initialization: WorkflowInitialization; openWorkspace(): void; workspace: SidebarWorkspace; endpoint?: string; platform?: string; close(): void; readback?: SidebarReadback }) {
   const [pluginId, setPluginId] = useState(''), [running, setRunning] = useState(false), [error, setError] = useState(''), [committed, setCommitted] = useState(false)
-  const refresh = async () => { try { await readback?.refresh(); close() } catch { setRunning(false); setError('工作流已切换，列表刷新失败。请刷新列表，无需再次切换。') } }
-  if (running) return <InitializationDialog endpoint={endpoint} operation={{ action: 'switch-workflow', workspaceId: workspace.workspaceId, pluginId }} close={() => setRunning(false)} complete={() => { setCommitted(true); void refresh() }} />
-  return <Modal open closeLabel="关闭" title="切换工作流" description="同一工作区只能激活一个工作流。切换成功后，之前的会话永久冻结为只读；即使切回原工作流，也需新建会话。项目代码保留。" onClose={close} footer={<><Button variant="outline" onClick={close}>取消</Button><Button variant="outline" disabled={!committed && (!pluginId || pluginId === workspace.pluginId)} onClick={() => committed ? void refresh() : setRunning(true)}>{committed ? '刷新列表' : '切换并冻结旧会话'}</Button></>}>
+  const refresh = async () => { try { await readback?.refresh(); close(); openWorkspace() } catch { setRunning(false); setError('工作流已切换，列表刷新失败。请刷新列表，无需再次切换。') } }
+  const switchWorkflow = async () => {
+    setRunning(true); setError('')
+    try {
+      await initialization.run({ action: 'switch-workflow', workspaceId: workspace.workspaceId, pluginId }, endpoint)
+      setCommitted(true); await refresh()
+    } catch (reason) {
+      if (reason instanceof Error && reason.name === 'AbortError') close()
+      else setError((reason as Error).message)
+    } finally { setRunning(false) }
+  }
+  if (running) return null
+  return <Modal open closeLabel="关闭" title="切换工作流" description="同一工作区只能激活一个工作流。切换成功后，之前的会话永久冻结为只读；即使切回原工作流，也需新建会话。项目代码保留。" onClose={close} footer={<><Button variant="outline" onClick={close}>取消</Button><Button variant="outline" disabled={!committed && (!pluginId || pluginId === workspace.pluginId)} onClick={() => committed ? void refresh() : void switchWorkflow()}>{committed ? '刷新列表' : '切换并冻结旧会话'}</Button></>}>
     <label className="cb-create-field">工作流<select aria-label="工作流" value={pluginId} disabled={committed} onChange={event => setPluginId(event.target.value)}><option value="" disabled>选择一个工作流</option><option value="general">空白工作区：不安装工作流</option>{WORKFLOWS.map(flow => <option key={flow.id} value={flow.id} disabled={!endpoint && platform !== 'linux'}>{flow.id}：{zh[flow.description]}</option>)}</select></label>
     {!endpoint && platform !== 'linux' && <p>工作流需要 Linux 环境，Windows 和 macOS 本机只支持空白工作区。</p>}
     {error && <p role="alert">{error}</p>}

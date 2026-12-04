@@ -30,12 +30,19 @@ test('interactive jobs deduplicate starts and input, preserve output and only fi
 })
 test('terminal cancellation waits for owned process cleanup before job settles', async () => {
   let exit, cleaned = false
+  const sizes = []
   const jobs = new InitializationJobs(async () => runInitializationTerminal(async () => ({
+    resize: async (cols, rows) => { sizes.push([cols, rows]) },
     output: new PassThrough(), done: new Promise(resolve => { exit = resolve }), write: async () => {},
     terminate: async () => { await turn(); cleaned = true; exit({ exitCode: null, signal: 'SIGTERM' }) },
   }), ['node', 'questionnaire'], '/tmp', initializationIO.getStore()))
   const job = await jobs.handle({ action: 'start-initialization', requestId: randomUUID(), operation: { action: 'switch-workflow', workspaceId: 'W', pluginId: 'general' } })
-  await turn(); await jobs.handle({ action: 'cancel-initialization', jobId: job.jobId, offset: 0 })
+  await turn()
+  const size = initializationRequest({ ...status(job.jobId), cols: 120, rows: 42 })
+  await jobs.handle(size); await jobs.handle(size)
+  assert.deepEqual(sizes, [[120, 42]])
+  assert.equal(initializationRequest({ ...size, cols: 0 }), undefined)
+  await jobs.handle({ action: 'cancel-initialization', jobId: job.jobId, offset: 0 })
   let value
   for (let n = 0; n < 10; n++) { await turn(); value = await jobs.handle(status(job.jobId)); if (value.phase !== 'running') break }
   assert.equal(value.phase, 'error'); assert.equal(cleaned, true); assert.match(value.message, /取消/)

@@ -12,8 +12,7 @@
 | `docs/guide-sources.yaml` | 安装指南和工作流文档的原文映射 |
 | `sidebar.yaml` | 首页「开发者文档」和各文档页共用的工作流导航 |
 | `home/nav.yaml` | 首页第二行 tab 的站内锚点 |
-| `home/download.yaml` | 本地部署的文案、平台和架构按钮的显示顺序 |
-| `home/installer-links.yaml` | 整包下载的实际地址，按操作系统和架构填写 |
+| `home/download.yaml` | 本地部署文案、安装指南入口、平台图标和插件安装配置 |
 | `home/agent.yaml` | 首屏 Agent 回放、预设问题、播放状态 |
 | `home/hero.yaml` | 首屏（#hero）：主标题、导语、按钮，以及「分类 → 工作流 → 客户端」三层选择面板与安装命令 |
 | `home/repos.yaml` | 开源生态（#repo-catalog）的仓库卡片，以及加入生态（#repos）的入口 |
@@ -69,21 +68,7 @@ legal:
 
 ### `home/download.yaml` — 本地部署
 
-`install.platforms` 的每一项显示一个操作系统标题；其下的 `packages` 按配置顺序显示各架构的下载入口。
-
-```yaml
-install:
-  platforms:
-    - icon: windows
-      label: Windows 版
-      packages:
-        - { arch: x64 }
-        - { arch: ARM64 }
-```
-
-`arch` 是架构标识，也用作默认按钮文字。可用 `label` 自定义文字，例如给 Mac 的 ARM64 包显示「Apple 芯片」。
-
-发布安装包时，只需编辑 [home/installer-links.yaml](home/installer-links.yaml)。在平台（`icon`）下找到对应的 `arch`，把空字符串换成完整 HTTPS 下载地址或以 `/` 开头的站内文件路径。站点下次构建后，对应按钮即可下载。留空的架构仍显示为不可点击的按钮。
+在 `install` 中维护安装区文案、指南入口、平台图标和插件安装配置。整包下载按钮和安装包由 [CANNBot-Portal](https://gitcode.com/business-tpl/CANNBot-Portal) 维护。更新 Windows x64 安装包时，在门户仓替换 `public/downloads/CANNBot-DSH-Setup.exe`。
 
 ### 首屏回放与首页素材
 
@@ -94,7 +79,7 @@ install:
 | `static/replay/` | 原生回放提供下载的验证日志和状态文件 |
 | `static/img/` | 品牌标志、GitCode 图标和平台图标 |
 | `chrome.yaml` | 品牌、账户按钮、页脚链接、版权和法律条目 |
-| `home/download.yaml` 的 `install` | 安装区标题、按钮、平台和命令面板标签 |
+| `home/download.yaml` 的 `install` | 安装区标题、指南入口、平台图标和命令面板标签 |
 | `home/repos.yaml` 的 `actions` | 生态区入口；源码按钮的名称和链接与顶栏共用 |
 
 `static/` 内的素材以 `/portal/` 为站内路径前缀。框架负责排版与播放，案例在访客浏览器中运行。

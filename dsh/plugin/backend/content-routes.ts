@@ -34,6 +34,10 @@ export function registerContentRoutes(ctx: Context, content: ContentManager, mod
           const body = await request.json() as { action?: string; id?: string; sessionId?: string; version?: string }
           if (body.version !== undefined && (typeof body.version !== 'string' || !validVersion(body.version))) return Response.json({ error: 'invalid-version' }, { status: 400 })
           if (body.action === 'check') { void content.check().catch(() => {}); return Response.json({ started: true }, { status: 202 }) }
+          if (body.action === 'sync-on-connect') {
+            void content.syncOnConnect().catch(() => {}) // Failure is retained in content status.
+            return Response.json({ started: true }, { status: 202 })
+          }
           if (body.action === 'sync') { void content.sync().catch(() => {}); return Response.json({ started: true }, { status: 202 }) }
           if (body.action === 'update' && typeof body.id === 'string') { void content.sync(body.id, body.version).catch(() => {}); return Response.json({ started: true }, { status: 202 }) }
           if (body.action === 'rollback' && typeof body.id === 'string') { await content.rollback(body.id); return Response.json({ restored: true }) }
@@ -49,6 +53,6 @@ export function registerContentRoutes(ctx: Context, content: ContentManager, mod
       },
     })
     // Baseline packages are mandatory npm dependencies and ready before apply completes.
-    // Downloading newer resources is an explicit action in workflow management.
+    // SSH deployment also checks for newer workflow packages on reconnect.
   })
 }

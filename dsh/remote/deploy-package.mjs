@@ -125,19 +125,36 @@ export function preinstalledArchive(home, userHome, version, buildId) {
   return cachedArchive(join(userHome, '.local/share/cannbot/releases', buildId, 'server.tgz'))
 }
 
-export async function readyServer(port, token, version, buildId, fetcher = fetch) {
+export async function pairedServerCookie(port, token, version, buildId, fetcher = fetch) {
   const origin = 'http://127.0.0.1:' + port
   try {
     const signal = AbortSignal.timeout(2000)
     const handshake = await fetcher(origin + '/?token=' + encodeURIComponent(token), { redirect: 'manual', signal })
     const cookies = handshake.headers.getSetCookie().map(cookie => cookie.split(';', 1)[0]).join('; ')
     await handshake.body?.cancel()
-    if (handshake.status !== 303 || !cookies) return false
+    if (handshake.status !== 303 || !cookies) return null
     const response = await fetcher(origin + '/api/cannbot-dsh/server', { headers: { cookie: cookies }, redirect: 'error', signal })
-    if (!response.ok) { await response.body?.cancel(); return false }
+    if (!response.ok) { await response.body?.cancel(); return null }
     const actual = await response.json()
-    return actual.edition === 'server' && actual.buildId === buildId && actual.version === version
-  } catch { return false }
+    return actual.edition === 'server' && actual.buildId === buildId && actual.version === version ? cookies : null
+  } catch { return null }
+}
+
+// Use the authenticated loopback session for exactly the build we just checked.
+// Slow downloads keep running in the Host, without blocking the SSH connection.
+export async function syncOnConnect(port, cookie, fetcher = fetch, progress = console.log) {
+  progress('CANNBOT_STEP=正在检查远端工作流更新')
+  const signal = AbortSignal.timeout(10000)
+  try {
+    const response = await fetcher('http://127.0.0.1:' + port + '/api/cannbot-dsh/content', {
+      method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ action: 'sync-on-connect' }), redirect: 'error', signal,
+    })
+    if (response.status === 202 && (await response.json()).started === true) {
+      progress('CANNBOT_STEP=已开始在后台检查远端工作流，可在工作流管理中查看进度'); return
+    }
+    await response.body?.cancel().catch(() => {})
+  } catch { /* Only fixed status text may go into the connection log. */ }
+  progress('CANNBOT_WARNING=未能确认远端工作流更新，请在工作流管理中检查；可继续使用已安装版本')
 }
 
 export async function availablePort(preferred, busy = portBusy) {
@@ -235,14 +252,16 @@ export async function runDeployment(args = process.argv.slice(1)) {
       }
       if (!identity) fail('Unable to verify the started DSH Web process; check its log before retrying')
     }
-    let token = '', ready = false
+    let token = '', cookie = null
     for (let attempt = 0; attempt < 120; attempt++) {
       const matches = existsSync(log) ? [...readFileSync(log, 'utf8').matchAll(/token=([A-Za-z0-9._-]+)/g)] : []
       token = matches.at(-1)?.[1] || ''
-      if (token && await readyServer(port, token, version, buildId)) { ready = true; break }
+      if (token) cookie = await pairedServerCookie(port, token, version, buildId)
+      if (cookie) break
       await sleep(500)
     }
-    if (!ready) fail('The matching CANNBot Server did not become ready; inspect the DSH startup log and reconnect')
+    if (!cookie) fail('The matching CANNBot Server did not become ready; inspect the DSH startup log and reconnect')
+    await syncOnConnect(port, cookie)
     console.log('CANNBOT_REMOTE_PORT=' + port)
     console.log('CANNBOT_WEB_LOG=' + log)
     console.log('CANNBOT_TOKEN=' + token)

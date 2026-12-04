@@ -10,17 +10,19 @@
 
 // @vitest-environment node
 import { expect, it } from 'vitest'
+import { registerContentRoutes } from '../plugin/backend/content-routes.ts'
+import { syncOnConnect } from '../remote/deploy-package.mjs'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { resolve, join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { ContentManager, withContentLock } from '../plugin/backend/content-manager.ts'
 import { CATALOG_PACKAGE, WORKFLOW_SCOPE, REGISTRY, MIRROR, type NpmFetcher, type PackageManifest } from '../plugin/backend/npm-workflows.ts'
-function fixture() {
+function fixture(minimum?: string) {
   mkdirSync('.acceptance-workflow-tests', { recursive: true })
   const root = mkdtempSync(resolve('.acceptance-workflow-tests/npm-')), workspace = join(root, 'workspace')
   mkdirSync(workspace)
   const entries = ['flow-a', 'flow-b'].map(id => ({ id, title: id, package: WORKFLOW_SCOPE + id, default: true }))
-  const defaults = join(root, 'defaults.json'); writeFileSync(defaults, JSON.stringify({ workflows: entries }))
+  const defaults = join(root, 'defaults.json'); writeFileSync(defaults, JSON.stringify({ workflows: entries.map(entry => entry.id === 'flow-a' ? { ...entry, minimumInitializationVersion: minimum } : entry) }))
   const latest = new Map<string, string>(), packages = new Map<string, { manifest: PackageManifest; directory: string }>()
   const extracted: string[] = []
   let bad = '', offline = false, catalogVersion = '1.0.0'
@@ -86,6 +88,33 @@ it('preserves independently updated and rolled-back versions when npm dependenci
   expect(f.manager.getStatus().workflows?.[0].version).toBe('1.1.0')
   await f.manager.rollback('flow-a'); await f.manager.installDependencies(f.catalogFile, f.resolveDependency)
   expect(f.manager.getStatus().workflows?.[0]).toMatchObject({ version: '1.0.0', pinned: true })
+})
+it('upgrades only the selected obsolete initializer before creating or switching a workspace', async () => {
+  for (const switching of [false, true]) {
+    const f = fixture('1.0.2'); await f.manager.installDependencies(f.catalogFile, f.resolveDependency)
+    f.add('flow-a', '1.0.2'); f.add('flow-b', '1.2.0')
+    const calls: string[] = [], manifest = f.fetcher.manifest.bind(f.fetcher)
+    f.fetcher.manifest = (spec, options) => { calls.push(spec); return manifest(spec, options) }
+    if (switching) await f.manager.switchWorkflow(f.workspace, 'general', 'flow-a', async () => {})
+    else await f.manager.prepare(f.workspace, 'flow-a', { forCreation: true })
+    expect(calls).toEqual([WORKFLOW_SCOPE + 'flow-a@1.0.2'])
+    expect(f.extracted).toEqual([WORKFLOW_SCOPE + 'flow-a@1.0.2'])
+    expect(readFileSync(join(f.workspace, 'init-count'), 'utf8')).toBe('1')
+    await f.manager.rollback('flow-a')
+    await expect(f.manager.prepare(f.workspace, 'flow-a', { forCreation: true })).rejects.toThrow('当前版本已锁定')
+    expect(f.manager.getStatus().workflows?.[0]).toMatchObject({version: '1.0.0', pinned: true})
+  }
+})
+it('prefers an already installed compatible package offline and never runs an obsolete fallback', async () => {
+  const f = fixture('1.0.2'); await f.manager.installDependencies(f.catalogFile, f.resolveDependency)
+  f.offline(); await expect(f.manager.prepare(f.workspace, 'flow-a', { forCreation: true })).rejects.toThrow('1.0.2')
+  expect(existsSync(join(f.workspace, 'init-count'))).toBe(false)
+  f.add('flow-a', '1.1.0')
+  await f.manager.installDependencies(f.catalogFile, name => name === WORKFLOW_SCOPE + 'flow-a'
+    ? join(f.root, 'fixtures/flow-a/1.1.0/package.json') : f.resolveDependency(name))
+  await f.manager.prepare(f.workspace, 'flow-a', { forCreation: true })
+  expect(f.manager.getStatus().workflows?.[0].version).toBe('1.1.0')
+  expect(f.extracted).toHaveLength(0)
 })
 it('fails activation when an npm-installed baseline is missing or invalid', async () => {
   const f = fixture()
@@ -155,6 +184,34 @@ it('discovers and installs updates to shipped workflows when a newer catalog inc
   await f.manager.sync('flow-a')
   expect(f.manager.getStatus().workflows?.map(item => [item.id, item.version])).toEqual([['flow-a', '1.1.0'], ['flow-b', '1.0.0']])
   expect(f.manager.getSource().catalog.plugins.map(item => item.id)).toEqual(['flow-a', 'flow-b'])
+})
+it('SSH reconnect updates unlocked workflows and a new workspace waits for the new initializer', async () => {
+  const f = fixture(); await f.manager.sync(); f.add('flow-a', '1.1.0'); await f.manager.sync('flow-a'); await f.manager.rollback('flow-a')
+  f.add('flow-b', '1.1.0'); const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
+  const extract = f.fetcher.extract.bind(f.fetcher)
+  f.fetcher.extract = async (...args) => { started.resolve(); await release.promise; return extract(...args) }
+  let fetchContent!: (req: Request) => Promise<Response>
+  registerContentRoutes({ inject(keys: string[], cb: Function) { if (keys.includes('connection')) cb({ connection: { fetch: { register(route: {fetch: typeof fetchContent}) { fetchContent = route.fetch } } } }) } } as never, f.manager)
+  const progress: string[] = []
+  const reconnect = () => syncOnConnect(17634, 'auth=fixture', (url: string, options: RequestInit) => {
+    expect(url).toBe('http://127.0.0.1:17634/api/cannbot-dsh/content'); expect(options.redirect).toBe('error')
+    const request = new Request(url, options); expect(request.headers.get('cookie')).toBe('auth=fixture'); return fetchContent(request)
+  }, (line: string) => progress.push(line))
+  await reconnect(); await started.promise
+  const prepare = f.manager.prepare(f.workspace, 'flow-b', { forCreation: true })
+  try {
+    await reconnect(); expect(progress.at(-1)).toMatch(/已开始在后台/)
+    expect(existsSync(join(f.workspace, 'init-count'))).toBe(false)
+  } finally { release.resolve() }
+  await prepare
+  const receipts = readdirSync(join(f.cache, 'initialized'), { recursive: true, encoding: 'utf8' }).filter(name => name.endsWith('flow-b.json'))
+  expect(receipts).toHaveLength(1)
+  expect(JSON.parse(readFileSync(join(f.cache, 'initialized', receipts[0]), 'utf8')).version).toBe('1.1.0')
+  expect(f.extracted.filter(item => item.endsWith('flow-b@1.1.0'))).toHaveLength(1)
+  expect(readFileSync(join(f.workspace, 'init-count'), 'utf8')).toBe('1')
+  expect(f.manager.getStatus().workflows?.map(item => [item.version, item.pinned])).toEqual([['1.0.0', true], ['1.1.0', false]])
+  f.offline(); await reconnect(); await expect(f.manager.syncOnConnect()).rejects.toThrow('Network unavailable')
+  expect(f.manager.getStatus().workflows?.[1].version).toBe('1.1.0')
 })
 it('uses cached workflows offline and notices another profile updating the cache', async () => {
   const f = fixture(); await f.manager.sync()

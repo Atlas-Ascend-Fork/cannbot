@@ -45,6 +45,7 @@ export class ContentManager {
   private descriptors = new Map<string, WorkflowDescriptor>()
   private pending?: Promise<void>
   private pendingKey?: string
+  private connectionSync?: Promise<void>
   private jobs = new Map<string, Promise<void>>()
   private terminalSpawner?: TerminalSpawner
   setTerminalSpawner(spawn?: TerminalSpawner) { this.terminalSpawner = spawn }
@@ -55,11 +56,17 @@ export class ContentManager {
   private registry = REGISTRY
   /** Workflows declared by the shipped defaults; registry catalogs may not reintroduce others. */
   private shipped: Set<string>
+  private minimumInitializationVersions = new Map<string, string>()
   private state: Pick<ContentStatus, 'phase' | 'message' | 'log'> = { phase: 'idle', message: '', log: '' }
   constructor(defaults: string, root = process.env.CANNBOT_DSH_WORKFLOW_ROOT ?? join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'cannbot-dsh-workflows'), fetcher: NpmFetcher = npmFetcher()) {
     this.fetcher = fetcher
     this.root = resolve(root)
-    const entries: WorkflowEntry[] = JSON.parse(readFileSync(defaults, 'utf8')).workflows.map(checkedEntry)
+    const defaultsList = JSON.parse(readFileSync(defaults, 'utf8')).workflows as (WorkflowEntry & { minimumInitializationVersion?: string })[]
+    const entries = defaultsList.map(checkedEntry)
+    for (const { id, minimumInitializationVersion: version } of defaultsList) if (version !== undefined) {
+      if (!validVersion(version)) throw new Error('Invalid minimum initialization version: ' + id)
+      this.minimumInitializationVersions.set(id, version)
+    }
     this.shipped = new Set(entries.map(item => item.id))
     this.index = { schemaVersion: 1, entries, records: {}, history: {}, pinned: [] }
     try { this.reload() } catch { /* Invalid cache never becomes active. */ }
@@ -194,11 +201,13 @@ export class ContentManager {
       for (const id of Object.keys(next.history)) if (!this.shipped.has(id)) delete next.history[id]
       next.pinned = next.pinned.filter(id => this.shipped.has(id))
       for (const entry of baseline.filter(item => item.default)) {
-        if (!replaceFromSource && this.index.records[entry.id]) continue // Preserve independent npm updates and pinned rollbacks.
+        const current = this.index.records[entry.id], minimum = this.minimumInitializationVersions.get(entry.id)
+        if (!replaceFromSource && current && (!minimum || this.index.pinned.includes(entry.id) || !newerVersion(minimum, current.version))) continue
         if (!catalog.dependencies?.[entry.package]) throw new Error(`Workflow dependency missing: ${entry.package}`)
         const packageFile = resolvePackage(entry.package)
         const manifest = JSON.parse(await readFile(packageFile, 'utf8')) as PackageManifest
         if (manifest.name !== entry.package || !validVersion(manifest.version)) throw new Error('Incorrect installed workflow dependency')
+        if (!replaceFromSource && current && minimum && newerVersion(minimum, manifest.version)) continue
         const identity = (replaceFromSource ? 'source:' : 'dependency:') + createHash('sha512').update(await readFile(join(dirname(packageFile), 'workflow.json'))).digest('base64')
         if (replaceFromSource && this.index.records[entry.id]?.integrity === identity) continue
         const parent = join(this.root, 'packages', entry.id)
@@ -212,6 +221,7 @@ export class ContentManager {
         // Validate against the incoming catalog without exposing a partial installation.
         const previous = this.index
         try { this.index = next; this.descriptor(record) } finally { this.index = previous }
+        if (!replaceFromSource && current) next.history[entry.id] = [current, ...(next.history[entry.id] ?? []).filter(item => item.version !== current.version)]
         next.records[entry.id] = record
         if (replaceFromSource) next.pinned = next.pinned.filter(id => id !== entry.id)
       }
@@ -247,9 +257,22 @@ export class ContentManager {
   }
   check() { return this.operation('check', () => this.checkPackages()) }
   sync(id?: string, version?: string): Promise<void> {
+    return this.syncPackages(id, version)
+  }
+  syncOnConnect(): Promise<void> {
+    // Concurrent reconnects share one check, including when queued behind a manual update.
+    return this.connectionSync ??= this.sync().finally(() => { this.connectionSync = undefined })
+  }
+  private syncPackages(id?: string, version?: string, initialization = false): Promise<void> {
     if (version !== undefined && !validVersion(version)) return Promise.reject(new Error('Invalid workflow version'))
-    return this.operation(`update:${id ?? '*'}:${version ?? 'latest'}`, async () => {
-      await this.checkPackages()
+    return this.operation(`${initialization ? 'init-update' : 'update'}:${id ?? '*'}:${version ?? 'latest'}`, async () => {
+      // Recheck under the shared lock: another client may have upgraded or rolled back.
+      if (initialization && id && version) {
+        const current = this.index.records[id]
+        if (current && !newerVersion(version, current.version)) return
+        if (this.index.pinned.includes(id)) throw new Error('当前版本已锁定，请先在工作流管理中更新 ' + id + '。')
+      }
+      if (!initialization) await this.checkPackages()
       const entries = id ? this.index.entries.filter(item => item.id === id) : this.index.entries.filter(item => (item.default || this.index.records[item.id]) && !this.index.pinned.includes(item.id))
       if (id && !entries.length) throw new Error('Unknown workflow')
       const failures: string[] = []
@@ -258,6 +281,7 @@ export class ContentManager {
           const manifest = version ? await this.manifest(`${entry.package}@${version}`) : this.latest.get(entry.id)
           if (!manifest) throw new Error(this.errors.get(entry.id) ?? 'Workflow package unavailable')
           this.validateManifest(entry, manifest)
+          if (version && manifest.version !== version) throw new Error('Registry returned a different workflow version')
           const previous = this.index.records[entry.id]
           if (previous?.version === manifest.version) {
             if (!previous.dependency && previous.integrity !== manifest.dist.integrity) throw new Error('A published workflow version changed integrity')
@@ -310,6 +334,7 @@ export class ContentManager {
     if (io) {
       io.signal.throwIfAborted()
       if (!this.terminalSpawner) throw new Error('宿主的交互终端尚未就绪，请更新 DSH 后重试。')
+      io.output('正在启动 ' + args[1] + ' 初始化程序…\r\n')
       return runInitializationTerminal(this.terminalSpawner, [process.execPath, entry, ...args], cwd, io)
     }
     let output = ''
@@ -330,8 +355,27 @@ export class ContentManager {
   setPreparationGuard(guard: (cwd: string, id: string, run: () => Promise<void>) => Promise<void>) {
     this.preparationGuard = guard
   }
+  private async ensureInitializationVersion(id: string) {
+    if (id === 'general') return
+    if (this.connectionSync) {
+      initializationIO.getStore()?.output('正在等候远端工作流版本检查…\r\n')
+      // Keep a usable offline installation; the minimum check below still applies.
+      await this.connectionSync.catch(() => {})
+      initializationIO.getStore()?.signal.throwIfAborted()
+    }
+    const minimum = this.minimumInitializationVersions.get(id)
+    if (!minimum) return
+    this.refresh()
+    const current = this.index.records[id]
+    if (current && !newerVersion(minimum, current.version)) return
+    const message = id + ' 的交互初始化需要 ' + minimum + ' 或更高版本。'
+    initializationIO.getStore()?.output(message + '正在检查工作流包…\r\n')
+    try { await this.syncPackages(id, minimum, true) }
+    catch (error) { throw new Error(message + ' ' + (error as Error).message, { cause: error }) }
+  }
   async switchWorkflow(cwd: string, previous: string, next: string, commit: () => Promise<void>, committed?: (token?: string) => Promise<boolean>, commitToken?: string) {
     this.refresh()
+    await this.ensureInitializationVersion(next)
     for (const id of [previous, next]) if (id !== 'general' && !this.index.records[id]) await this.sync(id)
     const oldRecord = this.index.records[previous], nextRecord = this.index.records[next]
     const old = oldRecord && this.descriptor(oldRecord)
@@ -356,8 +400,11 @@ export class ContentManager {
       if (nextRecord) await writeFile(join(base, next + '.json'), JSON.stringify({ workspace, id: next, package: nextRecord.package, version: nextRecord.version, integrity: nextRecord.integrity }), { mode: 0o600 }).catch(() => {})
     })
   }
-  async prepare(cwd: string, id: string): Promise<void> {
-    const run = () => this.prepareContent(cwd, id)
+  async prepare(cwd: string, id: string, options: { forCreation?: boolean } = {}): Promise<void> {
+    const run = async () => {
+      if (options.forCreation) await this.ensureInitializationVersion(id)
+      await this.prepareContent(cwd, id)
+    }
     return this.preparationGuard ? this.preparationGuard(cwd, id, run) : run()
   }
   private async prepareContent(cwd: string, id: string): Promise<void> {
@@ -388,6 +435,9 @@ export class ContentManager {
       this.jobs.set(jobKey, job)
     }
     await job
+    // A second SSH client may have updated the package while a user was answering.
+    // Complete this interactive job against its original package, without asking twice.
+    if (initializationIO.getStore()) return
     this.refresh()
     const current = this.index.records[id]
     if (current.version !== record.version || current.integrity !== record.integrity) await this.prepareContent(cwd, id)

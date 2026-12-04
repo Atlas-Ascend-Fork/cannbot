@@ -21,6 +21,8 @@ import type { WorkspaceModes } from './workspace-modes.ts'
 import { injectSlot } from './slot-compat.ts'
 import { NativeWorkbench, NativeWorkbenchEmpty } from './NativeWorkbench.tsx'
 import { createNativeWorkbenchSession } from './native-workbench-session.ts'
+import { InitializationPanel } from './InitializationPanel.tsx'
+import { INITIALIZATION_PANEL } from './workflow-initialization.ts'
 import './workbench.css'
 
 /** Optional public-slot integration: older DSH keeps its existing branded conversation. */
@@ -31,6 +33,8 @@ export function registerWorkbench(ctx: Context, selection: WorkflowSelection, co
     scoped.effect(() => {
       const store = modes?.workbench ?? createWorkbenchState()
       const releases: (() => void)[] = []
+      if (modes) releases.push(injectSlot(scoped, 'main', () => scoped.slots.register({ name: 'main', key: INITIALIZATION_PANEL },
+        () => createElement(InitializationPanel, { initialization: modes.initialization }))))
       const preparation = modes ? createNativeWorkbenchSession(scoped, selection, modes) : undefined
       if (preparation) releases.push(() => preparation.dispose())
       for (const [id, library] of [[HOME_PANEL, false], [LIBRARY_PANEL, true]] as const) {
@@ -41,6 +45,7 @@ export function registerWorkbench(ctx: Context, selection: WorkflowSelection, co
       }
       return () => {
         if (!modes) store.dispose()
+        else modes.initialization.dispose()
         if ([HOME_PANEL, LIBRARY_PANEL].includes(scoped.layout.panelInfo.getSnapshot().activePanelId!)) scoped.layout.selectPanel(null)
         for (const release of releases.reverse()) release()
       }

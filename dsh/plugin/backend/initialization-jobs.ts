@@ -14,17 +14,20 @@ import type { InitializationRequest, InitializationSnapshot, InitializationOpera
 export interface InitializationIO {
   signal: AbortSignal
   output(data: string): void
+  size?: { cols: number; rows: number }
+  resize?: (cols: number, rows: number) => Promise<void>
   input?: (data: string) => Promise<void>
 }
 export const initializationIO = new AsyncLocalStorage<InitializationIO>()
 export interface InitializationTerminal {
   output: Readable; done: Promise<{ exitCode: number | null; signal?: string | null }>
-  write(data: string): Promise<void>; terminate(): Promise<unknown>
+  write(data: string): Promise<void>; resize(cols: number, rows: number): Promise<void>; terminate(): Promise<unknown>
 }
 export type TerminalSpawner = (spec: { argv: string[]; cwd: string; env: Record<string, string>; rows: number; cols: number; terminalType: string; graceMs: number; signal: AbortSignal }) => Promise<InitializationTerminal>
 
 export async function runInitializationTerminal(spawn: TerminalSpawner, argv: string[], cwd: string, io: InitializationIO) {
-  const terminal = await spawn({ argv, cwd, env: { TERM: 'xterm-256color', ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}) }, rows: 20, cols: 86, terminalType: 'xterm-256color', graceMs: 1000, signal: io.signal })
+  const initial = io.size ?? { cols: 86, rows: 20 }
+  const terminal = await spawn({ argv, cwd, env: { TERM: 'xterm-256color', ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}) }, ...initial, terminalType: 'xterm-256color', graceMs: 1000, signal: io.signal })
   let terminating: Promise<unknown> | undefined
   const stop = () => { terminating ??= terminal.terminate(); void terminating.catch(() => {}) }
   io.signal.addEventListener('abort', stop, { once: true })
@@ -33,13 +36,15 @@ export async function runInitializationTerminal(spawn: TerminalSpawner, argv: st
   const output = (data: string) => io.output(data)
   terminal.output.on('data', output)
   io.input = data => terminal.write(data)
+  io.resize = (cols, rows) => terminal.resize(cols, rows)
   try {
+    if (io.size && io.size !== initial) await io.resize(io.size.cols, io.size.rows)
     const outcome = await terminal.done
     if (terminating) await terminating
     io.signal.throwIfAborted()
     if (outcome.exitCode !== 0) throw new Error(`初始化退出（${outcome.exitCode ?? outcome.signal}）。`)
   } finally {
-    io.input = undefined; io.signal.removeEventListener('abort', stop)
+    io.resize = undefined; io.input = undefined; io.signal.removeEventListener('abort', stop)
     // The provider owns descendants as well as the shell. Wait before rollback.
     await (terminating ?? terminal.terminate())
     terminal.output.off('data', output)
@@ -86,6 +91,11 @@ export class InitializationJobs {
     job.touched = Date.now()
     job.disconnectTimer?.refresh()
     if (request.action === 'cancel-initialization' && job.phase === 'running') job.controller.abort(new Error('初始化已取消。'))
+    if (request.action === 'initialization-status' && job.phase === 'running' && request.cols && request.rows &&
+      (request.cols !== job.io.size?.cols || request.rows !== job.io.size?.rows)) {
+      await job.io.resize?.(request.cols, request.rows)
+      job.io.size = { cols: request.cols, rows: request.rows }
+    }
     if (request.action === 'initialization-input') {
       if (job.pending) await job.pending
       if (request.sequence > job.sequence) {

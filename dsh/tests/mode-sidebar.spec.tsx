@@ -13,6 +13,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import { ModeBrandMark, ModeWorkspaceTree, ModeWorkspaceCreation } from '../plugin/frontend/ModeSidebar.tsx'
 import { BoundWorkspaceWorkflow } from '../plugin/frontend/BoundWorkspaceWorkflow.tsx'
 import { createWorkspaceModes } from '../plugin/frontend/workspace-modes.ts'
+import { InitializationPanel } from '../plugin/frontend/InitializationPanel.tsx'
+import { INITIALIZATION_PANEL } from '../plugin/frontend/workflow-initialization.ts'
 import { Workbench } from '../plugin/frontend/Workbench.tsx'
 import type { ContentStore } from '../plugin/frontend/content-store.ts'
 import type { RemoteClient, RemoteSnapshot } from '../plugin/frontend/remote/types.ts'
@@ -160,7 +162,7 @@ describe('mode sidebar', () => {
       if (body.action === 'initialization-input') { answers.push(body.data); answered = body.data === '\r' }
       return Response.json({ jobId: 'job', phase: answered ? 'ready' : 'running', output: '请选择环境', offset: 0, nextOffset: 5, inputSequence: answers.length, interactive: !answered, result: { workspace: owned } })
     })
-    render(<ModeWorkspaceCreation {...f} />)
+    render(<><ModeWorkspaceCreation {...f} /><section aria-label="会话区域"><InitializationPanel initialization={f.modes.initialization} /></section></>)
     fireEvent.change(screen.getByRole('combobox', { name: '工作流' }), { target: { value: 'ops-direct-invoke' } })
     fireEvent.change(screen.getByRole('combobox', { name: '服务器' }), { target: { value: 'S' } })
     await waitFor(() => expect(screen.getByRole('textbox', { name: '父目录' })).toHaveProperty('value', '/'))
@@ -168,8 +170,9 @@ describe('mode sidebar', () => {
     fireEvent.change(screen.getByRole('textbox', { name: '工作区名' }), { target: { value: 'new-project' } })
     await waitFor(() => expect(screen.getByRole('button', { name: '创建工作区' })).toHaveProperty('disabled', false))
     fireEvent.click(screen.getByRole('button', { name: '创建工作区' }))
-    const terminal = await screen.findByRole('dialog', { name: '工作流初始化' })
-    expect(terminal.parentElement).toBe(document.body)
+    const terminal = await screen.findByRole('main', { name: '工作流初始化' })
+    expect(terminal.parentElement).toBe(screen.getByRole('region', { name: '会话区域' }))
+    expect(f.panelInfo.getSnapshot().activePanelId).toBe(INITIALIZATION_PANEL)
     expect(screen.queryByRole('dialog', { name: '创建工作区' })).toBeNull()
     const input = within(terminal).getByRole('textbox')
     await waitFor(() => expect(document.activeElement).toBe(input))
@@ -177,7 +180,7 @@ describe('mode sidebar', () => {
     fireEvent.keyDown(input, { key: '2' }); fireEvent.keyDown(input, { key: 'Enter' })
     await waitFor(() => expect(f.remote.open).toHaveBeenCalledWith({ serverId: 'S', workspaceId: owned.workspaceId, recommendPermissions: true }))
     expect(answers).toEqual(['2', '\r'])
-    expect(screen.queryByRole('dialog', { name: '工作流初始化' })).toBeNull()
+    expect(screen.queryByRole('main', { name: '工作流初始化' })).toBeNull()
     f.modes.dispose()
   })
   it('confirms a disconnected selection, streams setup logs and returns to the draft on success', async () => {
@@ -545,16 +548,16 @@ describe('mode sidebar', () => {
     const f = fixture(); await f.modes.refresh(); f.modes.setMode('cannbot'); f.modes.setCreating(true, 'S')
     f.remoteState.set({ ...f.remoteState.getSnapshot(), servers: [{ id: 'S', label: 'DevEnv950', alias: 'DevEnv950', connected: true }] })
     f.fetch.mockImplementation(async (_, init) => { const body = init?.body && JSON.parse(String(init.body)); return body?.action === 'start-initialization' ? Response.json({ jobId: 'job', phase: 'error', output: '', offset: 0, nextOffset: 0, inputSequence: 0, interactive: false, message: '初始化未完成，请重试。' }) : Response.json({ path: '/', crumbs: [], entries: [], truncated: false }) })
-    render(<ModeWorkspaceCreation {...f} />)
+    render(<><ModeWorkspaceCreation {...f} /><section aria-label="会话区域"><InitializationPanel initialization={f.modes.initialization} /></section></>)
     fireEvent.change(screen.getByRole('combobox', { name: '工作流' }), { target: { value: 'ops-direct-invoke' } })
     await waitFor(() => expect(screen.getByRole('textbox', { name: '父目录' })).toHaveProperty('value', '/'))
     expect(screen.getByRole('combobox', { name: '服务器' })).toHaveProperty('value', 'S')
     expect(screen.getByRole('option', { name: 'ops-direct-invoke-flash：快速生成并验证 Ascend C 算子。' })).toBeTruthy()
     fireEvent.change(screen.getByRole('textbox', { name: '工作区名' }), { target: { value: 'new-flow' } })
     fireEvent.click(screen.getByRole('button', { name: '创建工作区' })); await screen.findByText('初始化未完成，请重试。')
-    fireEvent.click(within(screen.getByRole('dialog', { name: '工作流初始化' })).getByRole('button', { name: '关闭' }))
+    expect(screen.queryByRole('main', { name: '工作流初始化' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: '创建工作区' })); await screen.findByText('初始化未完成，请重试。')
-    fireEvent.click(within(screen.getByRole('dialog', { name: '工作流初始化' })).getByRole('button', { name: '关闭' }))
+    expect(screen.queryByRole('main', { name: '工作流初始化' })).toBeNull()
     const writes = f.fetch.mock.calls.filter(([, init]) => init?.body && JSON.parse(String(init.body)).action === 'start-initialization')
     expect(writes).toHaveLength(2); expect(String(writes[0][0])).toContain('api/cannbot-remote/tree?id=S'); expect(JSON.parse(String(writes[0][1]?.body)).operation).toEqual(JSON.parse(String(writes[1][1]?.body)).operation)
     expect(f.remote.open).not.toHaveBeenCalled(); f.modes.dispose()
@@ -824,6 +827,26 @@ it('replaces a committed rename confirmation with read-only refresh and closes o
 
 
 describe('native sidebar layout and retained session boundaries', () => {
+  it('cancels a pending start on navigation and keeps the page the user selected', async () => {
+    const f = fixture()
+    let acknowledge!: (response: Response) => void
+    f.fetch.mockImplementation(async (_, init) => {
+      const body = JSON.parse(String(init?.body))
+      if (body.action === 'start-initialization') return new Promise(resolve => { acknowledge = resolve })
+      expect(body).toMatchObject({ action: 'cancel-initialization', jobId: 'running-job' })
+      return Response.json({ jobId: 'running-job', phase: 'error' })
+    })
+    const result = f.modes.initialization.run({ action: 'switch-workflow', workspaceId: 'C', pluginId: 'general' })
+    const cancelled = expect(result).rejects.toMatchObject({ name: 'AbortError' })
+    expect(f.panelInfo.getSnapshot().activePanelId).toBe(INITIALIZATION_PANEL)
+    f.panelInfo.set({ activePanelId: 'plugins' })
+    acknowledge(Response.json({ jobId: 'running-job', phase: 'running' }))
+    await cancelled
+    await waitFor(() => expect(f.fetch).toHaveBeenCalledTimes(2))
+    expect(f.panelInfo.getSnapshot().activePanelId).toBe('plugins')
+    expect(f.modes.initialization.getSnapshot()).toBeUndefined()
+    f.modes.dispose()
+  })
   it('keeps the local switch questionnaire in the foreground until the new workflow commits', async () => {
     const f = fixture()
     let answered = false, committed = false
@@ -837,13 +860,14 @@ describe('native sidebar layout and retained session boundaries', () => {
         offset: 0, nextOffset: 0, output: '', inputSequence: Number(answered), result: { ok: true } })
     })
     await f.modes.refresh(); f.modes.setMode('cannbot')
-    render(<ModeWorkspaceTree {...f} />)
+    render(<><ModeWorkspaceTree {...f} /><section aria-label="会话区域"><InitializationPanel initialization={f.modes.initialization} /></section></>)
     fireEvent.click(screen.getByRole('button', { name: '算子项目的工作区操作' }))
     fireEvent.click(screen.getByRole('menuitem', { name: '切换工作流' }))
     fireEvent.change(screen.getByRole('combobox', { name: '工作流' }), { target: { value: 'ops-registry-invoke' } })
     fireEvent.click(screen.getByRole('button', { name: '切换并冻结旧会话' }))
-    const terminal = await screen.findByRole('dialog', { name: '工作流初始化' })
-    expect(terminal.parentElement).toBe(document.body)
+    const terminal = await screen.findByRole('main', { name: '工作流初始化' })
+    expect(terminal.parentElement).toBe(screen.getByRole('region', { name: '会话区域' }))
+    expect(f.panelInfo.getSnapshot().activePanelId).toBe(INITIALIZATION_PANEL)
     expect(screen.queryByRole('dialog', { name: '切换工作流' })).toBeNull()
     const input = within(terminal).getByRole('textbox')
     await waitFor(() => expect(document.activeElement).toBe(input))
@@ -852,6 +876,7 @@ describe('native sidebar layout and retained session boundaries', () => {
     expect(terminal.isConnected).toBe(true)
     committed = true
     await waitFor(() => expect(terminal.isConnected).toBe(false))
+    expect(f.modes.getSnapshot().selectedWorkspaceId).toBe(owned.workspaceId)
     f.modes.dispose()
   })
   it('uses native action order and keeps project operations in hover clusters', async () => {

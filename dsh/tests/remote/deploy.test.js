@@ -15,7 +15,7 @@ import { gunzipSync } from 'node:zlib'
 import { spawnSync } from 'node:child_process'
 import { createPackageArtifact } from '../../tools/package-archive.mjs'
 import { deployCurrentPackage, pairedServer } from '../../plugin/backend/ssh/deploy.js'
-import { processIdentity, availablePort, existingWeb, readyServer, preinstalledArchive, installCurrentPackage } from '../../remote/deploy-package.mjs'
+import { processIdentity, availablePort, existingWeb, pairedServerCookie, syncOnConnect, preinstalledArchive, installCurrentPackage } from '../../remote/deploy-package.mjs'
 
 function source(t) {
   const root = mkdtempSync(join(tmpdir(), 'cannbot-artifact-'))
@@ -102,7 +102,16 @@ test('a listening DSH Web counts as ready only when the paired server plugin ans
       assert.equal(url, 'http://127.0.0.1:17634/api/cannbot-dsh/server'); assert.equal(options.headers.cookie, 'auth=fixture')
       return Response.json({ edition, version, buildId })
     }
-    assert.equal(await readyServer(17634, 'login', '1.0.0', 'b1', fetcher), ready)
+    assert.equal(await pairedServerCookie(17634, 'login', '1.0.0', 'b1', fetcher), ready ? 'auth=fixture' : null)
+  }
+})
+
+test('reconnect still works when the workflow service is unavailable and reports no server response text', async () => {
+  for (const fetcher of [async () => { throw Error('private detail') }, async () => new Response('private detail', { status: 503 })]) {
+    const messages = []
+    await syncOnConnect(17633, 'auth=private', fetcher, line => messages.push(line))
+    assert.match(messages.at(-1), /^CANNBOT_WARNING=/)
+    assert.doesNotMatch(messages.join(' '), /private/)
   }
 })
 

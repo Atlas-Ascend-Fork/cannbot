@@ -14,8 +14,6 @@ import type { WorkspaceModes } from './workspace-modes.ts'
 import { WorkbenchIcon } from './WorkbenchIcon.tsx'
 import { WORKFLOWS } from '../contracts/workflows.ts'
 import { zh } from './locales.ts'
-import { InitializationDialog } from './InitializationDialog.tsx'
-import type { InitializationOperation } from '../contracts/initialization-contract.ts'
 
 type Listing = { path: string; crumbs: { name: string; path: string }[]; entries: { name: string; path: string }[]; truncated: boolean; partial?: boolean }
 export interface WorkspaceFormProps {
@@ -50,7 +48,7 @@ export function WorkspaceForm({ modes, workflows, close, location }: WorkspaceFo
   const [showWorkflowHint, setShowWorkflowHint] = useState(false)
   const [listing, setListing] = useState<Listing>(), [browseOpen, setBrowseOpen] = useState(false)
   const [loading, setLoading] = useState(false), [saving, setSaving] = useState(false), [error, setError] = useState('')
-  const [initialization, setInitialization] = useState<InitializationOperation>()
+  const [initializing, setInitializing] = useState(false)
   const workflowNotice = !!pluginId && pluginId !== GENERAL_WORKSPACE
   const submission = useRef({ key: '', requestId: '' })
   const remoteLocation = !!serverId || modes.embedded
@@ -74,7 +72,7 @@ export function WorkspaceForm({ modes, workflows, close, location }: WorkspaceFo
     finally { if (!controller.signal.aborted && alive.current) setLoading(false) }
   }
   useEffect(() => { alive.current = true; return () => { alive.current = false; reading.current?.abort(); clearTimeout(typing.current) } }, [])
-  useEffect(() => { if (!initialization) dialog.current?.showModal() }, [initialization])
+  useEffect(() => { if (!initializing) dialog.current?.showModal() }, [initializing])
   useEffect(() => {
     reading.current?.abort(); clearTimeout(typing.current); setBrowseOpen(false); setListing(undefined); setParent(hasWorkflow && connected && remoteLocation ? '/' : ''); setError(''); setLoading(false)
     if (hasWorkflow && connected) void browse()
@@ -109,7 +107,12 @@ export function WorkspaceForm({ modes, workflows, close, location }: WorkspaceFo
     if (submission.current.key !== key) submission.current = { key, requestId: crypto.randomUUID() }
     try {
       if (workflowNotice) {
-        setInitialization({ action: 'create-folder', parent, name: name.trim(), pluginId, requestId: submission.current.requestId })
+        setInitializing(true)
+        const result = await modes.initialization.run({ action: 'create-folder', parent, name: name.trim(), pluginId, requestId: submission.current.requestId }, location?.endpoint) as { workspace: CANNBotWorkspace }
+        if (location?.onCreated) {
+          try { await location.onCreated(result.workspace, true) }
+          catch { modes.reportError('工作区已创建，请从侧边栏重新打开。') }
+        } else { modes.enterCreatedWorkspace(result.workspace); close() }
         return
       }
       const result = await send({ action: 'create-folder', parent, name: name.trim(), pluginId, requestId: submission.current.requestId }) as { workspace: CANNBotWorkspace }
@@ -117,17 +120,12 @@ export function WorkspaceForm({ modes, workflows, close, location }: WorkspaceFo
       if (!alive.current) return
       if (location?.onCreated) await location.onCreated(result.workspace, false)
       else { modes.enterCreatedWorkspace(result.workspace); close() }
-    } catch (reason) { if (alive.current) setError(reason instanceof Error ? reason.message : '创建未完成，请重试。') }
-    finally { if (alive.current && !workflowNotice) setSaving(false) }
+    } catch (reason) {
+      if (reason instanceof Error && reason.name === 'AbortError') close()
+      else if (alive.current) setError(reason instanceof Error ? reason.message : '创建未完成，请重试。')
+    } finally { if (alive.current) { setInitializing(false); setSaving(false) } }
   }
-  if (initialization) return <InitializationDialog operation={initialization} endpoint={location?.endpoint} close={() => { setInitialization(undefined); setSaving(false) }} complete={value => {
-    const { workspace } = value as { workspace: CANNBotWorkspace }
-    if (location?.onCreated) {
-      void location.onCreated(workspace, true).catch(() => {
-        if (alive.current) { setInitialization(undefined); setSaving(false); setError('工作区已创建，请从侧边栏重新打开。') }
-      })
-    } else { modes.enterCreatedWorkspace(workspace); close() }
-  }} />
+  if (initializing) return null
   return <dialog ref={dialog} className="cwb-directory cb-create-workspace" aria-label="创建工作区" onCancel={event => { event.preventDefault(); if (!saving && !location?.connecting) close() }}>
     <h2>创建工作区</h2>
     <label className="cb-create-field">

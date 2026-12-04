@@ -10,6 +10,7 @@ import { useEffect, useRef, useMemo, useState, useSyncExternalStore, type DragEv
 import { IconFolderCloseRegular, IconFolderOpenRegular, IconNewChatOutlineRegular, IconPinFillRegular, IconProjectAddOutlineRegular, IconTriangleRightFillRegular, relativeTime, StateDot, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import { WorkbenchIcon } from './WorkbenchIcon.tsx'
 import { SessionActions, WorkspaceActions, type ArchivedFilter, type SidebarOperation, type SidebarReadback, type SidebarSession, type SidebarWorkspace } from './SidebarActions.tsx'
+import type { WorkflowInitialization } from './workflow-initialization.ts'
 import { GENERAL_WORKSPACE } from '../contracts/workspace-mode-types.ts'
 
 export function useStore<T>(source: { getSnapshot(): T; subscribe(listener: () => void): () => void }) {
@@ -48,10 +49,10 @@ export function ProjectRow({ title, expanded, toggle, accessory, selected, icon,
 export function NewWorkspaceAction({ label, onClick, disabled, workspace = false }: { label: string; onClick(): void; disabled?: boolean; workspace?: boolean }) {
   return <Tooltip label={label} side="bottom" align="end" delayMs={500} portal><button className="cb-project-action" type="button" aria-label={label} onClick={onClick} disabled={disabled}>{workspace ? <IconProjectAddOutlineRegular size={16} /> : <IconNewChatOutlineRegular size={16} />}</button></Tooltip>
 }
-export function WorkspaceRows({ workspaces, sessions, activeSessionId, currentBlankId, activeWorkspaceId, closed, toggle, open, create, run, disabled, readback, archivedFilter, allWorkspaces = workspaces, copyFeedback, remoteLabel, endpoint, platform }: {
+export function WorkspaceRows({ initialization, workspaces, sessions, activeSessionId, currentBlankId, activeWorkspaceId, closed, toggle, open, create, run, disabled, readback, archivedFilter, allWorkspaces = workspaces, copyFeedback, remoteLabel, endpoint, platform }: {
   workspaces: TreeWorkspace[]; sessions: TreeSession[]; activeSessionId?: string; currentBlankId?: string; activeWorkspaceId?: string;
   closed: Set<string>; toggle(id: string): void; open(session: TreeSession): void; create(id: string): void; run: SidebarOperation; disabled?: boolean; readback?: SidebarReadback;
-  remoteLabel?: string; endpoint?: string; platform?: string; archivedFilter: ArchivedFilter; allWorkspaces?: readonly Pick<TreeWorkspace, 'workspaceId' | 'title'>[]; copyFeedback?(ok: boolean): void;
+  initialization: WorkflowInitialization; remoteLabel?: string; endpoint?: string; platform?: string; archivedFilter: ArchivedFilter; allWorkspaces?: readonly Pick<TreeWorkspace, 'workspaceId' | 'title'>[]; copyFeedback?(ok: boolean): void;
 }) {
   const workspaceIds = new Set(workspaces.map(workspace => workspace.workspaceId))
   const group = (workspace: TreeWorkspace) => {
@@ -60,7 +61,7 @@ export function WorkspaceRows({ workspaces, sessions, activeSessionId, currentBl
     if (archivedFilter === 'only' && !rows.length) return null
     const title = `${workspace.pluginId && workspace.pluginId !== GENERAL_WORKSPACE ? `${workspace.pluginId}: ` : ''}${workspace.title === 'default-workspace' ? '默认工作区' : workspace.title}`
     return <ProjectRow key={id} title={title} icon={remoteLabel ? <span className="cb-remote-folder" role="img" aria-label={`远程工作区 · ${remoteLabel}`} title={remoteLabel}>{closed.has(id) ? <IconFolderCloseRegular size={16} /> : <IconFolderOpenRegular size={16} />}<span className="cb-globe-badge"><WorkbenchIcon name="globe" size={10} /></span></span> : undefined} expanded={!closed.has(id)} toggle={() => toggle(id)} selected={!!workspace && activeWorkspaceId === id} accessory={workspace && <span className="cb-row-actions">
-      <WorkspaceActions endpoint={endpoint} platform={platform} workspace={workspace} allWorkspaces={allWorkspaces} run={run} disabled={disabled} readback={readback} />
+      <WorkspaceActions initialization={initialization} openWorkspace={() => create(id)} endpoint={endpoint} platform={platform} workspace={workspace} allWorkspaces={allWorkspaces} run={run} disabled={disabled} readback={readback} />
       <NewWorkspaceAction label={`在 ${workspace.title} 中新建会话`} onClick={() => create(id)} disabled={disabled} />
     </span>}>
       <SessionRows sessions={rows} activeSessionId={activeSessionId} open={open} run={run} disabled={disabled} readback={readback} copyFeedback={copyFeedback} />

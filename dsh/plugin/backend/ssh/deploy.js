@@ -31,7 +31,11 @@ export async function deployCurrentPackage({ server, binary, registry = '', remo
   const command = 'export PATH="$HOME/.local/bin:$PATH"; ' + environment + 'node --input-type=module -e ' + shQuote(script) + ' -- ' + args
   const invoke = input => exec(invocation.command, [...invocation.args, invocation.target, command], {
     input, timeoutMs: 15 * 60 * 1000,
-    onLine(line) { if (line.startsWith('CANNBOT_STEP=')) progress(line.slice(13)) },
+    onLine(line, fromStderr) {
+      if (fromStderr) return
+      if (line.startsWith('CANNBOT_STEP=')) progress(line.slice(13))
+      if (line.startsWith('CANNBOT_WARNING=')) progress(line.slice(16), 'warning')
+    },
   })
   let result = await invoke(Buffer.alloc(0))
   if (result.code === 0 && /^CANNBOT_NEED_ARCHIVE=1$/m.test(result.stdout || '')) result = await invoke(artifact.bytes)

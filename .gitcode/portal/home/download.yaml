@@ -37,23 +37,6 @@ install:
   packageGuide: { text: 安装指南, href: /docs/workflows/cannbot-install.html }
   osLabel: 选择操作系统
   platformIcons: /portal/img/download-platforms.svg
-  # packages 按显示顺序排列，下载地址见同目录 installer-links.yaml。
-  platforms:
-    - icon: windows
-      label: Windows 版
-      packages:
-        - { arch: x64 }
-        - { arch: ARM64 }
-    - icon: mac
-      label: Mac 版
-      packages:
-        - { arch: ARM64, label: Apple 芯片 }
-        - { arch: x64, label: Intel 芯片 }
-    - icon: linux
-      label: Linux 版
-      packages:
-        - { arch: x86_64 }
-        - { arch: aarch64 }
   plugin:
     hosts:
       - tool: dsh

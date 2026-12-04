@@ -95,7 +95,7 @@ export function registerWorkspaceModes(ctx: Context, content: ContentManager): W
   }
   const modes = new WorkspaceModes(join(content.root, 'workspace-modes'), {
     available: id => content.getSource().catalog.plugins.some(plugin => plugin.id === id),
-    prepare: (path, id) => { requireAdapter(); return content.prepare(path, id) },
+    prepare: (path, id) => { requireAdapter(); return content.prepare(path, id, { forCreation: true }) },
     switchWorkflow: (path, previous, next, commit, committed, token) => content.switchWorkflow(path, previous, next, commit, committed, token),
     sessionActivity: sessionId => { requireAdapter(); return ctx.waterfall('workspace/session-activity', { sessionId: sessionId as SessionId }, () => Promise.resolve([])) },
     createWorkspace: path => requireAdapter().createWorkspace(path),

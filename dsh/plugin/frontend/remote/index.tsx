@@ -28,14 +28,14 @@ function guestBridge() {
 }
 
 export function createRemoteClient(ctx: Context, options: { onReturnLocal?(): void; onSelectServer?(id: string): void; onCreateWorkspace?(id: string): void } = {}): RemoteClient {
-  let state: RemoteSnapshot = { servers: [], busy: false, error: '', progress: [], syncLogin: true, revision: 0, target: null, status: 'idle', notice: '' }
+  let state: RemoteSnapshot = { servers: [], busy: false, error: '', progress: [], syncLogin: false, revision: 0, target: null, status: 'idle', notice: '' }
   const loginConsent = new Map<string, boolean>()
   const consentKey = (s: RemoteServer) => 'cannbot.ssh.model-login.v1.' + JSON.stringify([s.id, s.alias, s.hostName || s.alias, s.user || '', String(s.port || 22), s.proxyJump || ''])
   const destination = (s: RemoteServer) => (s.user ? s.user + '@' : '') + (s.hostName || s.alias) + ':' + (s.port || 22)
   const rememberLogin = (server: RemoteServer, allowed: boolean) => {
     const key = consentKey(server)
     loginConsent.set(key, allowed)
-    try { localStorage.setItem(key, allowed ? '1' : '0') } catch { /* Keep the choice for this window. */ }
+    try { localStorage.setItem(key, allowed ? 'opt-in' : '0') } catch { /* Keep the choice for this window. */ }
   }
   function chooseLogin(server: RemoteServer, edit = false): boolean {
     if (state.loginSyncAvailable === false) return false
@@ -44,10 +44,11 @@ export function createRemoteClient(ctx: Context, options: { onReturnLocal?(): vo
       if (loginConsent.has(key)) return loginConsent.get(key)!
       try {
         const saved = localStorage.getItem(key)
-        if (saved === '1' || saved === '0') return saved === '1'
+        // Older clients also stored '1' for a preselected checkbox. Ask again in that case.
+        if (saved === 'opt-in' || saved === '0') return saved === 'opt-in'
       } catch { /* Ask for this destination when storage is unavailable. */ }
     }
-    const allowed = window.confirm(`向 ${server.label}（${destination(server)}）同步本机模型登录？\n授权将保存在此服务器，服务器管理员可以使用该账号额度。\n可在服务器菜单中更改同步选择。`)
+    const allowed = window.confirm(`允许将本机模型账号授权同步至 ${server.label}（${destination(server)}）吗？\n允许后，授权将保存在此服务器，管理员可能使用您的账号额度。以后重连时也会同步。\n选择“取消”将关闭后续同步，仍可正常连接。您可以在服务器菜单中更改选择。已同步的授权可在远端退出账号或向模型服务商撤销。`)
     rememberLogin(server, allowed === true)
     return allowed === true
   }
@@ -444,7 +445,7 @@ export function createRemoteClient(ctx: Context, options: { onReturnLocal?(): vo
       const server = state.servers.find(item => item.id === id)
       if (server) chooseLogin(server, true)
     },
-    showConnections(onAdded) { serverAdded = onAdded; publish({ addingServer: true, syncLogin: state.loginSyncAvailable !== false }) },
+    showConnections(onAdded) { serverAdded = onAdded; publish({ addingServer: true, syncLogin: false }) },
     dispose() {
       if (disposed) return
       // Closing the UI must also release a Host waiting for password input.
@@ -546,8 +547,10 @@ function AddServer({ client, close, setSync, save }: { client: RemoteClient; clo
       <datalist id="cann-ssh-aliases">{state.servers.map(server => <option key={server.id} value={server.alias}>{server.label}</option>)}</datalist>
       </>}
       <label className="cann-add-field">备注（可选）<input value={label} onChange={event => setLabel(event.target.value)} placeholder="例如：开发服务器" maxLength={80} disabled={saving} /></label>
-      {state.loginSyncAvailable !== false && <label className="cann-add-sync"><input type="checkbox" checked={state.syncLogin} disabled={saving || state.busy} onChange={event => setSync(event.target.checked)} />将本机模型账号授权同步至此服务器</label>}
-      {state.loginSyncAvailable !== false && state.syncLogin && <p>保存并连接即同意将模型授权保存在此服务器，之后重连时也会同步。服务器管理员可以使用该授权。可在服务器菜单中更改，在远端账号设置中退出或由模型服务商撤销。</p>}
+      {state.loginSyncAvailable !== false && <>
+        <label className="cann-add-sync"><input type="checkbox" checked={state.syncLogin} aria-describedby="cann-login-sync-details" disabled={saving || state.busy} onChange={event => setSync(event.target.checked)} />将本机模型账号授权同步至此服务器</label>
+        <p id="cann-login-sync-details">此项可选。勾选并保存后，授权将保存在此服务器，管理员可能使用您的账号额度。以后重连时也会同步。可在服务器菜单中关闭后续同步。已同步的授权可在远端退出账号或向模型服务商撤销。</p>
+      </>}
       {error && <p role="alert" className="cann-add-error">{error}</p>}
       {state.busy && <p role="status">另一台服务器正在连接，请稍后保存。</p>}
       <footer><button type="button" onClick={close} disabled={saving}>取消</button><button className="cann-add-submit" type="submit" disabled={saving || state.busy || !valid}>{saving ? '正在保存…' : '保存并连接'}</button></footer>
