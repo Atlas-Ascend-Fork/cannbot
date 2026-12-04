@@ -1,0 +1,42 @@
+{
+  "target_result": {
+    "metric": "official_score",
+    "threshold_source": "campaign_config.target_score",
+    "require_all_open_cases": true,
+    "description": "Reach the configured official score with every open case passing."
+  },
+  "tool_output_token_limit": 32768,
+  "baseline_scaffold": "bench:examples/aclnn_launch_example",
+  "roles": {
+    "contract": {
+      "skills": ["ops/ascendc-tiling-design/SKILL.md"],
+      "code_references": ["task:proto.yaml", "task:cases.yaml", "task:golden.py", "task:desc.md"]
+    },
+    "implement": {
+      "skills": ["ops/ascendc-registry-invoke-template/SKILL.md", "ops/ascendc-tiling-design/SKILL.md"],
+      "code_references": ["bench:examples/aclnn_launch_example", "task:golden.py", "task:proto.yaml"]
+    },
+    "diagnose": {
+      "skills": ["ops/ascendc-precision-debug/SKILL.md", "ops/ascendc-registry-invoke-template/SKILL.md"],
+      "code_references": ["task:golden.py", "task:cases.yaml"]
+    },
+    "performance": {"skills": [], "code_references": ["task:cases.yaml"]},
+    "hypothesis": {"skills": [], "code_references": ["task:desc.md", "task:cases.yaml"]},
+    "candidate": {
+      "skills": ["ops/ascendc-tiling-design/SKILL.md"],
+      "code_references": ["task:golden.py", "task:proto.yaml"]
+    },
+    "diagnosis": {
+      "skills": ["ops/ascendc-precision-debug/SKILL.md"],
+      "code_references": ["task:golden.py", "task:cases.yaml"]
+    },
+    "architecture": {
+      "skills": ["ops/ascendc-tiling-design/SKILL.md"],
+      "code_references": ["task:proto.yaml", "task:desc.md"]
+    },
+    "foundation": {
+      "skills": ["ops/ascendc-registry-invoke-template/SKILL.md", "ops/ascendc-tiling-design/SKILL.md"],
+      "code_references": ["bench:examples/aclnn_launch_example", "task:proto.yaml", "task:golden.py"]
+    }
+  }
+}

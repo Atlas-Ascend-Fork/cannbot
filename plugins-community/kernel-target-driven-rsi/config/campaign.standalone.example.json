@@ -1,0 +1,24 @@
+{
+  "evaluation_backend": "standalone",
+  "campaign_id": "custom-add",
+  "operator": "CustomAdd",
+  "description": "Add two contiguous FP32 vectors elementwise. Require identical FP32 results for finite inputs.",
+  "soc": "Ascend910B4",
+  "cann_version": "9.1.0",
+  "device": "0",
+  "adapter": "evaluate_add.py",
+  "adapter_sha256": "<sha256 of evaluate_add.py>",
+  "cases": [
+    {
+      "case_id": "fp32-32768",
+      "input_shape": [[32768], [32768]],
+      "dtype": ["float32", "float32"],
+      "attrs": {},
+      "baseline_us": 100,
+      "target_us": 10
+    }
+  ],
+  "target_score": 90,
+  "max_candidates": 11,
+  "max_cycles": 42
+}

@@ -1,0 +1,44 @@
+{
+  "schema": "device-execution-plan-v1",
+  "case_ids": ["fp16-256"],
+  "variants": [
+    {
+      "name": "exp/1-slot",
+      "cases": [
+        {
+          "name": "fp16-256",
+          "phases": [
+            {
+              "groups": [
+                {
+                  "allocations": [
+                    {"name": "x", "dtype": "float16", "elements": 256},
+                    {"name": "y", "dtype": "float16", "elements": 256}
+                  ],
+                  "steps": [
+                    {
+                      "id": "load",
+                      "primitive": {"op": "GM->UB", "dtype": "float16", "out_dtype": "float16", "path": "GM->UB", "alignment_bytes": 32, "elements": 256},
+                      "writes": [{"buffer": "x", "offset": 0, "elements": 256}]
+                    },
+                    {
+                      "id": "exp",
+                      "primitive": {"op": "Exp", "dtype": "float16", "out_dtype": "float16", "path": "UB->UB", "alignment_bytes": 32, "elements": 256},
+                      "reads": [{"buffer": "x", "offset": 0, "elements": 256}],
+                      "writes": [{"buffer": "y", "offset": 0, "elements": 256}]
+                    },
+                    {
+                      "id": "store",
+                      "primitive": {"op": "UB->GM", "dtype": "float16", "out_dtype": "float16", "path": "UB->GM", "alignment_bytes": 32, "elements": 256},
+                      "reads": [{"buffer": "y", "offset": 0, "elements": 256}]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

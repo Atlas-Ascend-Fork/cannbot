@@ -1,0 +1,43 @@
+{
+  "schema": "device-execution-plan-v1",
+  "case_ids": ["fp32-32768"],
+  "variants": [{
+    "name": "add-4096",
+    "cases": [{
+      "name": "fp32-32768",
+      "phases": [{
+        "groups": [{
+          "cores": 8, "tiles_per_core": 1, "slots": 2,
+          "allocations": [
+            {"name": "x", "dtype": "float32", "elements": 4096},
+            {"name": "y", "dtype": "float32", "elements": 4096},
+            {"name": "z", "dtype": "float32", "elements": 4096}
+          ],
+          "steps": [
+            {
+              "id": "load_x",
+              "primitive": {"op": "GM->UB", "dtype": "float32", "out_dtype": "float32", "path": "GM->UB", "alignment_bytes": 32, "elements": 4096},
+              "writes": [{"buffer": "x", "offset": 0, "elements": 4096}]
+            },
+            {
+              "id": "load_y",
+              "primitive": {"op": "GM->UB", "dtype": "float32", "out_dtype": "float32", "path": "GM->UB", "alignment_bytes": 32, "elements": 4096},
+              "writes": [{"buffer": "y", "offset": 0, "elements": 4096}]
+            },
+            {
+              "id": "add",
+              "primitive": {"op": "Add", "dtype": "float32", "out_dtype": "float32", "path": "UB->UB", "alignment_bytes": 32, "elements": 4096},
+              "reads": [{"buffer": "x", "offset": 0, "elements": 4096}, {"buffer": "y", "offset": 0, "elements": 4096}],
+              "writes": [{"buffer": "z", "offset": 0, "elements": 4096}]
+            },
+            {
+              "id": "store",
+              "primitive": {"op": "UB->GM", "dtype": "float32", "out_dtype": "float32", "path": "UB->GM", "alignment_bytes": 32, "elements": 4096},
+              "reads": [{"buffer": "z", "offset": 0, "elements": 4096}]
+            }
+          ]
+        }]
+      }]
+    }]
+  }]
+}

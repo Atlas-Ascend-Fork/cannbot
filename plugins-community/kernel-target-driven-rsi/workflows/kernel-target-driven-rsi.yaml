@@ -1,0 +1,26 @@
+workflow: kernel-target-driven-rsi
+max_parallel: 1
+max_rollbacks: 0
+nodes:
+  - id: kernel-target-driven-rsi
+    task_type: normal
+    title: Evolve and verify the Ascend C kernel
+    goal:
+      - Publish the best passing source snapshot and campaign evaluation result.
+    approach:
+      - Read the kernel-target-driven-rsi skill for the installed runner path and required inputs.
+      - Follow the optimization runner's phase scope and budgets. Consider mathematical reformulations, alternative algorithms and intermediate precision where the phase permits them, while preserving the benchmark interface and numerical requirements.
+      - Run scripts/run_optimization.py with the campaign, baseline source, reference, profile and optimization configuration supplied in the workflow prompt.
+      - Set the runner root to crc-campaign inside the workflow working directory. Wait for the runner and keep the campaign directory for a resume.
+    acceptance:
+      - The runner exits successfully and crc-campaign/optimization-result.json exists.
+      - The published source hash and full campaign evaluation report pass the runner's --verify check.
+    procedure:
+      - Run scripts/run_optimization.py --verify with the same campaign, root and agent settings, if supplied.
+    out_of_scope:
+      - Changes to the sealed benchmark task, case set or scoring protocol.
+    depends_on: []
+    executor: crc-evolution-executor
+    verifier: crc-evolution-verifier
+    max_retries: 0
+    on_exhaust: exit

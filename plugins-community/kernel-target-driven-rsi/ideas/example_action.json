@@ -1,0 +1,73 @@
+{
+  "example_only": true,
+  "schema_version": 1,
+  "catalog_revision": "sha256:example-catalog-revision",
+  "family_id": "work_granularity",
+  "operator": "example_op",
+  "contract_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "bench_commit": "example-benchmark-revision",
+  "soc": "example-soc",
+  "cann_version": "example-version",
+  "parent_candidate": "example-parent",
+  "parent_source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+  "parent_architecture_fingerprint": "2222222222222222222222222222222222222222222222222222222222222222",
+  "scope": "local",
+  "change": {
+    "path": "opt.tile_elements",
+    "from": 256,
+    "to": 512
+  },
+  "case_classes": [
+    {
+      "name": "large_contiguous",
+      "predicate": {
+        "all": [
+          {"field": "contiguous", "eq": true},
+          {"field": "elements", "gte": 1048576}
+        ]
+      },
+      "case_ids": ["example_case_4", "example_case_5"]
+    }
+  ],
+  "preconditions": [
+    {
+      "kind": "source_property",
+      "name": "contiguous_copy_path_exists",
+      "expected": true,
+      "path": "csrc/ops/example/op_kernel/example_kernel.cpp",
+      "contains": "DataCopy"
+    },
+    {
+      "kind": "hardware_check",
+      "name": "ub_capacity_for_512",
+      "expected": true,
+      "ub_plan": {
+        "buffers": [
+          {"elements": 512, "element_bytes": 2, "slots": 2},
+          {"elements": 512, "element_bytes": 2, "slots": 2}
+        ],
+        "overhead_bytes": 4096
+      },
+      "evidence": "Controller compares the aligned per-core plan with the installed exact-SoC UB capacity. Copy limits still need a separate check."
+    }
+  ],
+  "dependency_resets": [],
+  "evidence": [
+    {
+      "type": "source_observation",
+      "artifact": "example-parent source snapshot",
+      "summary": "The current loop handles 256 elements per transfer."
+    },
+    {
+      "type": "inference",
+      "summary": "Doubling useful elements per transfer might amortize fixed issue cost."
+    }
+  ],
+  "expected_mechanism": "Fewer transfer descriptors and loop iterations for large contiguous cases.",
+  "affected_files": ["example computational kernel file"],
+  "risk": [
+    "UB use may exceed the target limit.",
+    "The final partial tile may be copied or masked incorrectly."
+  ],
+  "falsification": "Any official open-case correctness failure, or no confirmed full-suite score improvement under the campaign repeat rule."
+}

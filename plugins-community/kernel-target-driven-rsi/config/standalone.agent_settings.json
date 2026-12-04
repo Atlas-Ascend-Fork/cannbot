@@ -1,0 +1,23 @@
+{
+  "target_result": {
+    "metric": "official_score",
+    "threshold_source": "campaign_config.target_score",
+    "require_all_open_cases": true,
+    "description": "Reach the configured score with every standalone case passing."
+  },
+  "tool_output_token_limit": 32768,
+  "roles": {
+    "contract": {
+      "skills": [],
+      "code_references": []
+    },
+    "implement": {
+      "skills": [],
+      "code_references": []
+    },
+    "hypothesis": {
+      "skills": [],
+      "code_references": []
+    }
+  }
+}

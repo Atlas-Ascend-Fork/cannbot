@@ -5,6 +5,7 @@
 | 插件 | 场景 |
 |------|------|
 | [`autoresearch`](../plugins-community/autoresearch/) | Triton Ascend / AscendC / AscendC CATLASS 算子自动优化工作区，保留 baseline、plan、edit、eval 与 keep/discard 状态机 |
+| [`kernel-target-driven-rsi`](../plugins-community/kernel-target-driven-rsi/) | 使用 CostModel 依次探索数学图、数据流与切分方案，并通过 CANN Bench 验证 Ascend C 算子候选 |
 | [`ascendc-port-orchestrator`](../plugins-community/ascendc-port-orchestrator/) | AscendC 算子跨代际移植与反向算子生成 |
 | [`ascendc-ops-perf-evolution`](../plugins-community/ascendc-ops-perf-evolution/) | 已有 Ascend C 内核与 ops 仓库算子的多轮性能进化优化 |
 | [`openPangu-aoa`](../plugins-community/pangu-aoa/) | openPangu-aoa（Ascend Optimization Agent）：openPangu 亲和的 AscendC 算子生成与调优，含执行技能与策略 RSI 训练闭环 |

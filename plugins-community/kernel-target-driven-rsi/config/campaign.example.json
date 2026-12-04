@@ -1,0 +1,30 @@
+{
+  "campaign_id": "exp-crc-evolution",
+  "operator": "Exp",
+  "rel_path": "level1/exp",
+  "case_ids": ["level1/exp_1"],
+  "max_candidates": 11,
+  "max_cycles": 42,
+  "target_score": 85,
+  "bench_checkout": "/absolute/path/to/cann-bench",
+  "bench_commit": "<cann-bench-commit>",
+  "bench_version": "<cann-bench-version>",
+  "task_hashes": {
+    "proto.yaml": "0000000000000000000000000000000000000000000000000000000000000000",
+    "cases.yaml": "0000000000000000000000000000000000000000000000000000000000000000",
+    "cases.csv": "0000000000000000000000000000000000000000000000000000000000000000",
+    "golden.py": "0000000000000000000000000000000000000000000000000000000000000000",
+    "desc.md": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "soc": "ascend910b",
+  "cann_version": "<installed-cann-version>",
+  "device": "0",
+  "codex_model": "<codex-model>",
+  "skills_checkout": "/absolute/path/to/cannbot-skills",
+  "skills_commit": "<cannbot-skills-commit>",
+  "selected_skills": [
+    "ops/ascendc-precision-debug/SKILL.md",
+    "ops/ascendc-registry-invoke-template/SKILL.md",
+    "ops/ascendc-tiling-design/SKILL.md"
+  ]
+}

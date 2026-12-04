@@ -1,0 +1,29 @@
+{
+  "cost_model": "crc",
+  "max_cycles": 10,
+  "max_codex_tokens": 10000000,
+  "planned_role_tokens": {
+    "contract": 100000,
+    "explore": 100000,
+    "implement": 200000
+  },
+  "ideas_per_stage": {
+    "math": 3,
+    "dataflow": 3,
+    "tiling": 3
+  },
+  "convergence_cycles": 3,
+  "selection_policy": "model_only",
+  "calibrate_from_reports": true,
+  "ub_capacity_fraction": 0.8,
+  "min_score_improvement": 0.05,
+  "improvement_repeats": 1,
+  "require_realization": true,
+  "stage_mode": "isolated",
+  "restrict_stage_changes": false,
+  "device_profile_cases": 1,
+  "device_profile_timeout_s": 30,
+  "measurement_scenarios": 4,
+  "measurement_timeout_s": 15,
+  "architecture_on_plateau": true
+}

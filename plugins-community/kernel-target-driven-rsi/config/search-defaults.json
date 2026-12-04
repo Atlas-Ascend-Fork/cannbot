@@ -1,0 +1,20 @@
+{
+  "pool_size": 2,
+  "max_codex_tokens": 10000000,
+  "planned_role_tokens": {
+    "performance": 100000,
+    "hypothesis": 100000,
+    "candidate": 200000,
+    "diagnosis": 100000,
+    "architecture": 200000,
+    "foundation": 200000
+  },
+  "proposals_per_round": 1,
+  "target_ideas": 0,
+  "foundation_trials": 0,
+  "max_near_tie_repeats_per_candidate": 2,
+  "max_idea_attempts": 3,
+  "max_duplicate_idea_attempts": 2,
+  "idea_attempts_per_target": 10,
+  "runtime_max_codex_tokens": 0
+}

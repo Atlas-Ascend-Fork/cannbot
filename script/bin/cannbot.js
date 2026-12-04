@@ -233,7 +233,7 @@ function isWithin(root, candidate) {
   return path === "" || (path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path));
 }
 
-function installPluginAssets(pluginDir, plugin, target, sourceDefinition, skillRewrites, sharedSkills) {
+function installPluginAssets(pluginDir, plugin, target, sourceDefinition, skillRewrites, sharedSkills, extraAssets = []) {
   const relativeRoot = `.cannbot/plugins/${plugin.name}`;
   const destinationRoot = join(target, relativeRoot);
   const assets = { destinationRoot, relativeRoot };
@@ -247,7 +247,13 @@ function installPluginAssets(pluginDir, plugin, target, sourceDefinition, skillR
   }
   const canonicalDestination = resolve(realpathSync(existing), ...missing);
   const sources = [];
-  for (const name of ["workflows", "scripts", "agents", "hooks", "config.json", "framework", "quickstart.md", "state_updates.md", "LICENSE", "SKILLS_LICENSE"]) {
+  if (!Array.isArray(extraAssets) || extraAssets.some((name) =>
+    typeof name !== "string" || !/^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(name))) {
+    fail("plugin-install.json assets must list top-level asset names");
+  }
+  const assetNames = new Set(["workflows", "scripts", "agents", "hooks", "config.json", "framework",
+    "quickstart.md", "state_updates.md", "LICENSE", "SKILLS_LICENSE", ...extraAssets]);
+  for (const name of assetNames) {
     let source = join(pluginDir, name);
     if (name === "SKILLS_LICENSE" && sharedSkills) {
       source = join(sharedSkills.root, "LICENSE");
@@ -257,7 +263,10 @@ function installPluginAssets(pluginDir, plugin, target, sourceDefinition, skillR
     } else if (!existsSync(source) && sourceDefinition && name === "SKILLS_LICENSE") {
       source = join(sharedSkills?.root ?? resolve(pluginDir, "..", "..", sourceDefinition.skillsRepository), "LICENSE");
     }
-    if (!existsSync(source)) continue;
+    if (!existsSync(source)) {
+      if (extraAssets.includes(name)) fail(`declared plugin asset is missing: ${source}`);
+      continue;
+    }
     const canonicalSource = realpathSync(source);
     if (isWithin(canonicalDestination, canonicalSource) || isWithin(canonicalSource, canonicalDestination)) {
       fail(`plugin asset source overlaps its destination: ${source}`);
@@ -266,8 +275,13 @@ function installPluginAssets(pluginDir, plugin, target, sourceDefinition, skillR
   }
   rmSync(destinationRoot, { recursive: true, force: true });
   mkdirSync(destinationRoot, { recursive: true });
+  const copyOptions = { recursive: true, dereference: true };
+  if (extraAssets.length) {
+    copyOptions.filter = (path) => !["__pycache__", ".pytest_cache"].includes(basename(path))
+      && !path.endsWith(".pyc");
+  }
   for (const { name, source } of sources) {
-    cpSync(source, join(destinationRoot, name), { recursive: true, dereference: true });
+    cpSync(source, join(destinationRoot, name), copyOptions);
   }
   if (!sources.length) {
     rmSync(destinationRoot, { recursive: true, force: true });
@@ -1419,7 +1433,8 @@ async function install(options, initializing = [], skipInitializer = false) {
   }
 
   const skillRewrites = skillPathRewrites(resolvedSkills, skillsDir);
-  const assets = installPluginAssets(pluginDir, plugin, options.target, sourceDefinition, skillRewrites, sharedSkills);
+  const assets = installPluginAssets(pluginDir, plugin, options.target, sourceDefinition, skillRewrites,
+    sharedSkills, definition.assets);
   const installedAgents = installAgents(pluginDir, plugin, options.tool, options.target, assets,
     undefined, skillRewrites);
   const instructions = installInstructions(pluginDir, plugin, options.target, options.tool, assets,

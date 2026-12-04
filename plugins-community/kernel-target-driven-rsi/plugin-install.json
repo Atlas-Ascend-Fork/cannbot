@@ -1,0 +1,4 @@
+{
+  "assets": ["cost_model", "evo_optimization", "config", "ideas", "tests", "docs", "examples", "pyproject.toml", "README.md"],
+  "initializer": "scripts/install.mjs"
+}

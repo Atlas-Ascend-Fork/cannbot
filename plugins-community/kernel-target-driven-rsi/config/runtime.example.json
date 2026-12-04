@@ -1,0 +1,7 @@
+{
+  "max_full_cycles": 10,
+  "target_score": 80.0,
+  "skills_directory": "/absolute/path/to/skills-checkout",
+  "code_reference_directory": "/absolute/path/to/framework-repositories",
+  "baseline_scaffold": "bench:examples/aclnn_launch_example"
+}

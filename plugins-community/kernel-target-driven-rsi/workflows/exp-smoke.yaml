@@ -1,0 +1,29 @@
+workflow: crc-exp-smoke
+max_parallel: 1
+max_rollbacks: 0
+nodes:
+  - id: optimization
+    task_type: normal
+    title: CostModel-guided Exp evolutionary optimization
+    goal:
+      - Execute the custom CRC controller and publish its verified best passing candidate.
+    approach:
+      - Load kernel-target-driven-rsi and use the absolute prepared inputs from the workflow prompt.
+      - Invoke scripts/run_optimization.py with the campaign, baseline-source, reference, profile, config and agent-settings from the prompt. Set --root to crc-campaign inside the workflow working directory.
+      - Let CRC generate fresh math, dataflow and tiling ideas, compare them with CostModel, implement selected ideas, build and run the complete official case set. Wait for exit.
+      - Follow the optimization runner's phase scope and budgets. Consider mathematical reformulations, alternative algorithms and intermediate precision where the phase permits them, while preserving the benchmark interface and numerical requirements.
+    acceptance:
+      - The CRC runner exits successfully and crc-campaign/optimization-result.json exists.
+      - The source and complete official report pass the CRC runner's --verify command.
+      - The run contains fresh math, dataflow and tiling handoffs and CostModel rankings across its cycles, and at least one new implementation was submitted for official evaluation. With isolated stages, allow at least three optimization cycles. A verified baseline alone does not pass this smoke workflow.
+    procedure:
+      - Independently run scripts/run_optimization.py --verify with the campaign and crc-campaign root from the prompt, preserving the supplied agent settings.
+      - Check optimization/state.json and per-stage ranking.json files to report whether fresh ideas, model selection, implementation and device evaluation actually occurred; report a baseline-only result explicitly.
+      - Report target_achieved and target_gap from optimization-result.json. Successful publication does not establish target attainment.
+    out_of_scope:
+      - Changes to benchmark tasks, golden, scoring protocol or the sealed CostModel profile.
+    depends_on: []
+    executor: crc-evolution-executor
+    verifier: crc-evolution-verifier
+    max_retries: 0
+    on_exhaust: exit

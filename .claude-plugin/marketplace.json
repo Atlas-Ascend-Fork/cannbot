@@ -703,6 +703,15 @@
       "category": "development"
     },
     {
+      "name": "kernel-target-driven-rsi",
+      "source": "./plugins-community/kernel-target-driven-rsi",
+      "description": "CostModel-guided Ascend C kernel evolution with official CANN Bench verification.",
+      "version": "0.1.0",
+      "author": { "name": "CANNBot Community" },
+      "keywords": ["ascendc", "cost-model", "kernel", "optimization"],
+      "category": "development"
+    },
+    {
       "name": "autoresearch",
       "source": "./plugins-community/autoresearch",
       "description": "AutoResearch 算子内核自动优化工作区，支持 Triton Ascend、AscendC、AscendC CATLASS 和 Claude Code/OpenCode。安装请使用源码或 npm 工作区安装入口。",
