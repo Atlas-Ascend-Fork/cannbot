@@ -1,7 +1,7 @@
 {
   "name": "ascendc-ops-perf-evolution",
-  "description": "Ascend C 算子性能进化优化 Agent Team。对已有 AscendC 内核或 ops 仓库算子进行多轮并行进化优化，包含 1 个 Orchestrator Agent 和 4 个路径专用 Subagent。5 个 Skill 本体由 cannbot-skills 仓 community/ops 维护，安装时经 plugin-sources.json 从 vendor/cannbot-skills 子模块链接。",
-  "version": "1.0.1",
+  "description": "Ascend C 算子性能进化优化 Agent Team。对已有 AscendC 内核或 ops 仓库算子进行多轮并行进化优化，采用 worker/reviewer 分离架构（worker 提案，reviewer 测量与门禁）。共享 Skill 由 cannbot-skills 仓 community/ops 维护（含深度 Profiling 使用的 ops-profile-pipeline 与 msprof-op-simulator-pipeline-analysis，支持 msopprof simulator 指令级空泡/同步因果分析），经 plugin-sources.json 从 vendor/cannbot-skills 子模块链接。",
+  "version": "1.1.0",
   "author": {
     "name": "CANNBot"
   },
@@ -16,6 +16,7 @@
     "./agents/lingxi-evo.md",
     "./agents/ops-evo.md",
     "./agents/lingxi-partial.md",
-    "./agents/ops-partial.md"
+    "./agents/ops-partial.md",
+    "./agents/evo-reviewer.md"
   ]
 }

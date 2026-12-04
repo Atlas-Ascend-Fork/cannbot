@@ -29,6 +29,7 @@
 #   R14  ledger entries (lineage.jsonl) have stale null diagnosis vs world_model.json
 #   R15  open_exploration node has non-empty strategy_combination (must stay [])
 #   R16  open_exploration node has a stub description (<80 chars) after dispatch
+#   R18  agent_registry.json still has terminal=null handles (orphan agents)
 #
 # Escape hatch: LINGXI_LOOP_HOOK_DISABLE=1 downgrades to warn-only.
 
@@ -84,19 +85,23 @@ case "${stage}" in
         ;;
 esac
 
+# Collect unresolved agent handles (R18). Stage-independent — an unresolved
+# terminal=null handle either keeps an agent alive (double-write risk on
+# re-spawn) or leaks a dead handle into re-entry.
+orphan_violations="$(check_orphan_agents "${evo_dir}")"
+
 # Combine and block if any rule fired.
 all_violations=""
-if [[ -n "${wm_integrity}" ]]; then
-    all_violations="${wm_integrity}"
-fi
-if [[ -n "${state_violations}" ]]; then
-    if [[ -n "${all_violations}" ]]; then
-        all_violations="${all_violations}
-${state_violations}"
-    else
-        all_violations="${state_violations}"
+for v in "${wm_integrity}" "${state_violations}" "${orphan_violations}"; do
+    if [[ -n "${v}" ]]; then
+        if [[ -n "${all_violations}" ]]; then
+            all_violations="${all_violations}
+${v}"
+        else
+            all_violations="${v}"
+        fi
     fi
-fi
+done
 
 if [[ -n "${all_violations}" ]]; then
     reason="$(echo "${all_violations}" | head -20)"
@@ -104,6 +109,7 @@ if [[ -n "${all_violations}" ]]; then
 ${reason}
 
 Hint: run 'python3 \"${STATE_OPS_PY}\" read --evo-dir \"${evo_dir}\"' to inspect current state, then resolve the issue (complete missing partials, run wm_ops.py refine, finalize-ledger, fix wm corruption, etc.) before retrying.
+If an R18 orphan-agent violation is listed: the agent may still be running — TaskStop(task_id=<agent_id>) each listed handle, then 'python3 \"${EVO_SCRIPTS_DIR}/agent_registry.py\" mark-terminal --evo-dir \"${evo_dir}\" --round <r> --parallel-idx <p> --role <worker|reviewer>' to close the ledger entry. Agents you intentionally keep running (e.g. waiting to harvest a still-productive partial) may instead be left until their SubagentStop marker lands — but they must be resolved before re-spawning the same slot.
 To bypass in emergency only: export LINGXI_LOOP_HOOK_DISABLE=1"
 fi
 

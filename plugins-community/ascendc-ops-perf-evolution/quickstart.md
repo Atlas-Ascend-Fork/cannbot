@@ -11,7 +11,7 @@ Ascend C 算子性能进化优化模式适用于**已有 AscendC 内核或 ops �
 步骤 1: 环境检测 + 设备绑定  (NPU、CANN、目标路径)
 步骤 2: 基线性能评估        (ops-profiling / ascendc-ops-evaluation)
 步骤 3: 世界模型初始化      (ascendc-evolution-world-model)
-步骤 4: 多轮进化优化        (每轮：策略选择 → 并行生成变体 → 构建/评估 → 证据积累)
+步骤 4: 多轮进化优化        (每轮：策略选择 → worker 提议 → reviewer 测量/审查 → 证据积累)
 步骤 5: 最佳方案确定 + 泛化验证
 步骤 6: 生成 evolution-report_*.html
 ```
@@ -96,6 +96,32 @@ CANNBot 会自动调度 `ascendc-ops-perf-evolution` Agent，由其内部调度 
 6. 选择最佳方案，进行泛化验证
 7. 生成 `evolution-report_*.html`
 
+### 非交互 / 批量启动（launcher）
+
+```bash
+bash plugins-community/ascendc-ops-perf-evolution/scripts/launch_evo_session.sh \
+  --workdir /path/to/evo_workdir \
+  --prompt /path/to/prompt.txt \
+  --evo-dir /path/to/evo_workdir/output/<op>_evo_<ts> \
+  --device 1
+```
+
+脚本会：
+- 从 prompt 的 `strategy_combination=` / `策略组合:` / `sig=[...]` 提取策略签名并设置
+  `CANNBOT_STRATEGY_SIG`；
+- 设置 `CANNBOT_KNOWLEDGE_EVENT_LOG`、session/round/variant 与设备；
+- 后台启动 `claude -p ... --output-format stream-json`，PID/日志落在 EVO_DIR。
+
+已有 launcher 只需加两行：
+
+```bash
+eval "$(python3 .claude/skills/ascendc-evolution-strategies/scripts/knowledge_sig.py env --prompt "$PROMPT")"
+export CANNBOT_KNOWLEDGE_EVENT_LOG="$EVO_DIR/knowledge_events.jsonl"
+```
+
+round/会话结束后按 `AGENTS.md` 的“知识使用 Trace”跑 `knowledge_eval.py finalize`，
+自动补 `card_use` / `outcome` 并得到 gold recall / card_reads 报告。
+
 ### 产出物示例
 
 进化完成后的 `output/<op_name>_<mode>_<timestamp>/` 目录：
@@ -126,6 +152,15 @@ output/add_layer_norm_custom_ops-evo_20260520_141500/
 | 每个变体的精度/性能 | `round_N/parallel_K/evaluation_results.json` |
 | 当前进度（任务跑到哪了） | `cat state.json` |
 | 为什么进化停滞 | `world_model.json` 的 `stagnation_count` + `open_questions` 字段 |
+| 深度 Profiling 证据 | `round_N/parallel_K/deep_profiling_result.json` 与 `world_model.json` 节点的 `profiling_evidence` |
+
+深度 Profiling（§4.4.3）由 `lingxi-evo` 调用 `wm_ops.py deep-profiling`，底层使用
+`ops-profile-pipeline` skill 的 `run_deep_profiling.py` 自动发现证据：
+`op_summary_*.csv`（msprof）→ 硬件 `PipeTrace.json` / CANN 仿真 `coreN.cubecoreN`
+/ TileLang simulator trace（指令级）→ `evaluation_results.json -> evolved.pipeline`
+（兜底）。有 trace 时 `profiling_evidence.trace.available=true`，并给出组件驻留、
+compute∩MTE 重叠与 `overlap_status`；无 trace 时显式标记 `trace.available=false`。
+驻留/重叠是代理指标，不是 PMU 独占 stall。
 
 ### Tips
 
@@ -149,6 +184,7 @@ output/add_layer_norm_custom_ops-evo_20260520_141500/
 |-------|------|---------|
 | `npu-arch` | NPU 架构与芯片规格查询（数据源：CANN 包 platform_config、白皮书） | 所有 |
 | `ops-profiling` | 性能采集与分析 | 所有 |
+| `ops-profile-pipeline` | 深度 Profiling：op_summary / Chrome trace / PipeTrace 指令级流水与组件诊断（供 `lingxi-evo` §4.4.3 使用；由 cannbot-skills 仓 community/ops 维护，`init.sh` 自动安装） | TileLang 基线内核路径 |
 | `ascendc-ops-evaluation` | ops 仓库算子构建与评估 | Ops 仓库路径 |
 | `ascendc-evolution-knowledge` | 优化知识与模式参考 | 所有 |
 | `ascendc-evolution-strategies` | 优化策略库查询 | 所有 |

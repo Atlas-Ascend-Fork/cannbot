@@ -7,6 +7,8 @@
     "community/ops/ascendc-evolution-strategies",
     "community/ops/ascendc-evolution-world-model",
     "community/ops/ascendc-ops-evaluation",
+    "community/ops/ops-profile-pipeline",
+    "community/ops/msprof-op-simulator-pipeline-analysis",
     "community/ops/tilelang2ascend-translator",
     "ops/npu-arch",
     "ops/ops-profiling"

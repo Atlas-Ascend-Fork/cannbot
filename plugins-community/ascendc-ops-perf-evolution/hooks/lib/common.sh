@@ -66,8 +66,13 @@ _resolve_evo_skill_root() {
 }
 EVO_SKILL_ROOT="$(_resolve_evo_skill_root)"
 
+# Scripts directory of the world model skill. Kept as an explicit variable so
+# hooks that need sibling scripts (agent_registry.py, wm_ops.py,
+# transcript_audit.py, ...) resolve them relative to the same skills tree.
+EVO_SCRIPTS_DIR="${EVO_SKILL_ROOT}/ascendc-evolution-world-model/scripts"
+
 # Locate state_ops.py relative to the skills repo.
-STATE_OPS_PY="${EVO_SKILL_ROOT}/ascendc-evolution-world-model/scripts/state_ops.py"
+STATE_OPS_PY="${EVO_SCRIPTS_DIR}/state_ops.py"
 
 # Locate the user project root. CLAUDE_PROJECT_DIR is set by Claude Code;
 # fall back to the hook process cwd when invoked outside Claude Code.
@@ -125,7 +130,7 @@ find_evo_dir() {
     fi
     python3 -c "
 import sys
-sys.path.insert(0, '${EVO_SKILL_ROOT}/ascendc-evolution-world-model/scripts')
+sys.path.insert(0, '${EVO_SCRIPTS_DIR}')
 from state_ops import find_evo_dir
 d = find_evo_dir('${start}')
 # Normalize backslashes so the result is safe to re-embed into quoted
@@ -197,4 +202,4 @@ except Exception:
 }
 
 export -f hook_log hook_block hook_allow find_evo_dir read_state_field
-export PLUGIN_ROOT PROJECT_ROOT EVO_SKILL_ROOT STATE_OPS_PY HOOK_DISABLED HOOK_NAME
+export PLUGIN_ROOT PROJECT_ROOT EVO_SKILL_ROOT EVO_SCRIPTS_DIR STATE_OPS_PY HOOK_DISABLED HOOK_NAME

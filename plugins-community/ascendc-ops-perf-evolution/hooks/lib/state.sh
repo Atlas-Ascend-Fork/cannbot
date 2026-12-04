@@ -189,11 +189,11 @@ except Exception:
     # 仅检查"字段存在"，不强制 18 词表内（容错给 LLM 学习空间）。
     # 触发条件：stage 在 round_refine/round_react/round_checkpoint 或 done 之前
     local wm_path="${evo_dir}/world_model.json"
-    if [[ -f "${wm_path}" ]] && [[ -f "${EVO_SKILL_ROOT}/ascendc-evolution-world-model/scripts/wm_ops.py" ]]; then
+    if [[ -f "${wm_path}" ]] && [[ -f "${EVO_SCRIPTS_DIR}/wm_ops.py" ]]; then
         case "${stage}" in
             round_refine|round_react|round_checkpoint|round_select)
                 local r13_output
-                r13_output="$(python3 "${EVO_SKILL_ROOT}/ascendc-evolution-world-model/scripts/wm_ops.py" \
+                r13_output="$(python3 "${EVO_SCRIPTS_DIR}/wm_ops.py" \
                     validate-diagnosis --wm-path "${wm_path}" 2>/dev/null)"
                 if [[ -n "${r13_output}" ]]; then
                     # 解析 issues_count > 0 表示有缺 diagnosis 的节点
@@ -270,6 +270,54 @@ print(stale)
     return 0
 }
 
+# Stage-independent check on agent_registry.json: R18 orphan agent handles.
+# A registered handle with terminal=null means the partial agent was never
+# observed to stop (no exit marker → no SubagentStop hook pass, no explicit
+# mark-terminal). It is either still running (re-spawn would double-write the
+# same parallel dir) or died silently (handle leak). The re-entry protocol
+# (lingxi-evo.md 重入节) resolves these via TaskStop + mark-terminal before
+# continuing; this rule blocks a session from stopping while unresolved
+# handles exist (the agent-leak counterpart of unreleased device leases).
+#
+# Exposes:
+#   check_orphan_agents <evo_dir>
+# which echoes one R18 violation line per round with live handles (empty = none).
+check_orphan_agents() {
+    local evo_dir="$1"
+    local registry_py="${EVO_SCRIPTS_DIR}/agent_registry.py"
+
+    # Registry script missing (pre-upgrade install) → noop, not an error.
+    [[ -f "${registry_py}" ]] || return 0
+
+    python3 - "$registry_py" "$evo_dir" <<'PYEOF' 2>/dev/null
+import json
+import os
+import subprocess
+import sys
+
+registry_py, evo_dir = sys.argv[1], sys.argv[2]
+try:
+    out = subprocess.run(
+        [sys.executable, registry_py, "check-orphans", "--evo-dir", evo_dir],
+        capture_output=True, text=True, timeout=30)
+    orphans = json.loads(out.stdout or "{}")
+except Exception:
+    sys.exit(0)  # unreadable registry must not block stops
+
+for rk in sorted(orphans):
+    for slot, roles in sorted(orphans[rk].items()):
+        for role, entry in sorted(roles.items()):
+            agent_id = entry.get("agent_id") or "unknown"
+            spawned = entry.get("spawned_at") or "unknown"
+            print(f"R18: {rk}/{slot} role={role} agent_id={agent_id} spawned_at={spawned} "
+                  f"terminal=null (live or silently dead); resolve via TaskStop(task_id={agent_id}) "
+                  f"then 'python3 {registry_py} "
+                  f"mark-terminal --evo-dir {evo_dir} --round {rk[len('round_'):]:s} "
+                  f"--parallel-idx {slot[len('parallel_'):]:s} --role {role}' "
+                  f"(or wait for its SubagentStop marker)")
+PYEOF
+}
+
 
 # Stage-independent rules on world_model.json itself. Safe to call regardless
 # of stage (including terminal stages done/aborted), since these check whether
@@ -305,3 +353,4 @@ print(','.join(r16[:3]))
 
 export -f check_stop_rules
 export -f check_wm_integrity_rules
+export -f check_orphan_agents
