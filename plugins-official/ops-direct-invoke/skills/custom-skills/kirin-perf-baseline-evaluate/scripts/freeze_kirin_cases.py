@@ -27,7 +27,7 @@ try:
 except Exception:
     yaml = None
 
-from _log import DATA_LOGGER, run_cli
+from _log import DATA_LOGGER, LOGGER, run_cli
 
 
 def load_cases(path):
