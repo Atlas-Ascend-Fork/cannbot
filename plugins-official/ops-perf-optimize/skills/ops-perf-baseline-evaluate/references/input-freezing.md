@@ -15,13 +15,15 @@ python3 "$WORKFLOW_SCRIPTS/preflight_dependencies.py" --request <optimization-re
 
 基线阶段接收主 Agent 定稿的 request JSON，包括用户明确委托全自动执行的请求。`validate-request` 校验 schema、确认状态、路径和 Python 版本；CANN 选择 `inherit` 时还校验确认时的环境快照。失效时返回主 Agent，按本次启动方式修复。
 
+标准调优中，基线评估可根据已提供的性能结果在 freeze 前从源用例集提出性能目标子集，并将两套用例的路径和范围交给主 Agent。主 Agent 按已确认的性能目标范围定稿 `performance_cases`，需要调整范围时沿用[请求确认规则](../../ops-perf-optimize-workflow/references/request-intake.md)。筛选缩小性能集时，如果原请求通过 `reuse_performance` 将源用例集用于回归，且用户未另行指定回归范围，则将 `functional.mode` 设为 `existing`，用 `functional.cases` 保留完整源用例集。用定稿后的请求完成预检和冻结。
+
 使用 `$WORKFLOW_SCRIPTS/prepare_case_sets.py freeze --request <optimization-request.json>` 把 request 复制到运行目录，原子生成 `run-manifest.json`（run 级，根目录）和模式对应集合（写入 `baseline/` 阶段文件夹）。manifest 记录 request 路径/SHA、本次源码与用例身份、目标和环境；源码身份在源码树哈希之外附带 git 事实（`head_commit` 与脏文件清单，非 git 目录为 null），供准备期核对基线 commit。standard 使用以下四类集合：
 
 | 集合 | 文件 | 用途 |
 |---|---|---|
 | 性能全集 | `performance-full-cases.csv` | 最终性能比较 |
 | 性能调优子集 | `performance-tuning-cases.csv` | 每轮分析与性能采集，最多 50 条 |
-| 功能全集 | `functional-full-cases.csv` 或 `functional-full/` | 最终功能回归 |
+| 功能全集 | `functional-full-cases.csv` 或 `functional-full/` | 最终精度回归及集成逐例性能回退检查 |
 | 功能验收子集 | `functional-acceptance-cases.csv` | 预处理与候选快速门禁，最多 40 条 L0 |
 
 脚本记录源路径、数量、SHA、选择算法版本、选中 case 及覆盖标签。全集不超过上限时子集等于全集；超过上限时用稳定的 `coverage-v1` 做覆盖优先选择。性能全集超过 50 条时，manifest 标记 `confirmation=pending`。主 Agent 展示脚本选出的子集，常规请求等待用户确认后调用 `confirm-performance`。本次明确委托全自动执行且子集满足用户指定范围时，可直接采纳并用 `--by 'Agent（用户授权全自动执行）'` 记录来源。禁止默认取前 N、随机抽样或后续重选。
