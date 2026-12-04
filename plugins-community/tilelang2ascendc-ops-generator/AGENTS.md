@@ -20,6 +20,7 @@ skills:
   - tilelang-api-best-practices
   - tilelang-programming-model-guide
   - tilelang-perf-optimization
+  - tilelang-performance-best-practices
   - ascendc-perf-optimize
   - tilelang2ascendc-knowledge
 permission:

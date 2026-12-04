@@ -9,6 +9,7 @@ skills:
   - ascendc-crash-debug
   - ascendc-perf-optimize
   - tilelang-perf-optimization
+  - tilelang-performance-best-practices
   - tilelang-op-design
   - tilelang-op-develop
   - tilelang-api-best-practices
