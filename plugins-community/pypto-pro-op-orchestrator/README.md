@@ -28,7 +28,9 @@
 | `pypto-pro-op-debugger` | 定位一个失败边界，给证据与修复建议 | 不修改交付候选 |
 | `pypto-pro-op-verifier` | 独立检查实际候选 | 只读检查，不改被检查文件 |
 | `pypto-pro-op-optimizer` | 一个连贯优化思路的实现 + 正确性 + 性能对比 | 不包揽全部优化 |
-| `pypto-pro-op-tool` | 环境核对、探针、编译运行、计时采集、交付整理 | 不改交付候选/验收判据/测量协议 |
+| `pypto-pro-op-tool` | 环境准备、探针、编译运行、计时采集、交付整理 | 环境准备独立会话，发布任务级 `.environment` |
+
+Linux 本地、Linux Bash SSH、Windows PowerShell SSH 和 Windows Git Bash SSH 使用同一份 [环境交接协议](workflows/references/environment-handoff.md)。环境就绪后，执行角色只需任务给定的清单引用和候选材料。
 
 ## 触发方式概览
 
@@ -45,9 +47,8 @@
 
 ### 环境要求
 
-需要 Node.js 20.11+ 与已安装并配置好的 Agent CLI（目前验证的客户端为 OpenCode、
-Codex、Claude Code）。运行算子开发与调优还需要用户自行配置可用的 PyPTO-Pro 环境
-（CANN、设备运行时与测评环境）。
+客户端需要 Node.js 20.11+ 与已安装并配置好的 Agent CLI。Linux 执行机需要与任务配套的
+PyPTO-Pro、CANN、设备运行时和测评环境。分机开发时，客户端通过 OpenSSH 调用 Linux 执行机。
 
 ### 安装入口
 
@@ -64,6 +65,7 @@ bash init.sh project opencode /path/to/your-workspace
 两种方式都是 project-scope 安装（init.sh 的 `project` 子命令即项目级），需要网络：
 安装时克隆 [cannbot-skills](https://gitcode.com/cann/cannbot-skills)，并软链
 `pypto-pro-kernel` 到客户端的 Skill 目录。
+Windows PowerShell 使用 npm 入口。
 主 agent 提示词装配进项目根 `AGENTS.md`（Claude 客户端为 `CLAUDE.md`）。
 最短操作步骤见 [QUICKSTART.md](QUICKSTART.md)。
 

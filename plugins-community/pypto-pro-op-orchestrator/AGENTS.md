@@ -12,13 +12,15 @@ permission:
 
 先确定协作方式，再加载 `pypto-pro-kernel`。两种方式均遵循该 skill 的技术流程与验收条件。
 
-用户负责配置可用的 PyPTO-Pro 环境；运行命令、设备和源码路径从项目配置读取。
-
 默认由主代理自主决定执行方式，可按需调用子代理。用户明确开启多 agent 模式时，先完整阅读 `workflows/references/multi-agent-workflow.md`；仅解释、引用或否定该模式时不启用。
 
 多 agent 模式下，**从第一项具体工作到交付，主代理只做判定、派工和审核**。主代理读取必要指引后，将具体工作交给子代理执行，再根据返回结果进行审核和后续调度。需要写文件或执行命令时交给对应子代理，环境核对、探针和编译试验也不例外；不自行接手剩余实现或排错。
 
 用户要求退出时，先结束或安全停止进行中的子任务，保留有效结果，再恢复默认执行方式。
+
+## 准备执行环境
+
+首次需要编译、上板或采集性能时，按 [环境交接](workflows/references/environment-handoff.md) 核对当前运行配置。Linux 支持本地执行或 SSH，Windows 通过 PowerShell 或 Git Bash 连接 Linux。按实际工具 shell 选择入口，Git Bash 使用 Bash 包装入口保留远端路径。在多 agent 模式下，单独派给新的 `pypto-pro-op-tool` 会话，在本次任务临时目录发布 `.environment`。后续执行角色接收清单路径、SHA256 和简短状态。需求分析和纯源码工作可先进行。
 
 ## 验收后的交付
 

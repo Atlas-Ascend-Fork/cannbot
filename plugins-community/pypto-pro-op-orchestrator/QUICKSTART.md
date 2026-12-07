@@ -4,10 +4,11 @@
 
 ## 准备环境
 
-- Git、Python 3.10+ 和 Node.js 20.11+；运行测试需要 pytest，npm 安装还需要 npm/npx。
-- 可用的昇腾 NPU，以及版本配套的 CANN、驱动、固件、PyTorch 和 `torch_npu`。
-- PyPTO 环境：优先使用 10 月 30 日后的源码编译版本；10 月 30 日前的版本可能存在兼容性问题，影响算子生成和性能。参考[源码仓库](https://gitcode.com/cann/pypto)和[编译安装指南](https://pypto.gitcode.com/install/build_and_install.html)。
-- 已安装并配置好所选客户端。
+- 客户端需要 Git、Node.js 20.11+ 和已配置的 Agent CLI。npm 安装使用 npm/npx。SSH 模式使用客户端的 OpenSSH。
+- Linux 执行机需要 Python 3.10+ 和任务需要的测试依赖。上板使用昇腾 NPU 与配套的 CANN、驱动、固件、PyTorch、`torch_npu` 及 PyPTO Pro。
+- 优先提供项目当前环境入口和任务所需的验证能力。框架安装见 [PyPTO 编译安装指南](https://pypto.gitcode.com/install/build_and_install.html)。
+
+Linux 用户可以选择本地执行或通过 SSH 连接 Linux 执行机。Windows 用户可以从 PowerShell 或 Git Bash 连接远端 Linux。提供 SSH 目标、可写目录、项目环境入口和设备配置，编排器按 [环境交接](workflows/references/environment-handoff.md) 准备本次运行。
 
 ## 安装与启动
 
@@ -19,6 +20,8 @@ cd pypto-workspace
 ```
 
 展开对应客户端，在当前工作区选择一种方式安装，然后启动客户端。
+
+Windows PowerShell 在项目目录执行对应客户端的 npm 安装命令，例如 `npx @cannbot-plugin/cannbot@latest install pypto-pro-op-orchestrator --tool codex`。
 
 <details>
 <summary>OpenCode</summary>
@@ -62,7 +65,7 @@ bash ../cannbot/plugins-community/pypto-pro-op-orchestrator/init.sh \
   project claude "$PWD"
 ```
 
-**启动**：运行 `claude`。
+**启动**：在项目目录运行 `claude`。Windows Git Bash 用户在 Git Bash 中运行此命令。Claude Code 找不到 Git Bash 时，将 `CLAUDE_CODE_GIT_BASH_PATH` 设为 Git for Windows 的 `bash.exe` 的 Windows 路径，再启动 Claude Code。
 
 </details>
 
