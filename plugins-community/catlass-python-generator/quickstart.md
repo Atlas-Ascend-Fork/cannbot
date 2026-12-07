@@ -95,7 +95,7 @@ cannbot-skills 仓内直接使用。
 再按「正确性 → 边界 → 性能细节」扩展。骨架只是测量工件，不改变最终 kernel 划分。阶段
 顺序固定为 focused test → **full test #1** → **merge**（仅 `merge_required: true`，
 无融合时记 `not_applicable`）→ **full test #2** → optimize（有目标走模式 A，无目标走模式 B
-2~3 轮，上限 3 轮）→ **quality-review（硬门禁，catlass-python-code-review skill）** → targeted/final review →
+2~3 轮，上限 3 轮）→ targeted/final review →
 全量测试验收（kernel 变化时补跑 **full test #3**，无融合阶段时记 `#2`）→ [benchmark]。
 每次进入下一阶段前都要先跑门禁并通过：
 
@@ -146,10 +146,11 @@ python3 skills/catlass-python-workflow/scripts/gate.py <阶段> --workspace <项
 | `catlass-python-bench` | 独立验证正确性与测量性能 | `用 solution、workload 和 definition 执行 benchmark` |
 | `catlass-python-optimize` | 独立优化已有算子 | `优化 matmul，目标 mean_ms < 0.5` |
 | `catlass-python-knowledge` | 查询或记录 CATLASS Python 知识 | `查询 layout 不一致的排查方法` |
-| `catlass-python-code-review` | 交付代码质量审查（37 条清单 + safety 分级 + delta 复审） | 工作流 optimize 收口后自动执行；或 `对交付代码做质量审查` |
+| `catlass-python-code-review` | 交付代码质量审查与整改（39 条清单 + safety 分级 + delta 复审） | **用户显式发起**：闭环后说 `review 代码` / `整改代码` / `规范代码` / `加固代码` 即触发，随时可用 |
 
-> **提示：** `debug` 与 targeted/final review 已内置在 `develop` 流程中；`quality-review`
-> 是独立 skill，在 optimize 收口后、final review 之前执行（硬门禁）。冻结后的
+> **提示：** `debug` 与 targeted/final review 已内置在 `develop` 流程中；
+> `catlass-python-code-review` 是用户显式调用的独立加固 skill（工作流默认不做
+> 质量审查，闭环后随叫随到）。冻结后的
 > `DESIGN.md` 评测口径不应直接修改；实现方案变化时在 `ITERATIONS.md` 记录设计修订。
 
 ---
