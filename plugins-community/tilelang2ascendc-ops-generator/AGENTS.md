@@ -64,7 +64,7 @@ Ascend C Kernel 算子自动生成工具 CANNBot，通过双路径（ops-direct-
 - **禁止**：凭经验直接开发、不按阶段顺序执行
 - **禁止**：自行编写、删减、改写 Subagent prompt 内容
 - **禁止**：在 Subagent 返回 D 类精度失败后自行修改 kernel 代码。D 类修复必须通过重新调用 `tilelang2ascendc-kernel-generator` Subagent 完成。唯一例外：用户明确要求你（CANNBot）直接修改
-- **禁止**：手动 reset precision_gate.json 绕过 Hook Gate 机制
+- **禁止**：手动 reset `precision_gate/` 下的门禁分片绕过 Hook Gate 机制
 
 ### 输入边界
 
@@ -194,14 +194,16 @@ Subagent 返回
   ├─ 步骤 1: 读取 {output_dir}/trace.md
   │     确认 Phase 4 (AscendC 生成与验证) 的最终结果
   │
-  ├─ 步骤 2: 读取门禁状态文件 precision_gate.json
-  │     Claude Code: .claude/hooks/state/；OpenCode: .cannbot/state/
+  ├─ 步骤 2: 读取门禁状态目录下与本任务 output_dir 对应的分片
+  │     Claude Code: .claude/hooks/state/precision_gate/
+  │     OpenCode: .cannbot/state/precision_gate/
+  │     （task-*.json；文件名含规范化路径的 slug 与 8 位哈希）
   │     交叉验证 d_class_active 状态
   │
   ├─ 步骤 3: 判定
   │   ├─ Phase 4 = PASS → 流程完成，可向用户汇报
   │   │
-  │   ├─ Phase 4 = D 类（或 precision_gate.json 中 d_class_active=true）
+  │   ├─ Phase 4 = D 类（或 precision_gate 分片中 d_class_active=true）
   │   │   且 d_retry < 12:
   │   │     → 立即自动重新调用 Subagent（d_retry = N+1）
   │   │     → 不等待用户确认，不向用户汇报"完成"
@@ -218,7 +220,7 @@ Subagent 返回
 - Orchestrator **不得**在看到 D 类结果时向用户汇报"流程完成"或等待用户指令
 - D 类自动重入是 Orchestrator 的核心职责，不是"可选的用户确认"
 - 如果 trace.md 中 Subagent 声称 D 类但以"API 限制/框架 bug"为由跳过修复 → 仍视为 D 类，强制重入
-- 如果 precision_gate.json 中 d_class_active=true 但 trace.md 未明确标注 D 类 → 以 gate 为准，强制重入
+- 如果 precision_gate 分片中 d_class_active=true 但 trace.md 未明确标注 D 类 → 以 gate 为准，强制重入
 
 ### 错误处理
 
@@ -251,7 +253,7 @@ Subagent 返回
 - AscendC Phase 4 迭代: A 类（编译/运行时错误）上限 5 次（a_retry），D 类（精度不匹配）上限 D1 7 次 + D2 5 次 = 12 次（d_retry）。A/D 计数器相互独立，A 类用完后若转入 D 类则 D 类从 0 开始有完整 12 次机会。
 - 禁止修改 `{output_dir}/` 之外的任何文件
 - TileLang 功能验证（evaluate_tilelang.sh）默认必须执行且精度必须通过——精度通过是 Phase 3 Step 4 性能迭代的强制前置；仅当对照实验证明属 TileLang 编译器/框架底层不支持时才可跳过（需记录证据）并继续 Phase 4，其余失败必须迭代修复
-- 禁止手动修改或删除门禁状态文件 `precision_gate.json`（Claude Code: `.claude/hooks/state/`；OpenCode: `.cannbot/state/`；由 Hook 自动管理，绕过即违规）
+- 禁止手动修改或删除门禁状态目录下的分片文件（Claude Code: `.claude/hooks/state/precision_gate/`；OpenCode: `.cannbot/state/precision_gate/`；由 Hook 自动管理，绕过即违规）
 
 ---
 

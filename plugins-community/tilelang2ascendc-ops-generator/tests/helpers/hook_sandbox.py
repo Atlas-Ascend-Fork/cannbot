@@ -45,6 +45,11 @@ class HookSandbox:
         )
         self.project = self.root / "project"
         self.project.mkdir()
+        # 进程内调用与子进程调用都通过 CANNBOT_STATE_DIR 指向沙箱状态目录，
+        # 避免宿主的 CLAUDE_PROJECT_DIR 把状态写到真实项目里。
+        self.state_dir = self.root / "state"
+        self._old_state_dir = os.environ.get("CANNBOT_STATE_DIR")
+        os.environ["CANNBOT_STATE_DIR"] = str(self.state_dir)
 
     # ── properties ──────────────────────────────────────────
     @property
@@ -52,13 +57,9 @@ class HookSandbox:
         env = os.environ.copy()
         env["CLAUDE_PLUGIN_ROOT"] = str(self.root)
         env["CLAUDE_PROJECT_DIR"] = str(self.project)
+        env["CANNBOT_STATE_DIR"] = str(self.state_dir)
         env.pop("PROJECT_ROOT", None)
         return env
-
-    @property
-    def state_dir(self):
-        """当前实现的状态目录（插件根下的 .claude/hooks/state）。"""
-        return self.root / ".claude" / "hooks" / "state"
 
     # ── static helpers ──────────────────────────────────────
     @staticmethod
@@ -79,6 +80,10 @@ class HookSandbox:
 
     # ── lifecycle ───────────────────────────────────────────
     def cleanup(self):
+        if self._old_state_dir is None:
+            os.environ.pop("CANNBOT_STATE_DIR", None)
+        else:
+            os.environ["CANNBOT_STATE_DIR"] = self._old_state_dir
         shutil.rmtree(self.root, ignore_errors=True)
 
     # ── module loading ──────────────────────────────────────
@@ -89,15 +94,21 @@ class HookSandbox:
         )
         module = importlib.util.module_from_spec(spec)
         # 固定模块级路径常量，避免宿主的同名环境变量把状态指到仓库里
-        with mock.patch.dict(
-            os.environ,
-            {
-                "CLAUDE_PLUGIN_ROOT": str(self.root),
-                "CLAUDE_PROJECT_DIR": str(self.project),
-                "PROJECT_ROOT": "",
-            },
-        ):
-            spec.loader.exec_module(module)
+        sys.modules.pop("gate_state", None)
+        sys.path.insert(0, str(self.hooks))
+        try:
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "CLAUDE_PLUGIN_ROOT": str(self.root),
+                    "CLAUDE_PROJECT_DIR": str(self.project),
+                    "PROJECT_ROOT": "",
+                    "CANNBOT_STATE_DIR": str(self.state_dir),
+                },
+            ):
+                spec.loader.exec_module(module)
+        finally:
+            sys.path.remove(str(self.hooks))
         return module
 
     def call_main(self, module, mode, payload):

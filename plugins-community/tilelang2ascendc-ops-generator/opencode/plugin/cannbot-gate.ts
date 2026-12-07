@@ -149,7 +149,11 @@ export const CannbotGate = async ({ directory }) => {
           hooksDir,
           "skill_script_hook.py",
           [],
-          { tool_name: "Bash", tool_input: { command } },
+          {
+            tool_name: "Bash",
+            tool_input: { command },
+            session_id: String(input.sessionID ?? ""),
+          },
           env,
           BASH_HOOK_TIMEOUT_MS,
         )
@@ -176,7 +180,11 @@ export const CannbotGate = async ({ directory }) => {
             hooksDir,
             "doc_gate.py",
             ["--mode", "pre"],
-            { tool_name: "Edit", tool_input: { file_path: filePath } },
+            {
+              tool_name: "Edit",
+              tool_input: { file_path: filePath },
+              session_id: String(input.sessionID ?? ""),
+            },
             env,
             DOC_GATE_TIMEOUT_MS,
           )
@@ -206,7 +214,11 @@ export const CannbotGate = async ({ directory }) => {
           hooksDir,
           "doc_gate.py",
           ["--mode", "post"],
-          { tool_name: "Read", tool_input: { file_path: filePath } },
+          {
+            tool_name: "Read",
+            tool_input: { file_path: filePath },
+            session_id: String(input.sessionID ?? ""),
+          },
           env,
           DOC_GATE_TIMEOUT_MS,
         )
@@ -217,7 +229,11 @@ export const CannbotGate = async ({ directory }) => {
           hooksDir,
           "doc_gate.py",
           ["--mode", "skill_post"],
-          { tool_name: "Skill", tool_input: { skill } },
+          {
+            tool_name: "Skill",
+            tool_input: { skill },
+            session_id: String(input.sessionID ?? ""),
+          },
           env,
           DOC_GATE_TIMEOUT_MS,
         )
@@ -231,16 +247,26 @@ export const CannbotGate = async ({ directory }) => {
     // 前置/后置门禁不受影响。
     "experimental.chat.system.transform": async (_input, output) => {
       try {
-        const gateFile = path.join(stateDir, "precision_gate.json")
-        if (!fs.existsSync(gateFile)) return
-        const state = JSON.parse(fs.readFileSync(gateFile, "utf8"))
-        if (!state || !state.d_class_active) return
-        output.system.push(
-          `[CANNBot 恢复提示] 上一轮存在未完成的 D 类精度问题（stage=${state.stage ?? "D1"}）。` +
-            `必须通过 tilelang2ascendc-kernel-generator 子代理按 4.5D 流程继续修复，禁止汇报流程完成。`,
-        )
+        const shardDir = path.join(stateDir, "precision_gate")
+        if (!fs.existsSync(shardDir)) return
+        for (const name of fs.readdirSync(shardDir)) {
+          if (!name.startsWith("task-") || !name.endsWith(".json")) continue
+          try {
+            const shard = path.join(shardDir, name)
+            const state = JSON.parse(fs.readFileSync(shard, "utf8"))
+            if (!state || !state.d_class_active) continue
+            const used = (state.debug_call_count ?? 0) + (state.tune_call_count ?? 0)
+            output.system.push(
+              `[CANNBot 恢复提示] 任务 ${state.output_dir ?? name} 存在未完成的 D 类精度问题` +
+                `（stage=${state.stage ?? "D1"}，已用 ${used}/12 次）。` +
+                `必须通过 tilelang2ascendc-kernel-generator 子代理按 4.5D 流程继续修复，禁止汇报流程完成。`,
+            )
+          } catch {
+            // 单个分片损坏时跳过
+          }
+        }
       } catch {
-        // 状态文件损坏时忽略
+        // 状态目录不可读时忽略
       }
     },
   }

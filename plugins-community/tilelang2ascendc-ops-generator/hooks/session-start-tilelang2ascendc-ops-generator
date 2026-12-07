@@ -11,10 +11,18 @@
 echo "[tilelang2ascendc-ops-generator] Session started."
 
 # Precision Gate 中断恢复检查
-GATE_FILE="${CLAUDE_PLUGIN_ROOT}/.claude/hooks/state/precision_gate.json"
-if [ -f "$GATE_FILE" ]; then
-    D_CLASS_ACTIVE=$(python3 -c "import json; d=json.load(open('$GATE_FILE')); print(d.get('d_class_active', False))" 2>/dev/null)
-    if [ "$D_CLASS_ACTIVE" = "True" ]; then
+# 状态按任务分片（<state_root>/precision_gate/task-*.json），这里逐个分片扫描。
+if [ -n "${CANNBOT_STATE_DIR:-}" ]; then
+    GATE_DIR="${CANNBOT_STATE_DIR}/precision_gate"
+else
+    PROJECT_STATE_ROOT="${PROJECT_ROOT:-${CLAUDE_PROJECT_DIR:-${CLAUDE_PLUGIN_ROOT}}}"
+    GATE_DIR="${PROJECT_STATE_ROOT}/.claude/hooks/state/precision_gate"
+fi
+if [ -d "$GATE_DIR" ]; then
+    for GATE_FILE in "$GATE_DIR"/task-*.json; do
+        [ -f "$GATE_FILE" ] || continue
+        D_CLASS_ACTIVE=$(python3 -c "import json; d=json.load(open('$GATE_FILE')); print(d.get('d_class_active', False))" 2>/dev/null)
+        [ "$D_CLASS_ACTIVE" = "True" ] || continue
         OUTPUT_DIR=$(python3 -c "import json; d=json.load(open('$GATE_FILE')); print(d.get('output_dir', 'unknown'))" 2>/dev/null)
         STAGE=$(python3 -c "import json; d=json.load(open('$GATE_FILE')); print(d.get('stage', 'D1'))" 2>/dev/null)
         DEBUG_COUNT=$(python3 -c "import json; d=json.load(open('$GATE_FILE')); print(d.get('debug_call_count', 0))" 2>/dev/null)
@@ -32,5 +40,5 @@ if [ -f "$GATE_FILE" ]; then
         echo "║    进入 D 类精度修复流程                                     ║"
         echo "╚══════════════════════════════════════════════════════════════╝"
         echo ""
-    fi
+    done
 fi

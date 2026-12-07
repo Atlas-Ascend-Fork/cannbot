@@ -10,11 +10,11 @@
 # ----------------------------------------------------------------------------------------------------------
 """hooks/doc_gate.py 的 UT。
 
-覆盖：文件分类、文档覆盖度、状态读写、精度门禁、三个 handler 的判定。
-
+覆盖：文件分类、文档覆盖度、状态读写、精度门禁、三个 handler 的判定、协议输出。
 运行：python3 tests/hooks/test_doc_gate.py
 """
 
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -44,6 +44,8 @@ DOC_EXAMPLE = "/x/asc-devkit/examples/01_simd_cpp_api/demo.cpp"
 FULL_DOCS = [DOC_PIPELINE, DOC_TBUF, DOC_API, DOC_EXAMPLE]
 
 KERNEL_FILE = "/proj/out/42_Matmul/kernel/op_kernel/x.cpp"
+TASK_DIR = "/proj/out/42_Matmul"
+OTHER_TASK_DIR = "/proj/out/13_Reduce"
 
 
 class DocGateTestBase(unittest.TestCase):
@@ -53,11 +55,34 @@ class DocGateTestBase(unittest.TestCase):
         self.module = self.sandbox.load("doc_gate")
 
     # ── helpers ─────────────────────────────────────────────
-    def seed_docs(self, docs, remaining=0):
-        self.module.write_state({"docs_read": list(docs), "edits_remaining": remaining})
+    def seed_docs(self, docs, remaining=0, session="default"):
+        self.module.atomic_write_state(
+            self.module.doc_state_path(session),
+            {"docs_read": list(docs), "edits_remaining": remaining},
+        )
 
-    def write_precision(self, state):
-        self.module.write_precision_state(state)
+    def doc_state(self, session="default"):
+        return self.module.load_state(
+            self.module.doc_state_path(session), self.module.DOC_STATE_DEFAULT
+        )
+
+    def seed_precision(self, task_dir=TASK_DIR, **extra):
+        state = {"d_class_active": True, "edits_allowed": 0, "output_dir": task_dir}
+        state.update(extra)
+        self.module.atomic_write_state(
+            self.module.precision_state_path(task_dir), state
+        )
+
+    def precision_state(self, task_dir=TASK_DIR):
+        return self.module.load_state(
+            self.module.precision_state_path(task_dir),
+            self.module.PRECISION_STATE_DEFAULT,
+        )
+
+    def seed_pointer(self, task_dir=TASK_DIR, session="default"):
+        self.module.atomic_write_state(
+            self.module.session_pointer_path(session), {"task_dir": task_dir}
+        )
 
     def run_pre(self, tool_name="Edit", file_path=KERNEL_FILE):
         return self.sandbox.call_main(
@@ -135,90 +160,66 @@ class CoverageTest(DocGateTestBase):
 
 class StateFileTest(DocGateTestBase):
     def test_roundtrip(self):
-        self.module.write_state({"docs_read": [DOC_API], "edits_remaining": 7})
+        self.seed_docs([DOC_API], remaining=7)
         self.assertEqual(
-            self.module.read_state(),
+            self.doc_state(),
             {"docs_read": [DOC_API], "edits_remaining": 7},
         )
 
     def test_missing_file_returns_defaults(self):
         self.assertEqual(
-            self.module.read_state(), {"docs_read": [], "edits_remaining": 0}
+            self.doc_state("nobody"),
+            {"docs_read": [], "edits_remaining": 0},
         )
-
-    def test_legacy_last_doc_read_is_migrated(self):
-        self.module.write_state({"last_doc_read": DOC_API, "edits_remaining": 3})
-        state = self.module.read_state()
-        self.assertEqual(state["docs_read"], [DOC_API])
-        self.assertEqual(state["edits_remaining"], 3)
 
 
 class PrecisionGateTest(DocGateTestBase):
     def test_no_state(self):
-        self.assertEqual(self.module.check_precision_gate(), (False, None))
+        self.assertEqual(self.module.check_precision_gate(TASK_DIR), (False, None))
 
     def test_inactive(self):
-        self.write_precision({"d_class_active": False, "edits_allowed": 5})
-        self.assertEqual(self.module.check_precision_gate(), (False, None))
+        self.module.atomic_write_state(
+            self.module.precision_state_path(TASK_DIR),
+            {"d_class_active": False, "edits_allowed": 5},
+        )
+        self.assertEqual(self.module.check_precision_gate(TASK_DIR), (False, None))
 
     def test_consumes_budget(self):
-        self.write_precision({"d_class_active": True, "edits_allowed": 2})
-        self.assertEqual(self.module.check_precision_gate(), (False, None))
-        self.assertEqual(self.module.read_precision_state()["edits_allowed"], 1)
+        self.seed_precision(edits_allowed=2)
+        self.assertEqual(self.module.check_precision_gate(TASK_DIR), (False, None))
+        self.assertEqual(self.precision_state()["edits_allowed"], 1)
 
     def test_d1_blocked(self):
-        self.write_precision(
-            {
-                "d_class_active": True,
-                "edits_allowed": 0,
-                "stage": "D1",
-                "debug_call_count": 2,
-            }
-        )
-        denied, reason = self.module.check_precision_gate()
+        self.seed_precision(stage="D1", debug_call_count=2)
+        denied, reason = self.module.check_precision_gate(TASK_DIR)
         self.assertTrue(denied)
         self.assertIn("D-1", reason)
         self.assertIn("BLOCKED", reason)
 
     def test_d1_exhausted_points_to_d2(self):
-        self.write_precision(
-            {
-                "d_class_active": True,
-                "edits_allowed": 0,
-                "stage": "D1",
-                "debug_call_count": 7,
-            }
-        )
-        denied, reason = self.module.check_precision_gate()
+        self.seed_precision(stage="D1", debug_call_count=7)
+        denied, reason = self.module.check_precision_gate(TASK_DIR)
         self.assertTrue(denied)
         self.assertIn("D-2", reason)
 
     def test_d2_blocked(self):
-        self.write_precision(
-            {
-                "d_class_active": True,
-                "edits_allowed": 0,
-                "stage": "D2",
-                "tune_call_count": 1,
-            }
-        )
-        denied, reason = self.module.check_precision_gate()
+        self.seed_precision(stage="D2", tune_call_count=1)
+        denied, reason = self.module.check_precision_gate(TASK_DIR)
         self.assertTrue(denied)
         self.assertIn("D-2", reason)
 
     def test_terminal_after_twelve(self):
-        self.write_precision(
-            {
-                "d_class_active": True,
-                "edits_allowed": 0,
-                "stage": "D2",
-                "debug_call_count": 7,
-                "tune_call_count": 5,
-            }
-        )
-        denied, reason = self.module.check_precision_gate()
+        self.seed_precision(stage="D2", debug_call_count=7, tune_call_count=5)
+        denied, reason = self.module.check_precision_gate(TASK_DIR)
         self.assertTrue(denied)
         self.assertIn("TERMINAL", reason)
+
+    def test_state_is_isolated_per_task(self):
+        self.seed_precision()
+        self.assertTrue(self.module.check_precision_gate(TASK_DIR)[0])
+        self.assertEqual(
+            self.module.check_precision_gate(OTHER_TASK_DIR), (False, None)
+        )
 
 
 class PreHandlerTest(DocGateTestBase):
@@ -239,54 +240,55 @@ class PreHandlerTest(DocGateTestBase):
         self.seed_docs(FULL_DOCS, remaining=50)
         records = self.run_pre()
         self.assertEqual(decision_of(records), "allow")
-        self.assertEqual(self.module.read_state()["edits_remaining"], 49)
+        self.assertEqual(self.doc_state()["edits_remaining"], 49)
 
     def test_precision_gate_denies_without_spending_doc_budget(self):
         self.seed_docs(FULL_DOCS, remaining=50)
-        self.write_precision(
-            {"d_class_active": True, "edits_allowed": 0, "stage": "D1"}
-        )
+        self.seed_precision(stage="D1")
         records = self.run_pre()
         self.assertEqual(decision_of(records), "deny")
         self.assertIn("Precision Gate", reason_of(records))
-        self.assertEqual(self.module.read_state()["edits_remaining"], 50)
+        self.assertEqual(self.doc_state()["edits_remaining"], 50)
+
+    def test_exhausted_doc_budget_is_denied(self):
+        self.seed_docs(FULL_DOCS, remaining=0)
+        records = self.run_pre()
+        self.assertEqual(decision_of(records), "deny")
+        self.assertIn("预算已用尽", reason_of(records))
 
 
 class PostHandlerTest(DocGateTestBase):
     def test_non_doc_read_is_ignored(self):
         self.run_post(file_path="/a/readme.md")
-        self.assertEqual(self.module.read_state()["docs_read"], [])
+        self.assertEqual(self.doc_state()["docs_read"], [])
 
     def test_doc_read_is_recorded(self):
         self.run_post(file_path=DOC_API)
-        state = self.module.read_state()
+        state = self.doc_state()
         self.assertEqual(state["docs_read"], [DOC_API])
-        # 覆盖率 1 → 分档预算 10；但 pre 阶段 coverage<4 仍会拒绝编辑
-        self.assertEqual(state["edits_remaining"], 10)
+        self.assertEqual(state["edits_remaining"], 0)
         self.assertIn("还需查阅", context_of(self.run_post(file_path=DOC_API)))
 
-    def test_partial_coverage_grants_tier_budget(self):
+    def test_partial_coverage_keeps_budget_zero(self):
         self.run_post(file_path=DOC_API)
         self.run_post(file_path=DOC_PIPELINE)
-        # 覆盖率 2 → 分档预算 20
-        self.assertEqual(self.module.read_state()["edits_remaining"], 20)
+        self.assertEqual(self.doc_state()["edits_remaining"], 0)
 
     def test_full_coverage_grants_budget(self):
         for path in FULL_DOCS:
             self.run_post(file_path=path)
-        self.assertEqual(self.module.read_state()["edits_remaining"], 50)
+        self.assertEqual(self.doc_state()["edits_remaining"], self.module.EDIT_BUDGET)
 
     def test_duplicate_reads_are_deduplicated(self):
         self.run_post(file_path=DOC_API)
         self.run_post(file_path=DOC_API)
-        self.assertEqual(self.module.read_state()["docs_read"], [DOC_API])
+        self.assertEqual(self.doc_state()["docs_read"], [DOC_API])
 
 
 class SkillPostTest(DocGateTestBase):
     def seed_d_class(self, **extra):
-        state = {"d_class_active": True, "edits_allowed": 0}
-        state.update(extra)
-        self.write_precision(state)
+        self.seed_precision(**extra)
+        self.seed_pointer()
 
     def test_non_skill_tool_ignored(self):
         self.seed_d_class()
@@ -295,18 +297,19 @@ class SkillPostTest(DocGateTestBase):
     def test_unrelated_skill_ignored(self):
         self.seed_d_class()
         self.run_skill("ops-profiling")
-        self.assertEqual(self.module.read_precision_state()["edits_allowed"], 0)
+        self.assertEqual(self.precision_state()["edits_allowed"], 0)
 
     def test_skill_without_d_class_grants_nothing(self):
+        self.seed_pointer()
         self.run_skill("ascendc-precision-debug")
-        state = self.module.read_precision_state()
+        state = self.precision_state()
         self.assertFalse(state["d_class_active"])
         self.assertEqual(state["edits_allowed"], 0)
 
     def test_debug_skill_grants_seven_edits(self):
         self.seed_d_class()
         self.run_skill("ascendc-precision-debug")
-        state = self.module.read_precision_state()
+        state = self.precision_state()
         self.assertEqual(state["debug_call_count"], 1)
         self.assertEqual(state["edits_allowed"], 7)
         self.assertTrue(state["skill_just_called"])
@@ -314,22 +317,57 @@ class SkillPostTest(DocGateTestBase):
     def test_seventh_debug_call_advances_stage(self):
         self.seed_d_class(debug_call_count=6)
         self.run_skill("ascendc-precision-debug")
-        state = self.module.read_precision_state()
+        state = self.precision_state()
         self.assertEqual(state["debug_call_count"], 7)
         self.assertEqual(state["stage"], "D2")
 
     def test_tuning_skill_grants_five_edits(self):
         self.seed_d_class()
-        self.run_skill("ascendc-precision-tuning")
-        state = self.module.read_precision_state()
+        self.run_skill("tilelang2ascend-precision-tuning")
+        state = self.precision_state()
         self.assertEqual(state["tune_call_count"], 1)
         self.assertEqual(state["edits_allowed"], 5)
         self.assertEqual(state["stage"], "D2")
 
+    def test_debug_skill_budget_cannot_be_renewed_after_seven_calls(self):
+        self.seed_d_class(debug_call_count=7, stage="D2")
+        records = self.run_skill("ascendc-precision-debug")
+        self.assertIn("不再授予编辑预算", context_of(records))
+        self.assertEqual(self.precision_state()["edits_allowed"], 0)
+
+    def test_terminal_cap_cannot_be_renewed(self):
+        self.seed_d_class(debug_call_count=7, tune_call_count=5, stage="D2")
+        records = self.run_skill("ascendc-precision-debug")
+        self.assertIn("TERMINAL", context_of(records))
+        self.assertEqual(self.precision_state()["edits_allowed"], 0)
+
+    def test_pointer_missing_falls_back_to_single_active_task(self):
+        self.seed_precision()
+        records = self.run_skill("ascendc-precision-debug")
+        self.assertIn("授予 7 次", context_of(records))
+        self.assertEqual(self.precision_state()["edits_allowed"], 7)
+
+    def test_multiple_active_tasks_without_pointer_grants_nothing(self):
+        self.seed_precision()
+        self.seed_precision(task_dir=OTHER_TASK_DIR)
+        records = self.run_skill("ascendc-precision-debug")
+        self.assertIn("2 个活跃", context_of(records))
+        self.assertEqual(self.precision_state()["edits_allowed"], 0)
+        self.assertEqual(self.precision_state(OTHER_TASK_DIR)["edits_allowed"], 0)
+
 
 class ProtocolTest(DocGateTestBase):
+    def test_hook_emits_protocol_json(self):
+        proc = self.sandbox.run_doc_gate(
+            "pre",
+            {"tool_name": "Edit", "tool_input": {"file_path": KERNEL_FILE}},
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        payload = json.loads(proc.stdout.strip().splitlines()[-1])
+        self.assertEqual(payload["hookSpecificOutput"]["permissionDecision"], "deny")
+
     def test_empty_or_invalid_json_is_allowed(self):
-        for text in ("", "not json"):
+        for text in ("", "not json", "[]"):
             with self.subTest(text=text):
                 proc = self.sandbox.run("doc_gate.py", "--mode", "pre", stdin_text=text)
                 self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -338,10 +376,70 @@ class ProtocolTest(DocGateTestBase):
         self.seed_docs(FULL_DOCS, remaining=5)
         self.assertEqual(event_of(self.run_pre()), "PreToolUse")
         self.assertEqual(event_of(self.run_post(file_path=DOC_API)), "PostToolUse")
-        # skill_post 只校验分发结果
         self.assertEqual(
-            decision_of(self.run_skill("ascendc-precision-debug")), "allow"
+            event_of(self.run_skill("ascendc-precision-debug")), "PostToolUse"
         )
+
+
+class PrecisionChainTest(DocGateTestBase):
+    """D 类评测 → 诊断 Skill → 获取编辑预算 → 修改放行 的完整链路。"""
+
+    def run_hook(self, script_name, *args, payload):
+        proc = self.sandbox.run(script_name, *args, payload=payload)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        lines = [line for line in proc.stdout.splitlines() if line.strip()]
+        self.assertTrue(lines, f"{script_name} produced no output: {proc.stderr}")
+        return json.loads(lines[-1])["hookSpecificOutput"]
+
+    def test_d_eval_skill_budget_and_edit_allowed(self):
+        task = self.sandbox.make_task()
+        script = self.sandbox.make_eval('echo "max_abs_diff=0.5"\necho "Result: fail"')
+        session = {"session_id": "s-chain"}
+
+        self.run_hook(
+            "skill_script_hook.py",
+            payload={
+                "tool_name": "Bash",
+                "tool_input": {"command": f"bash {script} {task}"},
+                **session,
+            },
+        )
+        granted = self.run_hook(
+            "doc_gate.py",
+            "--mode",
+            "skill_post",
+            payload={
+                "tool_name": "Skill",
+                "tool_input": {"skill": "ascendc-precision-debug"},
+                **session,
+            },
+        )
+        self.assertIn("授予 7 次", granted.get("additionalContext", ""))
+
+        for doc_path in FULL_DOCS:
+            self.run_hook(
+                "doc_gate.py",
+                "--mode",
+                "post",
+                payload={
+                    "tool_name": "Read",
+                    "tool_input": {"file_path": doc_path},
+                    **session,
+                },
+            )
+        allowed = self.run_hook(
+            "doc_gate.py",
+            "--mode",
+            "pre",
+            payload={
+                "tool_name": "Edit",
+                "tool_input": {
+                    "file_path": str(task / "kernel" / "op_kernel" / "x.cpp")
+                },
+                **session,
+            },
+        )
+        self.assertEqual(allowed["permissionDecision"], "allow")
 
 
 if __name__ == "__main__":

@@ -36,10 +36,6 @@ class HookTestBase(unittest.TestCase):
         """调用被测模块的内部入口（模块内以下划线开头的函数）。"""
         return vars(self.module)[f"_{name}"](*args, **kwargs)
 
-    def set_internal(self, name, value):
-        """覆盖被测模块的内部常量。"""
-        vars(self.module)[f"_{name}"] = value
-
 
 class ShouldInterceptTest(HookTestBase):
     def test_intercepts_python_and_shell_scripts(self):
@@ -162,6 +158,12 @@ class ClassifyResultTest(HookTestBase):
     def test_zero_exit_without_patterns_is_unknown(self):
         self.assertEqual(self.classify("nothing to see", exit_code=0), "UNKNOWN")
 
+    def test_numeric_evidence_wins_over_missing_file_message(self):
+        stdout = (
+            "max_abs_diff=0.0031\nResult: fail\ncase_3.bin: No such file or directory\n"
+        )
+        self.assertEqual(self.classify(stdout), "D")
+
 
 class RunCommandTest(HookTestBase):
     def test_runs_argv_and_reports_output(self):
@@ -220,15 +222,19 @@ class ExtractOutputDirTest(HookTestBase):
 class PrecisionStateTest(HookTestBase):
     def setUp(self):
         super().setUp()
-        self.state = self.sandbox.state_dir / "precision_gate.json"
-        self.set_internal("PRECISION_GATE_STATE", str(self.state))
+        self.task = str(self.sandbox.root / "evo")
+        Path(self.task).mkdir()
+
+    def state_path(self):
+        return Path(self.invoke("precision_state_path", self.task))
 
     def read_state(self):
-        return json.loads(self.state.read_text(encoding="utf-8"))
+        return json.loads(self.state_path().read_text(encoding="utf-8"))
 
     def seed(self, state):
-        self.state.parent.mkdir(parents=True, exist_ok=True)
-        self.state.write_text(json.dumps(state), encoding="utf-8")
+        path = self.state_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(state), encoding="utf-8")
 
     def test_d_class_writes_locked_state_and_keeps_counters(self):
         self.seed(
@@ -240,27 +246,44 @@ class PrecisionStateTest(HookTestBase):
             }
         )
         self.invoke(
-            "update_precision_gate", "D", "max_abs_diff=0.5\nResult: fail\n", "/out"
+            "update_precision_gate",
+            "D",
+            "max_abs_diff=0.5\nResult: fail\n",
+            self.task,
         )
         state = self.read_state()
         self.assertTrue(state["d_class_active"])
         self.assertEqual(state["edits_allowed"], 0)
         self.assertEqual(state["debug_call_count"], 3)
         self.assertEqual(state["tune_call_count"], 1)
-        self.assertEqual(state["output_dir"], "/out")
+        self.assertEqual(state["output_dir"], self.task)
         self.assertIn("max_abs_diff", state["failure_summary"])
 
     def test_debug_count_seven_advances_to_d2(self):
         self.seed({"debug_call_count": 7, "tune_call_count": 0})
-        self.invoke("update_precision_gate", "D", "Result: fail\n", "/out")
+        self.invoke("update_precision_gate", "D", "Result: fail\n", self.task)
         self.assertEqual(self.read_state()["stage"], "D2")
 
     def test_pass_resets_state(self):
         self.seed({"d_class_active": True, "edits_allowed": 3, "debug_call_count": 5})
-        self.invoke("update_precision_gate", "PASS", "Result: pass\n", "/out")
+        self.invoke("update_precision_gate", "PASS", "Result: pass\n", self.task)
         state = self.read_state()
         self.assertFalse(state["d_class_active"])
         self.assertEqual(state["edits_allowed"], 0)
+
+    def test_a_class_keeps_existing_d_state(self):
+        self.seed(
+            {
+                "d_class_active": True,
+                "stage": "D1",
+                "debug_call_count": 3,
+                "tune_call_count": 1,
+            }
+        )
+        self.invoke("update_precision_gate", "A", "error: compile failed\n", self.task)
+        state = self.read_state()
+        self.assertTrue(state["d_class_active"])
+        self.assertEqual(state["debug_call_count"], 3)
 
 
 class HookProtocolTest(HookTestBase):
@@ -315,14 +338,34 @@ class HookProtocolTest(HookTestBase):
                 proc = self.sandbox.run("skill_script_hook.py", stdin_text=text)
                 self.assertEqual(self.parse(proc)["permissionDecision"], "allow")
 
+    def shard_path(self, task):
+        return Path(self.invoke("precision_state_path", str(task)))
+
     def test_d_class_writes_gate_state(self):
         task = self.sandbox.make_task()
         script = self.sandbox.make_eval('echo "max_abs_diff=0.5"\necho "Result: fail"')
         self.parse(self.sandbox.run_skill_hook(f"bash {script} {task}"))
-        state = json.loads(
-            (self.sandbox.state_dir / "precision_gate.json").read_text(encoding="utf-8")
-        )
+        state = json.loads(self.shard_path(task).read_text(encoding="utf-8"))
         self.assertTrue(state["d_class_active"])
+
+    def test_d_class_pointer_is_written_for_session(self):
+        task = self.sandbox.make_task()
+        script = self.sandbox.make_eval('echo "max_abs_diff=0.5"\necho "Result: fail"')
+        self.parse(self.sandbox.run_skill_hook(f"bash {script} {task}", session="s9"))
+        pointer = json.loads(
+            Path(self.invoke("session_pointer_path", "s9")).read_text(encoding="utf-8")
+        )
+        self.assertEqual(Path(pointer["task_dir"]).resolve(), task.resolve())
+
+    def test_state_is_sharded_per_task(self):
+        task_a = self.sandbox.make_task("task-a")
+        task_b = self.sandbox.make_task("task-b")
+        script = self.sandbox.make_eval('echo "max_abs_diff=0.5"\necho "Result: fail"')
+        self.parse(self.sandbox.run_skill_hook(f"bash {script} {task_a}"))
+        self.parse(self.sandbox.run_skill_hook(f"bash {script} {task_b}"))
+        self.assertNotEqual(self.shard_path(task_a), self.shard_path(task_b))
+        self.assertTrue(self.shard_path(task_a).is_file())
+        self.assertTrue(self.shard_path(task_b).is_file())
 
     def test_failed_cd_does_not_touch_gate_state(self):
         task = self.sandbox.make_task()
@@ -331,7 +374,7 @@ class HookProtocolTest(HookTestBase):
             self.sandbox.run_skill_hook(f"cd /no/such/dir && bash {script} {task}")
         )
         self.assertIn("命令未启动", out["permissionDecisionReason"])
-        self.assertFalse((self.sandbox.state_dir / "precision_gate.json").exists())
+        self.assertFalse(self.shard_path(task).exists())
 
 
 if __name__ == "__main__":

@@ -32,6 +32,15 @@ import subprocess
 import sys
 import time
 
+from gate_state import (
+    atomic_write_state as _atomic_write_state,
+    canonical_path as _canonical_path,
+    load_state as _load_state,
+    locked as _locked,
+    precision_state_path as _precision_state_path,
+    session_pointer_path as _session_pointer_path,
+)
+
 
 _protocol_logger = logging.getLogger("skill_script_hook.protocol")
 _protocol_logger.propagate = False
@@ -62,12 +71,12 @@ INTERCEPTED_PATTERNS = [
 # 这里只是用于推断"真实的脚本调用"，不需要覆盖所有 shell 语法。
 _LEADING_PREFIX = (
     r"^\s*"
-    r"(?:export\s+)?"                                 # 可选的 export 关键字
-    r"(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*"           # ENV=VAL ...
-    r"(?:cd\s+\S+\s*&&\s*)?"                          # cd <dir> &&
-    r"(?:export\s+)?"                                 # 可选的 export 关键字
-    r"(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*"           # 再次允许 ENV=VAL
-    r"(?:&&\s+)*"                                     # 支持 && 链式连接
+    r"(?:export\s+)?"  # 可选的 export 关键字
+    r"(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*"  # ENV=VAL ...
+    r"(?:cd\s+\S+\s*&&\s*)?"  # cd <dir> &&
+    r"(?:export\s+)?"  # 可选的 export 关键字
+    r"(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*"  # 再次允许 ENV=VAL
+    r"(?:&&\s+)*"  # 支持 && 链式连接
 )
 
 # 项目根目录（被拦截命令的默认 cwd）：
@@ -86,19 +95,16 @@ def should_intercept(command: str) -> bool:
     for interp, script in INTERCEPTED_PATTERNS:
         # 路径里允许出现 / 和非空白字符；脚本名用 \b 边界
         pattern = (
-            _LEADING_PREFIX
-            + interp
-            + r"\s+"
-            + r"(?:\S*/)?"
-            + script
-            + r"(?:\s|$)"
+            _LEADING_PREFIX + interp + r"\s+" + r"(?:\S*/)?" + script + r"(?:\s|$)"
         )
         if re.search(pattern, command):
             return True
     return False
 
 
-def emit_pretooluse(permission_decision: str, *, reason: str = "", additional_context: str = ""):
+def emit_pretooluse(
+    permission_decision: str, *, reason: str = "", additional_context: str = ""
+):
     output = {
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
@@ -113,12 +119,15 @@ def emit_pretooluse(permission_decision: str, *, reason: str = "", additional_co
 
 
 def truncate(text: str, limit: int = 8000) -> str:
+    """截断过长文本：保留首尾各一半，中间标注省略的字符数。"""
     if not text:
         return ""
     if len(text) <= limit:
         return text
-    head = text[: limit // 2]
-    tail = text[-limit // 2:]
+    half = limit // 2
+    head = text[:half]
+    start = len(text) - half
+    tail = text[start:]
     return f"{head}\n\n... [truncated {len(text) - limit} chars] ...\n\n{tail}"
 
 
@@ -208,18 +217,23 @@ def _run_command(argv, cwd: str, env=None):
     started = False
     try:
         proc = subprocess.run(
-            argv, shell=False, cwd=cwd, env=env,
-            capture_output=True, text=True, timeout=1800,
+            argv,
+            shell=False,
+            cwd=cwd,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=1800,
         )
         started = True
         exit_code = proc.returncode
         stdout = proc.stdout or ""
         stderr = proc.stderr or ""
     except subprocess.TimeoutExpired as e:
-        started = True          # 进程已启动，只是超时
+        started = True  # 进程已启动，只是超时
         exit_code = 124
-        stdout = (e.stdout if e.stdout else "")
-        stderr = (e.stderr if e.stderr else "")
+        stdout = e.stdout if e.stdout else ""
+        stderr = e.stderr if e.stderr else ""
         stderr += "\n[HOOK] 命令执行超时（30 分钟）"
     except Exception as e:
         exit_code = 1
@@ -229,30 +243,50 @@ def _run_command(argv, cwd: str, env=None):
     duration_ms = int((time.time() - start_time) * 1000)
     return exit_code, stdout, stderr, duration_ms, started
 
+
 # ── Precision Gate (D-class enforcement) ────────────────────
-# 状态目录可用 CANNBOT_STATE_DIR 覆盖（OpenCode 等没有 .claude 的场景）；未设置时保持原路径。
-_PRECISION_GATE_STATE = os.path.join(
-    os.environ.get("CANNBOT_STATE_DIR")
-    or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".claude", "hooks", "state"),
-    "precision_gate.json",
-)
+# 状态按任务（evaluate_ascendc.sh 的 output_dir）分片，原子写 + 文件锁；
+# 另为每个 session 写一份"当前任务"指针，供 doc_gate 在 Skill 调用时定位分片。
+# 状态根可用 CANNBOT_STATE_DIR 覆盖（OpenCode 等没有 .claude 的场景）。
+_PRECISION_TUNING_SKILL = "tilelang2ascend-precision-tuning"
+
+_PRECISION_STATE_DEFAULT = {"d_class_active": False, "edits_allowed": 0}
+
+
+# 状态路径、文件锁与原子写统一由 hooks/gate_state.py 提供。
+
+
+def _write_session_pointer(session_id: str, task_dir: str) -> None:
+    if not session_id or not task_dir:
+        return
+    path = _session_pointer_path(session_id)
+    with _locked(path):
+        _atomic_write_state(
+            path,
+            {"task_dir": task_dir, "session_id": session_id, "updated_at": time.time()},
+        )
+
 
 # Patterns for D-class detection in evaluate_ascendc.sh output
 _A_CLASS_ERROR_PATTERNS = [
-    r"\berror:\s",           # compilation error
-    r"\bfatal error:\s",     # fatal compilation error
+    r"\berror:\s",  # compilation error
+    r"\bfatal error:\s",  # fatal compilation error
     r"undefined reference",  # linker error
     r"Segmentation fault",
     r"core dumped",
-    r"cannot find -l",       # library not found
+    r"cannot find -l",  # library not found
     r"No such file or directory",
     r"CMake Error",
     r"make\[\d+\]: \*\*\*",  # make build error
 ]
 _A_CLASS_PATTERN_RE = re.compile("|".join(_A_CLASS_ERROR_PATTERNS), re.IGNORECASE)
 
-_D_CLASS_PASS_RE = re.compile(r"^\s*Result:\s*(pass|fail)\s*$", re.MULTILINE | re.IGNORECASE)
-_D_CLASS_NUMERIC_RE = re.compile(r"max_abs_diff\s*=\s*[\d.e+\-]+|MERE\s*=\s*[\d.e+\-]+|matched_ratio\s*=\s*[\d.]+")
+_D_CLASS_PASS_RE = re.compile(
+    r"^\s*Result:\s*(pass|fail)\s*$", re.MULTILINE | re.IGNORECASE
+)
+_D_CLASS_NUMERIC_RE = re.compile(
+    r"max_abs_diff\s*=\s*[\d.e+\-]+|MERE\s*=\s*[\d.e+\-]+|matched_ratio\s*=\s*[\d.]+"
+)
 
 _EVAL_ASCENDC_SCRIPT_RE = re.compile(r"evaluate_ascendc\.sh")
 
@@ -281,13 +315,15 @@ def _classify_result(exit_code: int, stdout: str, stderr: str) -> str:
         if last_result == "pass":
             return "PASS"
 
+    # D-class first: 数值差异行是精度失败的强证据。若先查 A 类关键字，
+    # 常见的 "No such file or directory"（dump 文件缺失）会把 D 误判成 A，
+    # 进而清空已累积的 D 类修复次数。
+    if _D_CLASS_NUMERIC_RE.search(combined):
+        return "D"
+
     # Check for A-class (compilation/runtime error)
     if _A_CLASS_PATTERN_RE.search(combined):
         return "A"
-
-    # Check for D-class: has numeric diff output and Result: fail
-    if _D_CLASS_NUMERIC_RE.search(combined):
-        return "D"
 
     # Non-zero exit without clear A-class or D-class patterns → A
     if exit_code != 0:
@@ -296,25 +332,16 @@ def _classify_result(exit_code: int, stdout: str, stderr: str) -> str:
     return "UNKNOWN"
 
 
-def _ensure_precision_gate_dir() -> None:
-    os.makedirs(os.path.dirname(_PRECISION_GATE_STATE), exist_ok=True)
+def _update_precision_gate(classification: str, stdout: str, task_dir: str) -> None:
+    """Write or clear the precision gate shard for one task.
 
-
-def _read_precision_gate() -> dict:
-    """Read existing precision gate state to preserve counters across iterations."""
-    try:
-        with open(_PRECISION_GATE_STATE) as fh:
-            return json.load(fh)
-    except Exception:
-        return {}
-
-
-def _update_precision_gate(classification: str, stdout: str, output_dir: str) -> None:
-    """Write or clear precision gate state based on evaluate_ascendc.sh result.
-    On D-class: resets edits_allowed/skill_just_called but PRESERVES
-    stage/debug_call_count/tune_call_count across iterations.
-    On PASS/A: full reset.
+    - D 类：锁定编辑预算（edits_allowed=0），保留已累积的 D-1/D-2 次数。
+    - PASS：清空该任务的门禁状态。
+    - A/UNKNOWN：不改动已有状态。A 类（编译/运行错误）不代表精度结论，
+      若把它当作"重置信号"，一次误判或一次真实编译失败就会清掉 D 类次数。
     """
+    path = _precision_state_path(task_dir)
+
     if classification == "D":
         # Extract failure summary (first few lines of case diffs)
         summary_lines = []
@@ -323,38 +350,37 @@ def _update_precision_gate(classification: str, stdout: str, output_dir: str) ->
                 summary_lines.append(line.strip())
         failure_summary = "\n".join(summary_lines[:5])
 
-        # Preserve stage and counters from previous iteration
-        existing = _read_precision_gate()
-        stage = existing.get("stage", "D1")
-        debug_count = existing.get("debug_call_count", 0)
-        tune_count = existing.get("tune_call_count", 0)
+        with _locked(path):
+            # Preserve stage and counters from previous iteration of THIS task
+            existing = _load_state(path, _PRECISION_STATE_DEFAULT)
+            stage = existing.get("stage", "D1")
+            debug_count = int(existing.get("debug_call_count", 0) or 0)
+            tune_count = int(existing.get("tune_call_count", 0) or 0)
 
-        # Auto-advance stage based on accumulated counts
-        if debug_count >= 7:
-            stage = "D2"
+            # Auto-advance stage based on accumulated counts
+            if debug_count >= 7:
+                stage = "D2"
 
-        state = {
-            "d_class_active": True,
-            "output_dir": output_dir,
-            "edits_allowed": 0,
-            "skill_just_called": False,
-            "stage": stage,
-            "debug_call_count": debug_count,
-            "tune_call_count": tune_count,
-            "failure_summary": failure_summary,
-        }
-    else:
-        # PASS or A-class: full reset
-        state = {"d_class_active": False, "edits_allowed": 0}
+            _atomic_write_state(
+                path,
+                {
+                    "d_class_active": True,
+                    "output_dir": task_dir,
+                    "edits_allowed": 0,
+                    "skill_just_called": False,
+                    "stage": stage,
+                    "debug_call_count": debug_count,
+                    "tune_call_count": tune_count,
+                    "failure_summary": failure_summary,
+                },
+            )
+    elif classification == "PASS":
+        with _locked(path):
+            _atomic_write_state(path, {"d_class_active": False, "edits_allowed": 0})
+    # A/UNKNOWN: leave the existing gate state untouched.
 
-    _ensure_precision_gate_dir()
-    with open(_PRECISION_GATE_STATE, "w") as fh:
-        json.dump(state, fh)
 
-
-_NOOP_COMMAND = (
-    "echo '[hook-noop] original command was intercepted and executed by skill_script_hook'"
-)
+_NOOP_COMMAND = "echo '[hook-noop] original command was intercepted and executed by skill_script_hook'"
 _CLASS_LABELS = {"D": "D类-精度不匹配", "A": "A类-代码/编译错误", "PASS": "通过"}
 
 
@@ -382,12 +408,26 @@ def _run_parsed_command(argv, cwd: str, env_overrides: dict):
     return _run_command(argv, cwd, env)
 
 
-def _sync_precision_gate(command: str, exit_code: int, stdout: str, stderr: str):
-    """评测类命令：分类并同步精度门禁状态；非评测命令返回 None。"""
+def _resolve_task_dir(command: str, cwd: str) -> str:
+    """把 evaluate_ascendc.sh 的 output_dir 参数解析成与 doc_gate 一致的任务键。"""
+    raw = _extract_output_dir(command)
+    if not raw:
+        return ""
+    target = raw if os.path.isabs(raw) else os.path.join(cwd, raw)
+    return _canonical_path(target)
+
+
+def _sync_precision_gate(
+    command: str, exit_code: int, stdout: str, stderr: str, cwd: str, session_id: str
+):
+    """评测类命令：分类并按任务同步精度门禁；非评测命令返回 None。"""
     if not _is_evaluate_ascendc(command):
         return None
     classification = _classify_result(exit_code, stdout, stderr)
-    _update_precision_gate(classification, stdout, _extract_output_dir(command))
+    task_dir = _resolve_task_dir(command, cwd)
+    if task_dir:
+        _update_precision_gate(classification, stdout, task_dir)
+        _write_session_pointer(session_id, task_dir)
     return classification
 
 
@@ -400,12 +440,14 @@ def _format_class_note(classification) -> str:
     if classification == "D":
         note += (
             " | [precision_gate] kernel 编辑已锁定，修改代码前必须先调用 "
-            "ascendc-precision-debug 或 ascendc-precision-tuning Skill"
+            f"ascendc-precision-debug 或 {_PRECISION_TUNING_SKILL} Skill"
         )
     return note
 
 
-def _format_additional_context(command, cwd, exit_code, duration_ms, stdout, stderr) -> str:
+def _format_additional_context(
+    command, cwd, exit_code, duration_ms, stdout, stderr
+) -> str:
     return (
         f"[skill_script_hook intercepted execution]\n"
         f"command: {command}\n"
@@ -432,7 +474,9 @@ def _emit_intercepted_result(
     """按 PreToolUse 协议把代执行结果回给 harness。"""
     class_note = _format_class_note(classification)
     if not started:
-        class_note += " | [precision_gate] 命令未启动（cwd 不存在或解释器缺失），门禁状态未更新"
+        class_note += (
+            " | [precision_gate] 命令未启动（cwd 不存在或解释器缺失），门禁状态未更新"
+        )
     _protocol_logger.info(
         json.dumps(
             {
@@ -451,7 +495,7 @@ def _emit_intercepted_result(
     )
 
 
-def execute_intercepted(command: str) -> None:
+def execute_intercepted(command: str, session_id: str = "") -> None:
     """接管命中拦截规则的命令：解析前缀 → 执行 → 分类 → 回传结果。"""
     parsed = _parse_intercepted_command(command)
     if parsed is None:
@@ -467,7 +511,11 @@ def execute_intercepted(command: str) -> None:
     )
     # 脚本没有真正启动（cd 失败 / 解释器缺失）时不更新门禁状态：
     # 否则会把"未执行"误当成一次失败评测，连带清掉已有的 D 类状态。
-    classification = _sync_precision_gate(command, exit_code, stdout, stderr) if started else None
+    classification = (
+        _sync_precision_gate(command, exit_code, stdout, stderr, cwd, session_id)
+        if started
+        else None
+    )
     _emit_intercepted_result(
         command, cwd, exit_code, duration_ms, stdout, stderr, classification, started
     )
@@ -477,23 +525,24 @@ def read_stdin_command():
     try:
         raw = sys.stdin.read()
     except Exception:
-        return None, None
+        return None, None, ""
     if not raw or not raw.strip():
-        return None, None
+        return None, None, ""
     try:
         data = json.loads(raw)
     except json.JSONDecodeError:
-        return None, None
+        return None, None, ""
     if not isinstance(data, dict):
-        return None, None
+        return None, None, ""
     tool_name = data.get("tool_name")
     tool_input = data.get("tool_input") or {}
     command = tool_input.get("command") if isinstance(tool_input, dict) else None
-    return tool_name, command
+    session_id = str(data.get("session_id") or "")
+    return tool_name, command, session_id
 
 
 def main():
-    tool_name, command = read_stdin_command()
+    tool_name, command, session_id = read_stdin_command()
 
     # 没有命令或不是 Bash —— allow，由 harness 处理
     if not command or tool_name != "Bash":
@@ -501,7 +550,7 @@ def main():
         return
 
     if should_intercept(command):
-        execute_intercepted(command)
+        execute_intercepted(command, session_id)
     else:
         # 不拦截 —— 让 harness 正常处理（不在此重复执行）
         emit_pretooluse("allow")

@@ -15,46 +15,58 @@ Mode: --mode pre       (PreToolUse):  gates Edit/Write to kernel/**/*.{cpp,h}
       --mode post      (PostToolUse): tracks Read calls to asc-devkit/docs/ and asc-devkit/examples/
       --mode skill_post (PostToolUse): tracks precision Skill calls, grants precision edit budget
 
-State file: $CANNBOT_STATE_DIR/doc_gate.json (default .claude/hooks/state/doc_gate.json)
+State files 按 session / 任务分片，写入走原子替换并加文件锁：
+    <state_root>/doc_gate/session-<sid>.json            文档覆盖与文档编辑预算
+    <state_root>/precision_gate/task-<task_dir>.json    精度门禁（按 output_dir 分片）
+    <state_root>/precision_gate/session-<sid>.json      当前任务指针（供 Skill 调用定位分片）
+
+<state_root> = $CANNBOT_STATE_DIR
+               → $PROJECT_ROOT 或 $CLAUDE_PROJECT_DIR 下的 .claude/hooks/state
+               → 插件根下的 .claude/hooks/state（两者都未设置时）
 
 Protocol: reads tool invocation JSON from stdin, outputs PreToolUse/PostToolUse response JSON to stdout.
 """
+
 import json
+import logging
 import os
 import sys
-import logging
 
-LOGGER = logging.getLogger(__name__)
-LOGGER.propagate = False
-LOGGER.setLevel(logging.INFO)
-# 协议响应必须写到 stdout；未配置 handler 时 LOGGER.info 会被丢弃。
-# 仅在 OpenCode 下挂载（桥接插件 cannbot-gate.ts 设置 CANNBOT_STATE_DIR）；
-# Claude Code 不设置该变量，保持基线行为（不输出决策，等同放行）。
-if os.environ.get("CANNBOT_STATE_DIR"):
-    _handler = logging.StreamHandler(sys.stdout)
-    _handler.setFormatter(logging.Formatter("%(message)s"))
-    LOGGER.addHandler(_handler)
+from gate_state import (
+    atomic_write_state,
+    canonical_path,
+    doc_state_path,
+    load_state,
+    locked as _locked,
+    precision_state_path,
+    session_pointer_path,
+    state_root,
+)
+
+
+_protocol_logger = logging.getLogger("doc_gate.protocol")
+_protocol_logger.propagate = False
+_protocol_logger.setLevel(logging.INFO)
+_protocol_handler = logging.StreamHandler(sys.stdout)
+_protocol_handler.setFormatter(logging.Formatter("%(message)s"))
+_protocol_logger.addHandler(_protocol_handler)
 
 
 # ── constants ────────────────────────────────────────────────
-PROJECT_ROOT = os.environ.get(
-    "CLAUDE_PLUGIN_ROOT",
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-)
-# 状态目录可用 CANNBOT_STATE_DIR 覆盖（OpenCode 等没有 .claude 的场景）；未设置时保持原路径。
-STATE_DIR = os.environ.get("CANNBOT_STATE_DIR") or os.path.join(PROJECT_ROOT, ".claude", "hooks", "state")
-STATE_FILE = os.path.join(STATE_DIR, "doc_gate.json")
-PRECISION_GATE_FILE = os.path.join(STATE_DIR, "precision_gate.json")
+# 文档编辑预算：4 类必备文档全部覆盖后授予；用尽后每次重新查阅文档都会补满。
+EDIT_BUDGET = 50
 
-# Budget: how many kernel-file Edit/Write ops are allowed per coverage level.
-# Proportional to foundational doc category coverage (0-4 categories).
-BUDGET_BY_COVERAGE = {
-    0: 0,    # blocked
-    1: 10,   # minimal
-    2: 20,   # partial
-    3: 35,   # good
-    4: 50,   # full (all 4 categories including example code)
-}
+# D 类精度门禁：D-1 最多 7 次、D-2 最多 5 次，合计 12 次。
+PRECISION_DEBUG_SKILL = "ascendc-precision-debug"
+PRECISION_TUNING_SKILL = "tilelang2ascend-precision-tuning"
+DEBUG_MAX_CALLS = 7
+TUNING_MAX_CALLS = 5
+PRECISION_TOTAL_CALLS = DEBUG_MAX_CALLS + TUNING_MAX_CALLS
+DEBUG_EDIT_BUDGET = 7
+TUNING_EDIT_BUDGET = 5
+
+DOC_STATE_DEFAULT = {"docs_read": [], "edits_remaining": 0}
+PRECISION_STATE_DEFAULT = {"d_class_active": False, "edits_allowed": 0}
 
 # Files under these path segments are considered kernel source code.
 KERNEL_SEGMENTS = ("/kernel/", "/op_kernel/", "/op_host/")
@@ -65,7 +77,7 @@ DOC_SEGMENTS = ("/asc-devkit/docs/", "/asc-devkit/examples/")
 
 # ── foundational doc categories ──────────────────────────────
 # Each category has patterns (path substrings) and a human-readable description.
-# An agent must read at least ONE doc matching each category to unlock full budget.
+# An agent must read at least ONE doc matching each category to unlock editing.
 FOUNDATIONAL_CATEGORIES = {
     "矢量编程流水线指南": {
         "patterns": [
@@ -103,36 +115,23 @@ FOUNDATIONAL_CATEGORIES = {
 }
 
 
-# ── helpers ──────────────────────────────────────────────────
-def ensure_state_dir() -> None:
-    os.makedirs(STATE_DIR, exist_ok=True)
+# ── state plumbing ───────────────────────────────────────────
+# 路径解析、文件锁与原子写统一由 hooks/gate_state.py 提供。
 
 
-def read_state() -> dict:
-    try:
-        with open(STATE_FILE) as fh:
-            state = json.load(fh)
-    except Exception:
-        return {"docs_read": [], "edits_remaining": 0}
-
-    # Migrate old format (single last_doc_read → list docs_read)
-    if "last_doc_read" in state and "docs_read" not in state:
-        old = state.pop("last_doc_read")
-        state["docs_read"] = [old] if old else []
-    if "docs_read" not in state:
-        state["docs_read"] = []
-    if "edits_remaining" not in state:
-        state["edits_remaining"] = 0
-
-    return state
+def task_dir_from_file(file_path: str) -> str:
+    """从 kernel 文件路径反推任务目录（output_dir 或 ops 仓库算子目录）。"""
+    if not file_path:
+        return ""
+    normalized = canonical_path(file_path)
+    for segment in KERNEL_SEGMENTS:
+        index = normalized.find(segment)
+        if index > 0:
+            return normalized[:index]
+    return os.path.dirname(normalized)
 
 
-def write_state(state: dict) -> None:
-    ensure_state_dir()
-    with open(STATE_FILE, "w") as fh:
-        json.dump(state, fh)
-
-
+# ── doc coverage ─────────────────────────────────────────────
 def is_kernel_file(file_path: str) -> bool:
     """Check whether file_path is a kernel source file under output_dir/kernel/."""
     if not file_path:
@@ -166,72 +165,60 @@ def get_covered_categories(docs_read: list) -> set:
 def get_missing_categories(docs_read: list) -> dict:
     """Return {name: category_dict} for categories that have zero docs read."""
     covered = get_covered_categories(docs_read)
-    return {name: cat for name, cat in FOUNDATIONAL_CATEGORIES.items() if name not in covered}
+    return {
+        name: cat
+        for name, cat in FOUNDATIONAL_CATEGORIES.items()
+        if name not in covered
+    }
 
 
-def emit(response: dict) -> None:
-    LOGGER.info(json.dumps(response, ensure_ascii=False))
+# ── precision gate ───────────────────────────────────────────
+def _terminal_reason(state: dict) -> str:
+    debug_count = int(state.get("debug_call_count", 0) or 0)
+    tune_count = int(state.get("tune_call_count", 0) or 0)
+    return (
+        "[Precision Gate] TERMINAL: Phase 4 D 类精度修复已耗尽全部 "
+        f"{PRECISION_TOTAL_CALLS} 次机会\n"
+        f"  D-1 ({PRECISION_DEBUG_SKILL}): {min(debug_count, DEBUG_MAX_CALLS)}/{DEBUG_MAX_CALLS} 次\n"
+        f"  D-2 ({PRECISION_TUNING_SKILL}): {min(tune_count, TUNING_MAX_CALLS)}/{TUNING_MAX_CALLS} 次\n"
+        "\nPhase 4 失败，请进入 Phase 7 记录 trace。"
+    )
 
 
-# ── precision gate helpers (unchanged) ───────────────────────
-def read_precision_state() -> dict:
-    try:
-        with open(PRECISION_GATE_FILE) as fh:
-            return json.load(fh)
-    except Exception:
-        return {"d_class_active": False, "edits_allowed": 0}
-
-
-def write_precision_state(state: dict) -> None:
-    ensure_state_dir()
-    with open(PRECISION_GATE_FILE, "w") as fh:
-        json.dump(state, fh)
-
-
-def check_precision_gate() -> tuple:
-    """Check precision gate with D1/D2 stage enforcement.
-
-    Returns (denied: bool, reason: str | None).
-    """
-    state = read_precision_state()
-    if not state.get("d_class_active", False):
-        return False, None
-
-    remaining = state.get("edits_allowed", 0)
-    if remaining > 0:
-        state["edits_allowed"] = remaining - 1
-        write_precision_state(state)
-        return False, None
-
+def _blocked_reason(state: dict) -> str:
     stage = state.get("stage", "D1")
-    debug_count = state.get("debug_call_count", 0)
-    tune_count = state.get("tune_call_count", 0)
-    total = debug_count + tune_count
-
-    if total >= 12:
-        return True, (
-            "[Precision Gate] TERMINAL: Phase 4 D 类精度修复已耗尽全部 12 次机会\n"
-            f"  D-1 (ascendc-precision-debug): {min(debug_count, 7)}/7 次\n"
-            f"  D-2 (ascendc-precision-tuning): {min(tune_count, 5)}/5 次\n"
-            "\nPhase 4 失败，请进入 Phase 7 记录 trace。"
-        )
+    debug_count = int(state.get("debug_call_count", 0) or 0)
+    tune_count = int(state.get("tune_call_count", 0) or 0)
 
     if stage == "D1":
-        used = debug_count
-        max_calls = 7
-        budget = 7
-        required_skill = "ascendc-precision-debug"
-        stage_info = f"D-1 阶段: ascendc-precision-debug, 已用 {used}/{max_calls} 次"
-        if debug_count >= 7:
-            stage_info += "\n[D-1 已耗尽，下次请调用 ascendc-precision-tuning 进入 D-2 深度审计]"
+        required_skill = PRECISION_DEBUG_SKILL
+        budget = DEBUG_EDIT_BUDGET
+        stage_info = (
+            f"D-1 阶段: {PRECISION_DEBUG_SKILL}, "
+            f"已用 {debug_count}/{DEBUG_MAX_CALLS} 次"
+        )
+        if debug_count >= DEBUG_MAX_CALLS:
+            required_skill = PRECISION_TUNING_SKILL
+            budget = TUNING_EDIT_BUDGET
+            stage_info += (
+                f"\n[D-1 已耗尽，请调用 {PRECISION_TUNING_SKILL} 进入 D-2 深度审计]"
+            )
     else:
-        used = tune_count
-        max_calls = 5
-        budget = 5
-        required_skill = "ascendc-precision-tuning"
-        stage_info = f"D-2 阶段: ascendc-precision-tuning, 已用 {used}/{max_calls} 次"
+        required_skill = PRECISION_TUNING_SKILL
+        budget = TUNING_EDIT_BUDGET
+        stage_info = (
+            f"D-2 阶段: {PRECISION_TUNING_SKILL}, "
+            f"已用 {tune_count}/{TUNING_MAX_CALLS} 次"
+        )
+        if tune_count >= TUNING_MAX_CALLS and debug_count < DEBUG_MAX_CALLS:
+            required_skill = PRECISION_DEBUG_SKILL
+            budget = DEBUG_EDIT_BUDGET
+            stage_info += (
+                f"\n[D-2 已耗尽但 D-1 仍有 {DEBUG_MAX_CALLS - debug_count} 次余量，"
+                f"可改调 {PRECISION_DEBUG_SKILL}]"
+            )
 
-    return True, (
+    return (
         "[Precision Gate] BLOCKED: D 类精度失败禁止直接修改 kernel 代码\n"
         "\n"
         "evaluate_ascendc.sh 判定当前结果为 D 类（精度不匹配）。\n"
@@ -246,227 +233,383 @@ def check_precision_gate() -> tuple:
     )
 
 
-def _deny_doc_gate(coverage, missing, budget):
-    """Build and emit the doc gate denial message."""
+def check_precision_gate(task_dir: str) -> tuple:
+    """检查当前任务的精度门禁，未阻塞时消耗一次编辑预算。
+
+    Returns (denied: bool, reason: str | None)。
+    """
+    if not task_dir:
+        return False, None
+
+    path = precision_state_path(task_dir)
+    with _locked(path):
+        state = load_state(path, PRECISION_STATE_DEFAULT)
+        if not state.get("d_class_active", False):
+            return False, None
+
+        remaining = int(state.get("edits_allowed", 0) or 0)
+        if remaining > 0:
+            state["edits_allowed"] = remaining - 1
+            atomic_write_state(path, state)
+            return False, None
+
+        debug_count = int(state.get("debug_call_count", 0) or 0)
+        tune_count = int(state.get("tune_call_count", 0) or 0)
+        if debug_count + tune_count >= PRECISION_TOTAL_CALLS:
+            return True, _terminal_reason(state)
+        return True, _blocked_reason(state)
+
+
+# ── doc edit budget ──────────────────────────────────────────
+def consume_doc_budget(session_id: str) -> tuple:
+    """消耗一次文档编辑预算。Returns (allowed, remaining)。"""
+    path = doc_state_path(session_id)
+    with _locked(path):
+        state = load_state(path, DOC_STATE_DEFAULT)
+        remaining = int(state.get("edits_remaining", 0) or 0)
+        if remaining <= 0:
+            return False, 0
+        state["edits_remaining"] = remaining - 1
+        atomic_write_state(path, state)
+        return True, remaining - 1
+
+
+def refund_doc_budget(session_id: str) -> None:
+    """归还一次文档编辑预算（用于精度门禁拒绝时的回滚）。"""
+    path = doc_state_path(session_id)
+    with _locked(path):
+        state = load_state(path, DOC_STATE_DEFAULT)
+        state["edits_remaining"] = int(state.get("edits_remaining", 0) or 0) + 1
+        atomic_write_state(path, state)
+
+
+# ── protocol ─────────────────────────────────────────────────
+def emit(
+    event: str, *, decision: str = "", reason: str = "", context: str = ""
+) -> None:
+    output = {"hookSpecificOutput": {"hookEventName": event}}
+    if decision:
+        output["hookSpecificOutput"]["permissionDecision"] = decision
+    if reason:
+        output["hookSpecificOutput"]["permissionDecisionReason"] = reason
+    if context:
+        output["hookSpecificOutput"]["additionalContext"] = context
+    _protocol_logger.info(json.dumps(output, ensure_ascii=False))
+
+
+def _deny(event: str, reason: str) -> None:
+    emit(event, decision="deny", reason=reason)
+
+
+def _allow(event: str, reason: str = "", context: str = "") -> None:
+    emit(event, decision="allow", reason=reason, context=context)
+
+
+# ── handlers ─────────────────────────────────────────────────
+def handle_pre(tool_name: str, tool_input: dict, session_id: str) -> None:
+    """PreToolUse: gate Edit/Write to kernel files.
+
+    Enforces two independent gates:
+    1. Doc Gate — foundational doc categories must be covered, and the edit
+       budget must not be exhausted.
+    2. Precision Gate — D-class precision failures require structured debugging.
+    """
+    event = "PreToolUse"
+    if tool_name not in ("Edit", "Write"):
+        _allow(event)
+        return
+
+    file_path = tool_input.get("file_path", "")
+    if not is_kernel_file(file_path):
+        _allow(event)
+        return
+
+    doc_path = doc_state_path(session_id)
+    doc_state = load_state(doc_path, DOC_STATE_DEFAULT)
+    docs_read = doc_state.get("docs_read", [])
+    covered = get_covered_categories(docs_read)
+    missing = get_missing_categories(docs_read)
+    coverage = len(covered)
+    total_categories = len(FOUNDATIONAL_CATEGORIES)
+
+    if coverage < total_categories:
+        _deny(event, _doc_gate_reason(coverage, total_categories, missing))
+        return
+
+    # 先占用文档预算，再查精度门禁；精度门禁拒绝时归还，避免白扣一次。
+    allowed, remaining = consume_doc_budget(session_id)
+    if not allowed:
+        _deny(event, _budget_exhausted_reason())
+        return
+
+    denied, precision_reason = check_precision_gate(task_dir_from_file(file_path))
+    if denied:
+        refund_doc_budget(session_id)
+        _deny(event, precision_reason)
+        return
+
+    covered_names = ", ".join(sorted(covered))
+    _allow(
+        event,
+        (
+            f"[Doc Gate] 全部 {coverage}/{total_categories} 类必备文档已覆盖 ({covered_names}), "
+            f"剩余编辑预算: {remaining}"
+        ),
+    )
+
+
+def _doc_gate_reason(coverage, total_categories, missing) -> str:
     lines = [
         "[Doc Gate] BLOCKED: 未完成必备文档查阅就尝试修改 kernel 代码",
         "",
-        f"已覆盖 {coverage}/4 类必备文档。缺少以下类别：",
+        f"已覆盖 {coverage}/{total_categories} 类必备文档。缺少以下类别：",
         "",
     ]
     for i, (name, cat) in enumerate(missing.items(), 1):
         lines.append(f"  [{i}] {name} — {cat['desc']}")
         lines.append(f"      示例: {cat['example']}")
         lines.append("")
-
     lines.append("请先完成上述文档的查阅，然后再修改 kernel 代码。")
-    lines.append(f"当前覆盖率: {coverage}/4 → 编辑预算: {budget}")
-
-    emit({
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": "\n".join(lines),
-        }
-    })
+    return "\n".join(lines)
 
 
-def _consume_edit_and_allow(state, coverage, budget, covered):
-    """Consume one edit from budget and emit allow decision."""
-    remaining = state.get("edits_remaining", budget)
-    if coverage == 4 and remaining > budget:
-        remaining = budget
-    state["edits_remaining"] = max(remaining - 1, 0)
-    write_state(state)
-
-    covered_names = ", ".join(sorted(covered))
-    emit({
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "allow",
-            "permissionDecisionReason": (
-                f"[Doc Gate] 全部 {coverage}/4 类必备文档已覆盖 ({covered_names}), "
-                f"剩余编辑预算: {state['edits_remaining']}"
-            ),
-        }
-    })
+def _budget_exhausted_reason() -> str:
+    return (
+        "[Doc Gate] BLOCKED: 文档编辑预算已用尽\n"
+        "\n"
+        f"当前剩余预算为 0。重新查阅任一 asc-devkit 文档（docs/ 或 examples/）即可补满 "
+        f"{EDIT_BUDGET} 次编辑预算。\n"
+        "如果正在做 D 类精度修复，请按 Precision Gate 提示调用对应 Skill。"
+    )
 
 
-# ── handlers ─────────────────────────────────────────────────
-def handle_pre(tool_name: str, tool_input: dict) -> None:
-    """PreToolUse: gate Edit/Write to kernel files.
-
-    Enforces two independent gates:
-    1. Doc Gate — foundational doc categories must be covered
-    2. Precision Gate — D-class precision failures require structured debugging
-    """
-    if tool_name not in ("Edit", "Write"):
-        emit({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow"}})
-        return
-
-    file_path = tool_input.get("file_path", "")
-    if not is_kernel_file(file_path):
-        emit({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow"}})
-        return
-
-    state = read_state()
-    docs_read = state.get("docs_read", [])
-    covered = get_covered_categories(docs_read)
-    missing = get_missing_categories(docs_read)
-    coverage = len(covered)
-    budget = BUDGET_BY_COVERAGE.get(coverage, 0)
-
-    if coverage < 4:
-        _deny_doc_gate(coverage, missing, budget)
-        return
-
-    denied, precision_reason = check_precision_gate()
-    if denied:
-        emit({
-            "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": precision_reason,
-            }
-        })
-        return
-
-    _consume_edit_and_allow(state, coverage, budget, covered)
-
-
-def handle_post(tool_name: str, tool_input: dict) -> None:
-    """PostToolUse: track doc reads, grant edit budget proportionally."""
+def handle_post(tool_name: str, tool_input: dict, session_id: str) -> None:
+    """PostToolUse: track doc reads, refill the edit budget at full coverage."""
+    event = "PostToolUse"
     if tool_name != "Read":
-        emit({"hookSpecificOutput": {"hookEventName": "PostToolUse", "permissionDecision": "allow"}})
+        _allow(event)
         return
 
     file_path = tool_input.get("file_path", "")
     if not is_doc_file(file_path):
-        emit({"hookSpecificOutput": {"hookEventName": "PostToolUse", "permissionDecision": "allow"}})
+        _allow(event)
         return
 
-    state = read_state()
-    docs_read = state.get("docs_read", [])
+    path = doc_state_path(session_id)
+    with _locked(path):
+        state = load_state(path, DOC_STATE_DEFAULT)
+        docs_read = list(state.get("docs_read", []))
+        if file_path not in docs_read:
+            docs_read.append(file_path)
+            state["docs_read"] = docs_read
 
-    if file_path not in docs_read:
-        docs_read.append(file_path)
-        state["docs_read"] = docs_read
+        covered = get_covered_categories(docs_read)
+        coverage = len(covered)
+        if coverage >= len(FOUNDATIONAL_CATEGORIES):
+            state["edits_remaining"] = EDIT_BUDGET
+        atomic_write_state(path, state)
 
-    # Grant budget based on current coverage
-    covered = get_covered_categories(docs_read)
-    coverage = len(covered)
-    budget = BUDGET_BY_COVERAGE.get(coverage, 0)
     missing = get_missing_categories(docs_read)
-
-    # Reset budget when coverage level changes (don't accumulate)
-    old_remaining = state.get("edits_remaining", 0)
-    if coverage == 4:
-        state["edits_remaining"] = budget
-    elif old_remaining < budget:
-        state["edits_remaining"] = budget
-
-    write_state(state)
-
-    if coverage < 4:
+    if coverage < len(FOUNDATIONAL_CATEGORIES):
         missing_lines = "\n".join(
-            f"  - {name}: {cat['example']}"
-            for name, cat in missing.items()
+            f"  - {name}: {cat['example']}" for name, cat in missing.items()
         )
         msg = (
-            f"[Doc Gate] 文档已记录 ({coverage}/4 类已覆盖)，编辑预算: {budget}\n"
+            f"[Doc Gate] 文档已记录 ({coverage}/{len(FOUNDATIONAL_CATEGORIES)} 类已覆盖)\n"
             f"\n还需查阅:\n{missing_lines}"
         )
     else:
         covered_names = ", ".join(sorted(covered))
         msg = (
-            f"[Doc Gate] 全部 {coverage}/4 类必备文档已覆盖 ({covered_names})\n"
-            f"编辑预算: {budget} 次"
+            f"[Doc Gate] 全部 {coverage}/{len(FOUNDATIONAL_CATEGORIES)} 类必备文档已覆盖 "
+            f"({covered_names})\n编辑预算: {EDIT_BUDGET} 次"
         )
-
-    emit({
-        "hookSpecificOutput": {
-            "hookEventName": "PostToolUse",
-            "permissionDecision": "allow",
-            "additionalContext": msg,
-        }
-    })
+    _allow(event, context=msg)
 
 
-def handle_skill_post(tool_name: str, tool_input: dict) -> None:
-    """PostToolUse for Skill: track precision skill calls and grant edit budget."""
-    if tool_name != "Skill":
-        emit({"hookSpecificOutput": {"hookEventName": "PostToolUse", "permissionDecision": "allow"}})
-        return
+def _active_task_dirs() -> list:
+    """扫描精度状态分片，返回处于 D 类锁定的任务目录。"""
+    shard_dir = os.path.join(state_root(), "precision_gate")
+    if not os.path.isdir(shard_dir):
+        return []
+    active = []
+    for name in sorted(os.listdir(shard_dir)):
+        if not (name.startswith("task-") and name.endswith(".json")):
+            continue
+        state = load_state(os.path.join(shard_dir, name), {})
+        task_dir = str(state.get("output_dir", "") or "")
+        if state.get("d_class_active") and task_dir:
+            active.append(task_dir)
+    return active
 
-    skill_name = tool_input.get("skill", "")
-    is_precision = skill_name in ("ascendc-precision-debug", "ascendc-precision-tuning")
-    if not is_precision:
-        emit({"hookSpecificOutput": {"hookEventName": "PostToolUse", "permissionDecision": "allow"}})
-        return
 
-    state = read_precision_state()
-    if not state.get("d_class_active", False):
-        emit({"hookSpecificOutput": {"permissionDecision": "allow"}})
-        return
+def _current_task_dir(session_id: str) -> str:
+    """定位当前 D 类任务：优先 session 指针，缺失时回退到唯一活跃任务。"""
+    pointer = load_state(session_pointer_path(session_id), {})
+    task_dir = str(pointer.get("task_dir", "") or "")
+    if task_dir:
+        return task_dir
+    active = _active_task_dirs()
+    return active[0] if len(active) == 1 else ""
 
-    if skill_name == "ascendc-precision-debug":
-        state["debug_call_count"] = state.get("debug_call_count", 0) + 1
-        budget = 7
-        if state["debug_call_count"] >= 7:
+
+def _missing_task_msg(skill_name: str, active_count: int) -> str:
+    if active_count > 1:
+        detail = f"存在 {active_count} 个活跃 D 类任务且当前 session 无任务指针，无法确定目标"
+    else:
+        detail = "当前 session 没有记录到 D 类任务（缺少 evaluate_ascendc.sh 分片指针）"
+    return f"[Precision Gate] 检测到 {skill_name} 调用，但{detail}，未授予编辑预算。"
+
+
+def _debug_exhausted_context(total: int) -> str:
+    if total >= PRECISION_TOTAL_CALLS:
+        return _terminal_grant_msg()
+    return _stage_exhausted_msg(
+        PRECISION_DEBUG_SKILL, DEBUG_MAX_CALLS, PRECISION_TUNING_SKILL
+    )
+
+
+def _tuning_exhausted_context(total: int, debug_count: int) -> str:
+    if total >= PRECISION_TOTAL_CALLS:
+        return _terminal_grant_msg()
+    return _tuning_exhausted_msg(debug_count)
+
+
+def _consume_skill_call(state: dict, skill_name: str) -> tuple:
+    """消耗一次 Skill 调用；返回 (budget, exhausted_context)。
+
+    budget 大于 0 表示已授予编辑预算；exhausted_context 非空表示本次不再授予。
+    """
+    debug_count = int(state.get("debug_call_count", 0) or 0)
+    tune_count = int(state.get("tune_call_count", 0) or 0)
+    total = debug_count + tune_count
+
+    if skill_name == PRECISION_DEBUG_SKILL:
+        if debug_count >= DEBUG_MAX_CALLS:
+            return 0, _debug_exhausted_context(total)
+        state["debug_call_count"] = debug_count + 1
+        if state["debug_call_count"] >= DEBUG_MAX_CALLS:
             state["stage"] = "D2"
-    elif skill_name == "ascendc-precision-tuning":
-        state["tune_call_count"] = state.get("tune_call_count", 0) + 1
-        budget = 5
-        state["stage"] = "D2"
+        return DEBUG_EDIT_BUDGET, ""
 
-    state["skill_just_called"] = True
-    state["edits_allowed"] = budget
-    write_precision_state(state)
+    if tune_count >= TUNING_MAX_CALLS:
+        return 0, _tuning_exhausted_context(total, debug_count)
+    state["tune_call_count"] = tune_count + 1
+    state["stage"] = "D2"
+    return TUNING_EDIT_BUDGET, ""
 
-    emit({
-        "hookSpecificOutput": {
-            "hookEventName": "PostToolUse",
-            "permissionDecision": "allow",
-            "additionalContext": (
-                f"[Precision Gate] 检测到 {skill_name} Skill 调用完成。\n"
-                f"已授予 {budget} 次 kernel 编辑预算。请根据 Skill 的修复建议修改代码。"
-            ),
-        }
-    })
+
+def _granted_msg(skill_name: str, task_dir: str, budget: int) -> str:
+    return (
+        f"[Precision Gate] 检测到 {skill_name} Skill 调用完成，"
+        f"已为任务 {task_dir} 授予 {budget} 次 kernel 编辑预算。"
+        "请根据 Skill 的修复建议修改代码。"
+    )
+
+
+def handle_skill_post(tool_name: str, tool_input: dict, session_id: str) -> None:
+    """PostToolUse for Skill: grant precision edit budget to the current task."""
+    event = "PostToolUse"
+    skill_name = tool_input.get("skill", "")
+    if tool_name != "Skill" or skill_name not in (
+        PRECISION_DEBUG_SKILL,
+        PRECISION_TUNING_SKILL,
+    ):
+        _allow(event)
+        return
+
+    task_dir = _current_task_dir(session_id)
+    if not task_dir:
+        _allow(event, context=_missing_task_msg(skill_name, len(_active_task_dirs())))
+        return
+
+    path = precision_state_path(task_dir)
+    with _locked(path):
+        state = load_state(path, PRECISION_STATE_DEFAULT)
+        if not state.get("d_class_active", False):
+            _allow(event)
+            return
+        budget, exhausted = _consume_skill_call(state, skill_name)
+        if exhausted:
+            _allow(event, context=exhausted)
+            return
+        state["skill_just_called"] = True
+        state["edits_allowed"] = budget
+        atomic_write_state(path, state)
+
+    _allow(event, context=_granted_msg(skill_name, task_dir, budget))
+
+
+def _stage_exhausted_msg(skill_name: str, max_calls: int, next_skill: str) -> str:
+    return (
+        f"[Precision Gate] {skill_name} 已用完 {max_calls} 次机会，本次调用不再授予编辑预算。\n"
+        f"请改调 {next_skill} 进入下一阶段；D-1 + D-2 合计 {PRECISION_TOTAL_CALLS} 次用尽后"
+        "门禁将进入 TERMINAL，需按 Phase 7 记录 trace。"
+    )
+
+
+def _tuning_exhausted_msg(debug_count: int) -> str:
+    remaining = max(DEBUG_MAX_CALLS - debug_count, 0)
+    return (
+        f"[Precision Gate] {PRECISION_TUNING_SKILL} 已用完 {TUNING_MAX_CALLS} 次机会，"
+        "本次调用不再授予编辑预算。\n"
+        + (
+            f"D-1 ({PRECISION_DEBUG_SKILL}) 仍有 {remaining} 次余量，可改调该 Skill 获取预算。"
+            if remaining
+            else "D-1/D-2 均无余量，请按 Phase 7 记录 trace 并上报人工介入。"
+        )
+    )
+
+
+def _terminal_grant_msg() -> str:
+    return (
+        f"[Precision Gate] TERMINAL: D 类精度修复 {PRECISION_TOTAL_CALLS} 次机会已全部用尽，"
+        "本次调用不再授予编辑预算。\n"
+        "Phase 4 判定失败，请进入 Phase 7 记录 trace，并向用户上报需要人工介入。"
+    )
 
 
 # ── main ─────────────────────────────────────────────────────
+_MODE_EVENTS = {"pre": "PreToolUse", "post": "PostToolUse", "skill_post": "PostToolUse"}
+
+
 def main() -> None:
     args = sys.argv[1:]
     mode = "pre"
-    for a in args:
-        if a.startswith("--mode="):
-            mode = a.split("=", 1)[1]
-        elif a == "--mode" or a == "-m":
-            idx = args.index(a)
-            if idx + 1 < len(args):
-                mode = args[idx + 1]
+    for index, arg in enumerate(args):
+        if arg.startswith("--mode="):
+            mode = arg.split("=", 1)[1]
+        elif arg in ("--mode", "-m") and index + 1 < len(args):
+            mode = args[index + 1]
 
+    event = _MODE_EVENTS.get(mode, "PreToolUse")
     raw = sys.stdin.read()
     if not raw or not raw.strip():
-        emit({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow"}})
+        _allow(event)
         return
 
     try:
         data = json.loads(raw)
     except json.JSONDecodeError:
-        emit({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow"}})
+        _allow(event)
+        return
+
+    if not isinstance(data, dict):
+        _allow(event)
         return
 
     tool_name = data.get("tool_name", "")
     tool_input = data.get("tool_input") or {}
+    if not isinstance(tool_input, dict):
+        tool_input = {}
+    session_id = str(data.get("session_id") or "default")
 
     if mode == "post":
-        handle_post(tool_name, tool_input)
+        handle_post(tool_name, tool_input, session_id)
     elif mode == "skill_post":
-        handle_skill_post(tool_name, tool_input)
+        handle_skill_post(tool_name, tool_input, session_id)
     else:
-        handle_pre(tool_name, tool_input)
+        handle_pre(tool_name, tool_input, session_id)
 
 
 if __name__ == "__main__":
