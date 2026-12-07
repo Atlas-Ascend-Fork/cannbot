@@ -41,6 +41,23 @@ def _assert_flash_node(testcase, node, declaration, template, contexts, front_ta
 
 
 class WorkflowGenerationTests(unittest.TestCase):
+    def test_ascendc_templates_dispatch_kernel_review_to_verifier(self):
+        workflows = SCRIPTS.parent / "orchestrations/workflows"
+        for template in workflows.glob("*/ascendc/*.yaml"):
+            with self.subTest(template=template), tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp) / "workflow.yaml"
+                subprocess.run([sys.executable, str(SCRIPTS / "assemble_workflow.py"),
+                                "--template", str(template), "--output", str(output)], check=True)
+                nodes = [node for node in load_yaml(output)["nodes"]
+                         if node["title"] in {"算子开发", "代码修复", "性能优化"}]
+                self.assertTrue(nodes)
+                for node in nodes:
+                    self.assertIn("Torch", " ".join(node["approach"]) + " ".join(node["acceptance"]))
+                    review = " ".join(node["procedure"])
+                    self.assertIn("Torch 代算", review)
+                    self.assertIn("不通过", review)
+                    self.assertIn("AscendC kernel", review)
+
     def test_flash_main_template_preserves_tasks_and_stage_contexts(self):
         template = SCRIPTS.parent / "orchestrations/workflows/ascend/cannbot-dsl/op-dev.yaml"
         reference = load_yaml(template)

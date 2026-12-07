@@ -7,6 +7,7 @@ title: 算子开发
 goal:
 - 完成满足已确认需求的直调算子实现。
 approach:
+- 算子范围内的计算全部用 AscendC kernel 实现，含边界输入和回退分支；禁止在生产路径直接或间接调用 PyTorch、torch_npu 或 ATen 代算。框架可按仓库约定用于注册、张量接入和启动自定义 kernel，测试可用 Torch 计算 golden。
 - 读取 $USER_PROMPT、$WORK_DIR/需求分析.md 和 $WORK_DIR/环境信息.md；必要输入缺失、失效或冲突时，停止依赖该输入的操作，在本阶段报告中记录阻塞证据，按 harness 原生协议结束执行。
 - 必须加载 `ops-direct-invoke-engineering`、`ops-direct-invoke-repo-guide` 及本阶段已绑定的平台 API 与工程资料 Skill，按其中的要求执行。
 - 补充知识文档：{{var:knowledge_documents}}。有则读取，作为中立参考，区分证据、建议与待验证项；无则直接依据需求、固定 Skill 和测试工程开发，不要求图中存在知识搜集节点。
@@ -18,6 +19,7 @@ approach:
 - 独立构建当前代码并运行全量黑盒用例；将实现路线、关键分支、变更摘要及补充 Skill 使用依据写入 $WORK_DIR/{{id}}-实现记录.md。按已安装的 $DOC_TEMPLATES_DIR/templates/测试执行记录.md 写入
   $WORK_DIR/{{id}}-测试执行记录.md，保存构建及全量测试原始日志；实现记录仅引用证据路径，不再抄录命令输出和逐用例明细。代码检视由 verifier 执行，白盒由后续节点生成。
 procedure:
+- 从实际注册入口沿封装、辅助函数和条件分支逐项追到 AscendC kernel，将计算步骤与对应源码位置记入检视结论。发现 Torch 代算或无法定位实现时判定不通过；加载了自定义库、执行过一个 kernel 或精度通过均不足以放行。
 - 读取 $USER_PROMPT、$WORK_DIR/需求分析.md 和 $WORK_DIR/环境信息.md；必要输入缺失、失效或冲突时，记录阻塞证据并判定验收失败。
 - 必须加载 `ops-direct-invoke-engineering`、`ops-direct-invoke-repo-guide` Skill，按其中的要求执行。
 - '{{var:verifier_skills}}'
@@ -28,6 +30,7 @@ procedure:
   Skill 与选择依据（未加载记无）。
 - 由 verifier 按已安装的 $DOC_TEMPLATES_DIR/templates/验收报告.md 写入 $WORK_DIR/{{id}}-验收报告.md，执行 test -s "$WORK_DIR/{{id}}-验收报告.md"；通过、失败或阻塞均记录逐项结论与证据路径。重试仅追加问题处理和受影响项复核结果；当前版本缺少有效证据即失败，不补造或重跑测试。
 acceptance:
+- 算子范围内的全部计算均可追溯到 AscendC kernel，生产路径无 Torch 代算。
 - test -s "$operator_source"
 - test -s "$registration_source"
 - test -s "$build_entry"
