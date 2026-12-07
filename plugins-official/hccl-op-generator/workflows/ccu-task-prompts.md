@@ -50,8 +50,9 @@ HCCL={source_repo}；HCOMM={hcomm_repo}（只读）；输入HCCL身份={source_i
 HCCL={source_repo}；HCOMM={hcomm_repo}；待审HCCL身份={source_identity}；HCOMM依赖身份={hcomm_source_identity}。
 任务目录={task_dir}；CCU Skill={ccu_skill_dir}。
 先消费接入记录和卡校验结果，再独立读取原始需求、冻结设计/数据流/测试矩阵、DESIGN选定的来源报告、launch/sync契约和当前源码，再看 LOG 中的解释。已绑定知识基线时，所有来源/sync/arith检查使用任务内副本，对check_knowledge.py/check_contracts.py追加--baseline {task_dir}/knowledge-baseline.json。加载 hccl-ccu-best-practice，用 check_contracts.py --launch {task_dir}/launch-contract.json --sync {task_dir}/sync-contract.json --hcomm-root {hcomm_repo} 执行三类契约检查，逐槽核对真实 host、LoadArg 和 FastLaunch 实现，核对接收表配额与去重/上界场景、目标生成器对实际算术lowering的支持、每个定向断言产生位置的可达性；复审按实际 delta 重验受影响证明、引用未变化的首轮证据，独立核对资源、同步活性、选路和构建接线。
+读取 {source_repo}/.agents/skills/hccl-review/SKILL.md 与 references/README.md，按触碰范围加载其中的 coding-and-security、pr-completeness 及适用的 async-and-lifecycle、external-api、architecture、markdown-writing、markdown-api-accuracy 规范，作为本地实现附加检视；只复用检视规范与纪律，禁止执行其 GitCode PR 拉取、worktree、评论提交和清理步骤，不访问 GitCode，目录缺失时在 REVIEW.md 记录未加载原因后继续。
 只写 REVIEW.md、HANDOFF.md，使用 ccu-review-template.md、ccu-handoff-template.md；源码只读，不构建/安装或运行 Checker。
-每项问题给源码/日志证据、反例和影响范围。声明检查退出码不是完整评审结论。
+每项问题给源码/日志证据、反例和影响范围。在 REVIEW.md“仓内规范附加检视”小节记录加载的 references 与结论；新增 CRITICAL/HIGH 问题按阻塞处理。声明检查退出码不是完整评审结论。
 当前HCCL候选及冻结HCOMM依赖无阻塞问题才返回 PASS，否则 REVIEW_FAIL 或 BLOCKED。
 ```
 

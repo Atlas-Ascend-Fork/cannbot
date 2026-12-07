@@ -21,6 +21,7 @@ prompt:
 从已加载 skill 目录定位脚本，显式传 --repo，不要求 hccl-env.sh。
 增量评审将 base ref 固定为 commit，逐个 template 使用对应 spec。
 执行脚本检查并完成人工清单，按报告模板写证据和静态结论；无 spec 标注契约层未执行。
+若 {repo_path}/.agents/skills/hccl-review 存在，读取其 SKILL.md 与 references/README.md，按触碰范围加载 coding-and-security、pr-completeness 及适用的 async-and-lifecycle、external-api、architecture、markdown-writing、markdown-api-accuracy 规范做本地实现附加检视；只复用规范与纪律，禁止执行其 GitCode PR 拉取、worktree、评论提交和清理步骤，不访问 GitCode，缺失时在报告记录未加载原因。
 只写报告，不修改源码，不安装环境、不构建或运行测试，也不启动修复循环。
 如未提供实际验证证据，报告明确写未验证，不给出功能验收通过结论。
 ```

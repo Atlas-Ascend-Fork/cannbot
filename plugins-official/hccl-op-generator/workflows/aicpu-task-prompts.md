@@ -82,10 +82,11 @@ HCCL 仓：{source_repo}
 任务目录：{task_dir}
 
 先读取原始需求、TASK_SPEC.md、DATAFLOW_SPEC.md 及其索引的实际 specs、DESIGN.md、TEST_PLAN.md 和当前源码，再读取 LOG.md；不要把 Developer 的根因推测当结论。加载 hccl-aicpu-best-practice 的共享跨层契约和 hccl-aicpu-design 核对设计；template 专项评审按 best-practice 中的 review/GUIDE.md 和脚本执行机械、语义与人工检查；有白盒路径映射时按 hccl-aicpu-whitebox-design 核对，有增量基线时将 base ref 固定为 commit，逐个 template 使用对应 spec。
+读取 {source_repo}/.agents/skills/hccl-review/SKILL.md 与 references/README.md，按触碰范围加载其中的 coding-and-security、pr-completeness 及适用的 async-and-lifecycle、external-api、architecture、markdown-writing、markdown-api-accuracy 规范，作为本地实现附加检视。只复用检视规范与纪律，禁止执行其 GitCode PR 拉取、worktree、评论提交和清理步骤，不访问 GitCode；目录缺失时在 REVIEW.md 记录未加载原因后继续。
 使用 `workflows/templates/aicpu-review-template.md` 和 `aicpu-handoff-template.md`，保留必需头字段并按轮次保留历史。
 生产源码只读。只写 {task_dir}/REVIEW.md 和 HANDOFF.md；禁止构建、安装、运行 Checker、修改生产源码或测试结果。
 
-检查设计一致性、数据流、资源消费者、注册/选路、host/device CMake、架构红线和证据身份。每项问题给出文件/函数或日志证据、反例、级别和影响。
+检查设计一致性、数据流、资源消费者、注册/选路、host/device CMake、架构红线和证据身份。每项问题给出文件/函数或日志证据、反例、级别和影响。在 REVIEW.md“仓内规范附加检视”小节记录加载的 references 与结论；新增 CRITICAL/HIGH 问题按阻塞处理。
 仅当报告绑定的源码身份与当前身份一致且没有阻塞问题时返回 PASS；否则返回 REVIEW_FAIL 或 BLOCKED。
 ```
 

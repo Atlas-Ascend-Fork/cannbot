@@ -158,3 +158,4 @@ Architect 按新任务契约版本3冻结 CCU 模式、来源报告、launch 参
 | AICPU 技术能力 | `hccl-aicpu-design`、`hccl-aicpu-best-practice`、`hccl-aicpu-debug`、`hccl-aicpu-perf-optimize`、`hccl-aicpu-whitebox-design`；共享契约见 `hccl-aicpu-best-practice/aicpu-shared-contract.md` |
 | 环境 | `hccl-env-setup`、`hccl-env-check` |
 | 功能验证与 estimate 性能估算 | `hccl-test-tool-hvm` |
+| Reviewer 仓内规范附加检视 | 目标 HCCL 仓 `.agents/skills/hccl-review/references/`（仅本地只读复用规范，不执行 GitCode PR 流程） |
