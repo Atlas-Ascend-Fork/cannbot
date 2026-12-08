@@ -1,3 +1,20 @@
 {
-  "initializer": "tools/install.mjs"
+  "initializer": "tools/install.mjs",
+  "dependencies": [
+    {
+      "name": "cannbot-skills",
+      "repository": "https://gitcode.com/cann/cannbot-skills.git",
+      "ref": "master",
+      "assets": {
+        "plugin": ".",
+        "skills": {
+          "dir": "ops",
+          "names": [
+            "pypto-pro-kernel"
+          ]
+        }
+      },
+      "required": true
+    }
+  ]
 }

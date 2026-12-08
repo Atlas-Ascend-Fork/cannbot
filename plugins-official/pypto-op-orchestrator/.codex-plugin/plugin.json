@@ -1,7 +1,7 @@
 {
   "name": "pypto-op-orchestrator",
-  "version": "1.1.0",
-  "description": "PyPTO 算子开发编排工作流：7 阶段状态机（需求规划→Golden→设计→验证准备→按模块编码→E2E 验证→性能调优）经 harness 编排驱动。",
+  "version": "3.0.0",
+  "description": "PyPTO 算子开发、精度验证与性能调优工作流。",
   "author": {
     "name": "CANNBot"
   },
@@ -11,13 +11,13 @@
   "keywords": [
     "pypto",
     "operator",
-    "workflow",
-    "harness"
+    "kernel",
+    "multi-agent"
   ],
   "interface": {
-    "displayName": "PyPTO 算子开发编排工作流",
-    "shortDescription": "PyPTO 算子 7 阶段生成与性能调优工作流",
-    "longDescription": "PyPTO 算子开发编排工作流：7 阶段状态机（需求规划→Golden→设计→验证准备→按模块编码→E2E 验证→性能调优）经 harness 编排驱动。",
+    "displayName": "PyPTO 算子开发编排",
+    "shortDescription": "PyPTO 算子开发与调优",
+    "longDescription": "PyPTO 算子开发、精度验证与性能调优工作流。",
     "developerName": "CANNBot",
     "category": "Productivity",
     "capabilities": [
@@ -25,7 +25,7 @@
       "Agents"
     ],
     "defaultPrompt": [
-      "用 pypto-op-develop 工作流开发一个 PyPTO 算子。"
+      "请用 PyPTO 实现一个 sigmoid 算子。"
     ]
   }
 }

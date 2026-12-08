@@ -1,147 +1,112 @@
-# PyPTO 算子开发与调优快速开始
+# PyPTO 算子开发与调优快速入门
 
-`pypto-op-orchestrator` 用于 PyPTO 算子开发、精度验证和性能调优。
-部署完成后，在客户端中通过自然语言提出需求，由 Agent 执行工作流。
+## 准备环境
 
-## 部署安装
+- 安装需要 Git 和 Node.js 20.11+。通过 npm 安装时还需要 npm 和 npx。
+- 安装所选客户端并配置好模型服务。下文的 OpenCode 示例使用 1.x。
+- Linux 执行机需要 Python 3.10+ 和任务所需的测试依赖。上板需要昇腾 NPU 与配套的驱动、固件、CANN、PyPTO、PyTorch 和 `torch_npu`。[各模式的环境要求](README.md#工作流模式)
 
-### 环境要求
+默认模式可在 Linux 本地执行，也可从 Linux Bash、Windows PowerShell 或 Windows Git Bash 使用 OpenSSH 连接 Linux 执行机。使用 SSH 时，准备连接目标、远端可写目录、项目环境入口和设备配置。[环境交接](workflows/references/environment-handoff.md)
 
-- Git、Node.js 20.11+ 和 npm/npx。
-- Python 3、PyYAML 和 tmux。
-- 已配置 CANN、PyPTO 和 NPU 运行环境。
-- 已安装 OpenCode 1.x，并完成模型服务配置。
+## 安装与启动
 
-在已激活算子开发环境的终端中执行以下操作。
+在目标项目目录安装并启动客户端。Linux 本地执行时，在同一个终端激活开发环境。Windows PowerShell 使用对应客户端的 npm 安装命令。
 
-### 安装方式
+### OpenCode
 
-选择一种方式，将插件安装到目标工作区。
-
-**npm 安装**
+通过 npm 安装。
 
 ```bash
-mkdir -p /path/to/your-workspace
-cd /path/to/your-workspace
 npx @cannbot-plugin/cannbot@latest install pypto-op-orchestrator --tool opencode
 ```
 
-**源码安装**
+<details>
+<summary>从源码安装</summary>
+
+首次安装时，将 CANNBot 和子模块克隆到 `../cannbot`。已有检出目录时，直接使用其中的 `init.sh`。
 
 ```bash
-git clone --recurse-submodules --shallow-submodules \
-  https://gitcode.com/cann/cannbot.git /path/to/cannbot
-
-bash /path/to/cannbot/plugins-official/pypto-op-orchestrator/init.sh \
-  project opencode /path/to/your-workspace
+git clone --recurse-submodules --shallow-submodules https://gitcode.com/cann/cannbot.git ../cannbot
+bash ../cannbot/plugins-official/pypto-op-orchestrator/init.sh project opencode "$PWD"
 ```
 
-### 启动客户端
+</details>
+
+在安装菜单中按回车确认默认项，或用方向键切换模式后确认。按 `Ctrl+C` 取消。无交互终端时自动安装默认模式，也可通过 `--mode <模式名>` 指定模式。可选值见[工作流模式](README.md#工作流模式)。
+
+启动 OpenCode。
 
 ```bash
-cd /path/to/your-workspace
 opencode
 ```
 
-后续确认任务工作目录时，使用该安装目录。
+### 其他客户端
+
+使用下列客户端时，在安装菜单中按回车确认默认项。
+
+<details>
+<summary>Claude Code</summary>
+
+```bash
+npx @cannbot-plugin/cannbot@latest install pypto-op-orchestrator --tool claude
+```
+
+安装完成后运行 `claude`。Windows Git Bash 用户在 Git Bash 中启动。若 Claude Code 找不到 Git Bash，将 `CLAUDE_CODE_GIT_BASH_PATH` 设为 Git for Windows 的 `bash.exe` 完整路径后再启动。
+
+</details>
+
+<details>
+<summary>Codex</summary>
+
+```bash
+npx @cannbot-plugin/cannbot@latest install pypto-op-orchestrator --tool codex
+```
+
+安装完成后运行 `codex`，按客户端提示确认工作区。
+
+</details>
+
+<details>
+<summary>CodeArts</summary>
+
+```bash
+git clone --recurse-submodules --shallow-submodules https://gitcode.com/cann/cannbot.git ../cannbot
+bash ../cannbot/plugins-official/pypto-op-orchestrator/init.sh project codearts "$PWD"
+```
+
+安装完成后运行 `codearts`，或用 CodeArts IDE 打开项目目录并进入智能体对话。
+
+</details>
 
 ## 算子开发与调优
 
-### 算子开发
+### 开发第一个算子
 
-描述算子功能、输入输出、精度要求和目标设备。例如：
-
-```text
-请使用 pypto-op-orchestrator 开发一个 relu 算子，
-完成精度验证和性能调优。
-
-工作区：当前目录。
-功能：逐元素计算 y = max(x, 0)。
-输入：x，shape 为 [B, 16384]，dtype 为 float32。
-B 为动态 batch 维度，取值范围为 1～16，典型值为 16。
-输出：y，与输入的 shape、dtype 相同。
-精度要求：rtol=1e-3，atol=1e-3。
-设备号：0。
-
-完成后列出交付文件，并说明验证结果、性能数据和使用方式。
-```
-
-将设备号替换为实际可用设备。也可以提供需求文档、参考实现或测试文件，
-在请求中说明文件位置及用途。
-
-按 Agent 提示确认需求和运行信息后，工作流会完成规划、开发、验证与调优。
-如有明确性能要求，可补充目标耗时（微秒）和调优轮次。
-
-### 性能调优
-
-完整开发流程已包含性能调优。对于已完成开发与精度验证、尚待调优的任务，
-也可以单独提出调优需求：
+在所选客户端的会话中发送以下需求。
 
 ```text
-请使用 pypto-op-orchestrator，对 /path/to/custom/relu/ 中的
-PyPTO relu 算子进行性能调优。
+请用 PyPTO 实现 ReLU。
 
-设备号：0。
-调优轮次：3。
-完成后说明优化前后的耗时、精度回归结果和报告位置。
+功能为逐元素计算 y = max(x, 0)。
+输入为形状 [16, 16384] 的 float32 张量，元素按 -2、0、3 循环填充。
+输出的形状和数据类型与输入一致。
+在 NPU 上运行算子，与相同输入的 torch.relu 结果逐元素比较，报告最大绝对误差。
+将算子实现和测试放入 ./custom/relu/。
 ```
 
-提供本工作流的完整算子目录及已有验证记录，由 Agent 检查前置条件并确认工作区。
-如有性能目标，在同一请求中补充。
+### 调优已有算子
 
-运行过程中，可直接向 Agent 查询进度、询问结果。中断后回到原工作区，
-请求继续原任务，并保留已有运行记录；失败时根据 Agent 报告处理。
+提供已有算子的目录和已通过的精度测试。
+
+```text
+请调优 ./custom/relu/ 中的算子，沿用现有精度测试。
+在同一设备上使用相同输入和计时方法，对比调优前后的实测耗时，并报告精度回归结果。
+```
 
 ## 交付产物
 
-算子产物通常位于工作区的 `custom/<算子名>/`。
-以 `relu` 为例，主要交付内容包括：
+- 核对 `custom/relu/` 中的算子实现和测试文件。
+- 查看 NPU 上的运行结果。首个用例的输出应循环出现 `0, 0, 3`，最大绝对误差应为 `0`。
+- 调优任务还需核对精度回归结果和相同测量条件下的前后实测耗时。
 
-| 内容 | 主要文件 |
-|---|---|
-| 算子实现 | `relu_impl.py` |
-| 参考实现与精度测试 | `relu_golden.py`、`test_relu.py` |
-| 规格与设计 | `SPEC.md`、`API_REPORT.md`、`DESIGN.md` |
-| 性能结果 | `GOLDEN_PERF_REPORT.md`、`relu_tuning_report.md`、`relu_tune_result.json` |
-| 使用说明与开发记录 | `README.md`、`MEMORY.md` |
-
-验证脚手架、评测适配文件等按任务需要生成。
-任务结束后，查看 Agent 提供的实际交付清单、测试结果及性能数据。
-如设置了性能目标，同时核对实测耗时和目标达成情况。
-
-## 进阶使用
-
-### 命令行运行
-
-需要脚本化运行时，可直接调用已安装的 harness：
-
-```bash
-cd /path/to/your-workspace
-WORK_DIR="$PWD"
-
-python3 "$WORK_DIR/.agents/skills/workflow-orchestrator/scripts/orchestrator.py" \
-  --yaml "$WORK_DIR/.cannbot/plugins/pypto-op-orchestrator/workflows/pypto-op-develop.yaml" \
-  --work-dir "$WORK_DIR" \
-  --provider opencode \
-  --prompt "请开发 PyPTO relu 算子，输入为 float32[B,16384]，B 为动态 batch 维度，取值范围为 1～16，典型值为 16；输出为逐元素 max(x,0)，设备号为 0。"
-```
-
-命令在前台运行，执行信息输出到终端。
-`--provider` 使用实际执行任务的 CLI 名称；使用 CANNBot CLI 时设为 `cannbot`。
-
-仅执行性能调优时，将工作流文件改为 `pypto-op-tune.yaml`，
-并在 `--prompt` 中提供算子目录及调优要求。
-
-两个入口均支持显式请求 PANKO。例如「用 PANKO 调优已有算子
-`custom/relu`，设备 0，搜索预算 `eval_budget=4`（含基线）」。
-两个入口都读取 `prepared_case.json`。显式请求 PANKO 时使用 `pypto-op-tune-panko.yaml`，默认使用 `pypto-op-tune-stepwise.yaml`。
-
-PANKO 需要在运行 PyPTO 的 Python 环境中安装
-`python3 -m pip install -r .agents/skills/pypto-op-perf-panko-manual/requirements.txt`。
-搜索轨迹和终止记录保存在算子的 `optimization/` 目录中。
-
-中断后在原工作目录使用相同的工作流和 provider，省略 `--prompt` 及其参数。保留 `.workflow/`、`prepared_case.json` 和算子目录下的 `optimization/`，以便恢复已选候选、测量记录和停止状态。
-
-发起独立调优任务时，使用新的工作目录。安装插件，将已有算子目录复制到
-新工作目录的 `custom/` 下，并传入本次的设备、主测用例、策略和预算。
-预检会在副本中归档上一轮的搜索与报告。
+默认工作流的动态形状用例见 [Softmax 开发与调优示例](workflows/references/softmax-example.md)。

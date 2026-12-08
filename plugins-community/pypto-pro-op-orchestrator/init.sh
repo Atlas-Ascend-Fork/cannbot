@@ -9,12 +9,13 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # ----------------------------------------------------------------------------
 
-# Source adapter for the pypto-pro-op-orchestrator plugin.
-
 set -euo pipefail
 
-PLUGIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-if [[ -f "${PLUGIN_DIR}/../../script/bin/source-plugin-init.sh" ]]; then
-  exec bash "${PLUGIN_DIR}/../../script/bin/source-plugin-init.sh" "${PLUGIN_DIR}" "$@"
-fi
-exec bash "${PLUGIN_DIR}/../../../bin/source-plugin-init.sh" "${PLUGIN_DIR}" "$@"
+REPOSITORY="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+OFFICIAL_INIT="$REPOSITORY/plugins-official/pypto-op-orchestrator/init.sh"
+{
+  printf '此社区安装入口将弃用。请改用官方入口 bash %q --mode pro' "${OFFICIAL_INIT#"$PWD/"}"
+  if (( $# )); then printf ' %q' "$@"; fi
+  printf '\n'
+} >&2
+exec "$BASH" "$OFFICIAL_INIT" --mode pro "$@"

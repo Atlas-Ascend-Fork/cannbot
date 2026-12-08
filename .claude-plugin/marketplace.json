@@ -235,16 +235,15 @@
       ]
     },
     {
-      "name": "pypto-pro-op-orchestrator",
-      "source": "./plugins-community/pypto-pro-op-orchestrator",
-      "description": "PyPTO-Pro 算子开发、验证、调试、性能优化与交付工作流。",
+      "name": "pypto-op-orchestrator",
+      "source": "./plugins-official/pypto-op-orchestrator",
+      "description": "PyPTO 算子开发、精度验证与性能调优工作流。",
       "version": "3.0.0",
       "author": {
         "name": "CANNBot"
       },
       "keywords": [
         "pypto",
-        "pypto-pro",
         "operator",
         "kernel",
         "multi-agent"

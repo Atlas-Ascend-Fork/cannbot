@@ -1,26 +1,3 @@
 {
-  "name": "pypto-pro-op-orchestrator",
-  "version": "3.0.0",
-  "description": "PyPTO-Pro 算子开发、验证、调试、性能优化与交付工作流。",
-  "author": {
-    "name": "CANNBot"
-  },
-  "homepage": "https://gitcode.com/cann/cannbot",
-  "repository": "https://gitcode.com/cann/cannbot",
-  "license": "CANN-2.0",
-  "keywords": [
-    "pypto",
-    "pypto-pro",
-    "operator",
-    "kernel",
-    "multi-agent"
-  ],
-  "agents": [
-    "./agents/pypto-pro-op-planner.md",
-    "./agents/pypto-pro-op-coder.md",
-    "./agents/pypto-pro-op-debugger.md",
-    "./agents/pypto-pro-op-verifier.md",
-    "./agents/pypto-pro-op-optimizer.md",
-    "./agents/pypto-pro-op-tool.md"
-  ]
+  "name": "pypto-pro-op-orchestrator"
 }

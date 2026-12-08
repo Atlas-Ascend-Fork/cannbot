@@ -44,7 +44,7 @@ bash init.sh project "${tool}" "/absolute/path/to/your-project"
 | [`catlass-op-generator`](plugins-official/catlass-op-generator/) | CATLASS 算子六阶段开发工作流（C++ / DSL），覆盖接口、标杆、方案设计、实现、精度与性能验收及调优 |
 | [`ops-perf-optimize`](plugins-official/ops-perf-optimize/) | AscendC 算子端到端性能调优：五阶段工作流（基线评估、前处理、诊断分析、实施验证、后处理），工程剥离和恢复，含精度门禁、泛化调优与逐 case 防退化 |
 | [`tilelang-op-orchestrator`](plugins-official/tilelang-op-orchestrator/) | TileLang 算子开发：按本机芯片路由到独立的 Ascend910 / Ascend950 工作流，涵盖设计、生成、测试、性能调优与代码检视 |
-| [`pypto-op-orchestrator`](plugins-official/pypto-op-orchestrator/) | PyPTO 算子开发：7 阶段状态机（生成+调优/仅调优两个 harness 工作流），Skills/hooks 安装时从 cannbot-skills 仓拉取并即时软链 |
+| [`pypto-op-orchestrator`](plugins-official/pypto-op-orchestrator/) | PyPTO 算子开发、精度验证与性能调优 |
 
 ## 🧩 社区插件
 

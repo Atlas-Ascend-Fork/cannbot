@@ -12,7 +12,6 @@
 | [`catlass-python-generator`](../plugins-community/catlass-python-generator/) | CATLASS Python DSL 算子设计、开发、基准测试、优化与知识沉淀（门禁引导工作流） |
 | [`collaborative-agent-kernel-evolution` (CAKE2)](../plugins-community/collaborative-agent-kernel-evolution/) | AscendC 算子生成、评估与进化式性能优化 |
 | [`model-train-precision-diagnose`](../plugins-community/model-train-precision-diagnose/) | PyTorch on Ascend NPU 训练精度异常诊断 |
-| [`pypto-pro-op-orchestrator`](../plugins-community/pypto-pro-op-orchestrator/) | PyPTO-Pro 算子开发、验证与性能优化（主 agent 按需调度 6 个专职 subagent） |
 | [`model-recommend-infer-optimize`](../plugins-community/model-recommend-infer-optimize/) | 推荐 / 搜索 / 排序 / 视觉编码类模型的整网推理优化（条目 0-14 + 双门禁持续优化循环，内置 GE_SESSION_DEMO 框架） |
 | [`tilelang2ascendc-ops-generator`](../plugins-community/tilelang2ascendc-ops-generator/) | Ascend C 算子自动生成（双路径设计表达 + AscendC 转译） |
 | [`triton-auto-evolve`](../plugins-community/triton-auto-evolve/) | Triton-Ascend 算子多轮自动优化 |
