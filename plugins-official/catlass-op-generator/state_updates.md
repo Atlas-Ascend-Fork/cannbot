@@ -27,13 +27,15 @@ python <interface-skill>/scripts/transition_workflow.py \
 
 ## 事件输入
 
+`reference_accepted`、`template_plan_accepted` 和 `design_accepted` 在 Agent 完成当前阶段的语义核对、真实证据核验及程序校验后自动执行，不等待用户批准，也不要求 `confirmed` 字段。缺少依据、契约冲突或达到失败重试上限时，仍按工作流入口暂停处理。
+
 | 事件/用途 | 请求 JSON 的必要字段 |
 |---|---|
 | 所有证据事件 | `record`：本阶段工作稿路径，例如 `docs/validation/T01/current.md`；已有正式证据沿显式引用读取。记录实际身份、结果和证据，路径不能越出工程；准出快照及其证据引用由脚本生成 |
 | `interface_accepted` | `confirmed:true`；命令额外传 `--algorithm-family`，可传与初始化一致的 `--target-architecture` |
-| `reference_accepted` | `confirmed:true`；修正时保留当前任务的 `affected`，可补充最早返回阶段；范围变化另加 `repartition:true` |
-| `implementation_language_selected` | 用户已明确选择后填 `confirmed:true`，命令传 `--implementation-language`；该事件不要求 `record` |
-| `template_plan_accepted` | `confirmed:true`、`templates` 映射。首次键为新模板 ID，值为 `{"from":[]}`；重划分列出旧模板来源 `from`，确实不变的模板填 `unchanged:true`，携带未完成工作的模板填 `task`。所有旧有效范围必须映射；功能修正终止旧比较时注明 `reason:"functional"` |
+| `reference_accepted` | 修正时保留当前任务的 `affected`，可补充最早返回阶段；范围变化另加 `repartition:true` |
+| `implementation_language_selected` | 核对无冲突且受目标架构支持的用户指定、项目约定，或路由中唯一支持目标架构的候选后填 `confirmed:true`；多个候选且无约定时先询问。该字段表示选择依据与架构支持已核对，按实际来源记录选择；工具链缺失或编译失败不缩减候选或静默改选。命令传 `--implementation-language`；该事件不要求 `record` |
+| `template_plan_accepted` | `templates` 映射。首次键为新模板 ID，值为 `{"from":[]}`；重划分列出旧模板来源 `from`，确实不变的模板填 `unchanged:true`，携带未完成工作的模板填 `task`。所有旧有效范围必须映射；功能修正终止旧比较时注明 `reason:"functional"` |
 | `design_accepted` | `knowledge_root`：实际知识仓根目录。脚本读取该版本的全部芯片规则，不固定 Rxx 条数 |
 | `implementation_accepted` | `knowledge_root`、下表的 `bindings`；校验当前模板设计与快速精度结果 |
 | `performance_review`、`validation_accepted` | `bindings`；04 直接交 06 或 06 直接关闭模板时，`record` 指向当前阶段的记录，另传 `validation_record` 引用 05 的正式批次；按交接、指定补证或完成目的校验。统一构建有性能未达标项时，算子级 `performance_review` 使用当前整体批次，`affected` 一次列齐实测未达标的模板 ID。整体完成还核对各模板的完成证据 |
@@ -60,7 +62,7 @@ python <interface-skill>/scripts/transition_workflow.py \
 
 各值为路径数组；除 `dependencies` 外不可为空。脚本同时绑定共享接口、标杆、definition、精度策略与当前模板设计。
 按当前阶段和作用域写入 `current.md` 工作稿；交接后引用脚本绑定的不可变快照，后续编辑工作稿不改旧证据。已有 `路径#唯一标题` 的证据按原引用核验。V2 中目标与五次采样、中位数统一使用 us；目标附有来源版本时，数值须带单位以区分版本数字。
-结构校验与文件指纹不能替代实际运行和人工语义评审。
+结构校验与文件指纹不能替代实际运行和 Agent 对接口、标杆语义、模板覆盖及设计依据的核对。
 
 模板候选池为 `docs/optimization/<模板ID>/candidates.md`；选定候选时，轮次记录与候选池分别校验。已结束一轮、无待处理任务且当前工作稿已有实质记录时，用 `--update-task` 传入 `{"next_round":true,"task":null}`，在同一事务中归档本稿、重置为空稿并开始下一轮工作。轮次身份按任务与记录核对，快照编号仅在归档时分配；恢复或补证按原 round 返回，不从文件编号推断轮次。
 
