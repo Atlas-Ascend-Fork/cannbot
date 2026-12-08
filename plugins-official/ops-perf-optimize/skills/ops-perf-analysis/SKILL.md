@@ -41,7 +41,7 @@ description: 用于冻结性能任务的基线 profiling、逐 case 瓶颈诊断
 
 1. **准备性能基线。** 按 `ops-perf-acceptance-criteria` 复用或采集当前基线；诊断按证据缺口使用 `ops-profiling-report`。
 
-2. **分析瓶颈并选择方案。** 按 [分析执行参考](references/analysis-execution.md) 给出逐 case 的瓶颈、目标差距与优化方向，结合上述[参考输入](#agent-的参考输入)选择本轮方案。实际采用的实现须核对目标芯片、内嵌 MM、VF/SIMT 和 API 约束。generalization 按共享 ratio 口径计算全集结果，再按 [泛化选例](references/generalization-selection.md) 确定性选例。
+2. **分析瓶颈并选择方案。** 按 [分析执行参考](references/analysis-execution.md) 从数学语义、数据复用和逐 case 瓶颈推导计算映射、精度路径与流水方案，结合上述[参考输入](#agent-的参考输入)选择本轮方案；当前代码使用的执行引擎不限定候选空间。实际采用的实现须核对目标芯片、原有及改写产生的 MM、VF/SIMT 和 API 约束。generalization 按共享 ratio 口径计算全集结果，再按 [泛化选例](references/generalization-selection.md) 确定性选例。
 
 3. **确定修改范围和调度约束。** 读取 `$WORKFLOW_ROOT/workflows/references/source-isolation.md`，形成源码隔离 scope。启用 `schedule_policy` 时按 [调度契约](../ops-perf-acceptance-criteria/references/async-schedule-contract.md) 核验适用性；涉及跨 tile、多 engine、异步复用时补齐独立程序、约束及候选模型，未知同步事实先取证。
 
@@ -51,7 +51,7 @@ description: 用于冻结性能任务的基线 profiling、逐 case 瓶颈诊断
 
 1. **准备性能基线。** 按 `ops-perf-acceptance-criteria` 复用或采集当前基线；同一 sample 的全部相关 target launches 聚合后取中位数，JIT 编译/加载在正式样本前完成。诊断按证据缺口使用 `ops-profiling-report`。
 
-2. **分析瓶颈并选择方案。** 结合源码、profiling 和历史结果，自主选用上述[参考输入](#agent-的参考输入)中的知识库、最佳实践、优化方法和理论建模工具，逐 case 给出 bound、瓶颈和优化方向；上节末尾三项仅用于 AscendC。选用最佳实践时，按目标平台和问题查询公共能力、cannbot-dsl 公共库或族级 `cannbot-dsl/` 实现；API 事实按 [DSL 共享验证与领域边界](../ops-perf-acceptance-criteria/references/cannbot-dsl.md) 的「文档与样例检索」核验。
+2. **分析瓶颈并选择方案。** 按 [分析执行参考](references/analysis-execution.md) 从计算语义和数据复用推导映射及精度路径，结合源码、profiling 和历史结果，自主选用上述[参考输入](#agent-的参考输入)中的资料，逐 case 给出 bound、瓶颈和优化方向；上节末尾三项仅用于 AscendC。选用最佳实践时，按目标平台和问题查询公共能力、cannbot-dsl 公共库或族级 `cannbot-dsl/` 实现；API 事实按 [DSL 共享验证与领域边界](../ops-perf-acceptance-criteria/references/cannbot-dsl.md) 的「文档与样例检索」核验。
 
 3. **评估方案净收益。** 候选生成前按 [DSL 诊断分析](references/dsl-analysis.md) 的净收益要求，评估关键路径可节省的耗时和新增成本；不调用仅适用于 AscendC 的静态性能检视参考输入。
 

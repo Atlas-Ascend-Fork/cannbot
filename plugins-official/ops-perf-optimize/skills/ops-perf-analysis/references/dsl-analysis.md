@@ -1,6 +1,6 @@
 # DSL 诊断分析细则
 
-本文件细化 `ops-perf-analysis` 的 DSL 方案评估与交付要求：净收益评估、调度契约展开与产物口径。共享验证与领域边界见 [cannbot-dsl.md](../../ops-perf-acceptance-criteria/references/cannbot-dsl.md)。
+本文件细化 `ops-perf-analysis` 的 DSL 方案评估与交付要求：净收益评估、调度契约展开与产物口径。计算语义、引擎重映射和精度路径按[分析标准](analysis-execution.md#分析标准)第15点评估，再核验 DSL 的实际表达与编译能力；共享验证与领域边界见 [cannbot-dsl.md](../../ops-perf-acceptance-criteria/references/cannbot-dsl.md)。
 
 候选生成前必须完成方案净收益评估，逐方向/方案、逐 case × SoC 记录关键路径、新增成本、完整调用收益区间或 unknown、目标贡献、证据可信度与处置。融合多阶段、量化 MM 或讨论 MBU/小收益时，额外记录阶段流水、固定开销、理论空间与完整调用收益之间的关系。MC²、AscendC 静态性能检视和 AscendC API 文档检索不作为 DSL 参考输入。
 

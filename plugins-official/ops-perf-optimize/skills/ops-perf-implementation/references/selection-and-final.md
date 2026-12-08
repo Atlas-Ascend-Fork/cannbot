@@ -4,7 +4,7 @@
 
 ## 拟保留候选
 
-用原 golden 和阈值完成冻结 `functional_acceptance`，按共享精度规则记录 strict/conditional 结论。准备 `scheme-conformance.json`，包含 scheme、required features 的实现状态、源码位置及实际验证结果引用。
+用原 golden 和阈值完成冻结 `functional_acceptance`，按[共享精度规则](../../ops-perf-acceptance-criteria/references/precision-policy.md)记录 strict/conditional 结论。准备 `scheme-conformance.json`，包含 scheme、required features 的实现状态、源码位置及实际验证结果引用。引擎迁移结合源码、编译产物和适用的运行证据核对实际执行引擎、操作数分解/缩放、累加及 Cast 边界；不能以接口名或局部精度结果代替完整路径验证。按分析中的风险补充小系数、大值、抵消及尾块诊断，原冻结集合和比较器保持不变；不得静默删去补偿项或换精度路径使 exact/forbidden 契约失真。
 
 使用派发的绝对路径运行符合性检查：
 

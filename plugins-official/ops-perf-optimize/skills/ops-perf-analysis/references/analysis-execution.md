@@ -4,7 +4,7 @@
 
 开始前读取派发输入视图、本阶段 Skill 和本角色输入；需要逐 case 选择记录等详细字段时再按路径读取 `RUN_MANIFEST`。按验证类型读取共享参考。输入不完整或身份不匹配时退回主 Agent，不猜测映射。
 
-性能分析固定按以下顺序执行：输入与证据校验 → 逐 case bound/瓶颈分析 → 特殊算子路由 → 族/模板与 API 核验 → 方案和实施契约。这里规定证据与交付的前置关系；本阶段 Skill「Agent 的参考输入」列出的适用资料的概览、索引、检索方法和范围作为输入，各项之间没有固定优先顺序，按当前问题和证据自主选择并深读；平台、API、同步和特殊路线检查按实际源码及候选机制触发，不因参考资料的选择而豁免。
+性能分析固定按以下顺序执行：输入与证据校验 → 计算语义与逐 case bound/瓶颈分析 → 计算映射及精度路径 → 特殊算子路由、族/模板与 API 核验 → 方案和实施契约。这里规定证据与交付的前置关系；本阶段 Skill「Agent 的参考输入」列出的适用资料的概览、索引、检索方法和范围作为输入，各项之间没有固定优先顺序，按当前问题和证据自主选择并深读；平台、API、同步和特殊路线检查按实际源码及候选机制触发，不因参考资料的选择而豁免。
 
 ## 输入
 
@@ -22,7 +22,7 @@
 ## 分析标准
 
 1. 逐 case 记录计算模式、dtype/shape/attrs、bound（VEC/MEM/SCALAR）、关键指标、`total_us` 和证据路径。每个冻结 case 必须恰好出现。按下文“效率与理论上限”计算逐 case 量化证据。聚合指标或 Duration 不足以归因时，按 `ops-profiling-report` 复用同身份有效流水图或补采，定位目标路径上的依赖、重叠、气泡和同步等待。缺图时记录缺口，可用已登记的阶段隔离实测补证。各段耗时差只说明边际影响，不能相加。必要证据仍缺时交主 Agent 补采。流水图用于诊断，验收仍用稳态计时。
-2. 按 case 计算模式判定算子族。选用 `ascendc-performance-best-practices` 时，按精确 `TARGET_SOCS` 和算子族查询目标适用的说明、模板与参考代码；实际采用的路线须核验其平台和接口约束。算子名不能锁定单一族；Broadcast、Elementwise、Reduction 分别按实际轴和计算结构判定，数据依赖读地址走 Gather，数据依赖写地址走 Scatter。
+2. 从源码恢复各子图的数学表达式、索引/广播/归约轴、数据复用及显式 Cast 边界，再判定算子族和候选映射。算子名不能锁定单一族，当前 API 和执行引擎也不能限定候选映射。纯 Vector 与 CV 融合均按第15点识别可改写的矩阵计算，再选择 VF/SIMT 等实现。选用 `ascendc-performance-best-practices` 时，按精确 `TARGET_SOCS` 和算子族查询目标适用的说明、模板与参考代码；实际采用的路线须核验其平台和接口约束。Broadcast、Elementwise、Reduction 分别按实际轴和计算结构判定，数据依赖读地址走 Gather，数据依赖写地址走 Scatter。
 3. **知识检索。** 资料不是每轮必读，按当前瓶颈和证据选择：
    - 收到 `KB_ROOT` 时，把派发的绝对路径作为 `--knowledge-root` 的参数，用 `knowledge-query` 按 `TARGET_SOCS` 和当前瓶颈执行 `search`。按 `local_path` 阅读完整正文，核对 SKU、证据分层和适用边界。零命中记知识缺口，不可用记 `kb_unavailable`。
 4. **理论建模估算。** 在搜索、比较方案时评估建模价值；粗粒度 roofline 不足以解释差距或需比较融合、驻留、tiling、分核收益时，按本阶段 Skill 的[参考输入](../SKILL.md#agent-的参考输入)选择工具，尽早尝试最小可用模型或复用已有模型。比较覆盖相同完整 case、目标硬件的关键路径与新增成本，核对成本来源、适用范围和已有实测偏差；未知成本不按零值排名，未经核对的预测仅作探索性假设，单点拟合不证明新结构预测准确。模型无法可靠区分方案、现有证据已足够或建模价值有限时，说明依据并结合源码、profiling 和按原协议取得的实测继续，不为校准反复采集。模型运行成功或预测精度不作为实施前置条件，也不凭单一预测淘汰合法方向；最终收益由实测判定。模型下界不得改写性能目标或填补实测缺口，BELOW_FLOOR 先核对口径。
@@ -30,18 +30,28 @@
 6. 只有族级终选仍使用 SIMT 时才读取 SIMT 指南。不得因为原源码有 `__simt_vf__` 就跳过族级选路。
 7. 模板按证据分类：构建契约一致且已有编译证据才是“可直接使用”；上下文/契约待补为“集成边界待验证”；只有说明则是“设计参考”。不得用概念伪代码替代已找到的模板骨架。
 8. DAV_3510 的向量、归约、寄存器重排、Cast/Pack 热点查询 `reference/common/arch35/regbase/catalog.json`。记录 catalog ID、match_hints、readiness、目标工程的编译/精度/性能验证方案、`example_build_contract` 和目标差异；查询不等于选中。
-9. 融合算子中的每个内嵌 MM 独立命中 MatMul 族并记录 `mm_route`、shape、布局和证据。DAV_3510 按 Blaze → 保留 Cube MMAD 的低阶流水重建 → 高阶 MatMul API 数据流依次评估；AIV 替换须有独立、可比较的同 case 实测证据。低 MAC 利用率、较小 K 或外层融合名称都不足以直接选择 AIV。
+9. 融合算子中的每个内嵌 MM，以及从 Vector 子图改写得到的 MM，均独立命中 MatMul 族并记录 `mm_route`、shape、布局和证据。AscendC 的 DAV_3510 路径按 Blaze → 保留 Cube MMAD 的低阶流水重建 → 高阶 MatMul API 数据流依次评估；DSL 使用其自身文档、样例与编译证据核验对应能力。原有 MM 的 AIV 替换须有独立、可比较的同 case 实测证据。低 MAC 利用率、较小 K 或外层融合名称都不足以直接选择 AIV。
 10. 仅当目标单元已确认是 AIV 向量计算链、数据已 UB 驻留且 VEC 耗时主导时，才评估 `register-resident-vector-chain`；该条目不能用于替换内嵌 MM。
 11. DAV_3510 目标的 RoPE/rotary 必查 `paired-segment-rotate`。DAV_3510 量化逐 case 给出 `quant_vf_route`：`shared-exponent-pack`、`two-pass-amax-cast` 或有证据的 `no_matching_vf_example`。
 12. 具体 AscendC API 参数必须用 `ascendc-docs-search` 和目标 SDK 验证，未经验证的参数不得进入方案。
 13. 静态检查点处于 `ready` 时，把适用 finding 作为 profiling 假设直接并入分析，逐条标 `adopted`、`refuted` 或 `deferred`；不再生成独立代码检视阶段或报告。
 14. 从 manifest 读取 `TARGET_SOCS`，不得把当前设备或 A5 工作基线扩大成全代际结论。A2/A3 可复用 arch22 方案，实测结论只覆盖实际验证的型号。方案不得修改公开 API、原约束或支持 dtype。按 `$WORKFLOW_ROOT/workflows/references/source-isolation.md` 追踪共享实现和模板使用者，将复制后独立路由、非目标代际及同代未涉及分支的原 fallback 作为 required feature；生成实施前冻结的文件/行范围，不能仅以架构目录命名证明隔离。
 
+15. **计算映射与精度路径。** 首次分析，以及计算结构、dtype/值域或主导瓶颈变化时，评估执行引擎是否适合该计算；身份和适用条件未变时复用已有结论。Vector 热点若能表达为矩阵乘、批量点积或共享系数的加权归约，且存在可移除的关键路径或复用收益，应提出 Vector → Cube 候选。结合实际的 M/N/K、batch、布局和复用判断，不以“含乘加”直接决定迁移，也不要求固定利用率阈值、大 K 或 Cube 完全空闲。
+
+    候选比较覆盖完整 case 的 DAG：计入打包、padding、精度转换/补偿、搬运、同步、尾块、UB/L1/L0 容量和生存期，以及新增 Cube 工作对已有 MM 和下游重叠的竞争。
+
+    评估 Vector → Cube 时，必须读取 [precision-policy.md 的计算映射变更精度评估](../../ops-perf-acceptance-criteria/references/precision-policy.md#计算映射变更的精度评估)，按该规则评估转换前后的精度表现，并将依据与待验证项写入同一 `analysis.md`。矩阵化成立或 Cube 吞吐更高不能单独证明允许转换；须结合运算逻辑、精度结论和完整调用成本决定当前路径可实施、需要探针还是应修正/排除。
+
+    语义、平台能力、同步安全和精度已有可行依据，且完整调用存在合理收益假设时，可进入有界实施试验，不要求事先证明加速；关键精度、语义/API/同步未知先做已登记的探针，纯性能 unknown 按理论建模规则保留并实测。转换最终能否采用，须同时满足运算语义与共享精度验收要求，再按既有实测效果规则终选；当前精度路径不成立时，按精度评估结论修正或排除该路径，不据此直接否定全部 Vector → Cube 方向。
+
 ## 效率与理论上限
 
-逐 case 调用 `ops-profiling-report/scripts/compute_efficiency.py --duration-us ... --bytes ... --flops ... --peak-bw ... --peak-flops ... --json`，保存真实命令、工作量来源、当前 SoC 峰值依据和原始 JSON。带宽单位 bytes/s、算力 FLOP/s；当前实现成本与内在最小成本分别计算。没有可靠峰值就省略该参数，不能写默认值或填零。
+逐 case 调用 `ops-profiling-report/scripts/compute_efficiency.py --duration-us ... --bytes ... --flops ... --peak-bw ... --peak-flops ... --json`，保存真实命令、工作量来源、当前 SoC 峰值依据和原始 JSON。带宽单位 bytes/s、算力 FLOP/s；当前实现成本与内在最小成本分别计算并列出双 roofline。后者以必要 IO、权重最小搬运和数学 FLOP 为依据，排除当前实现的中间往返与补偿开销；核对可行映射，不混用不同引擎/精度的峰值。没有可靠峰值就省略该参数，不能写默认值或填零。
 
 记录 `MBU/MFU/cost_bound/ceiling_us/headroom_us/verdict`。缺项保持 null；缺 FLOP/算力时只能给访存下限，不能建立完整 ceiling 或宣称收敛。真实零与未知分开。Pipeline 和 PMU 解释委托外部专项 Skill，不对不兼容的 CSV 套旧解析参数。headroom 是模型空间，不等于可直接节省的端到端耗时；冻结目标仍从 `performance-targets.json` 读取。
+
+上限与实际引擎、精度及数据流绑定。更换映射时重算各引擎的工作量、匹配峰值和完整 DAG 成本，不能用当前 Vector 的计算上限排除 Cube。有效数学工作与 padding/补偿等执行开销分别记录；额外 FLOP 进入候选成本，不得用来声称有效工作利用率提高。
 
 ## 方案
 
@@ -49,11 +59,11 @@
 
 | 到顶结论 | 可实施方向 |
 |---|---|
-| `NEAR-BANDWIDTH-CEILING`：memory-bound 且 MBU ≥ 90% | 只保留能减少字节量且符合公开契约的方案，不以纯流水/tiling 重排充数 |
-| `NEAR-COMPUTE-CEILING`：compute-bound 且 MFU ≥ 70% | 只保留能减少 FLOP 且符合公开契约的方案 |
+| `NEAR-BANDWIDTH-CEILING`：memory-bound 且 MBU ≥ 90% | 优先减少关键路径字节量；字节量和有效带宽均不变的引擎切换或纯流水/tiling 重排不能突破该下限 |
+| `NEAR-COMPUTE-CEILING`：compute-bound 且 MFU ≥ 70% | 同一映射内优先减少 FLOP；语义允许的引擎/精度路径改写按新映射重算，即使补偿增加执行 FLOP，也按完整调用净收益评估 |
 | `MEMORY-CEILING` / PIPELINE-TRAP：MTE2 利用率 ≥ 90%，wall-MBU 低 | 减字节，或有证据证明不重读权重的重叠方案（如独立权重片的 N 分块）；需要重读权重的重叠会增加搬运量，不能作为有效方案充数 |
 
-其余情形按 headroom 与 bound 提出定向方案。减字节/减 FLOP 不能放宽已冻结 dtype、格式或公开语义。零方案只是本轮没有可冻结的实施契约：报告须逐项列出仍可能填补目标差额的增量/结构性方向、证据化不可行项与足以改变判断的未知量，并明确写 `convergence_eligible: yes|no`。只有方向均有不可行证据、关键未知已定界时才写 `yes`；收益、同步安全或完整 case 关键路径仍未知时写 `no`，给出下一轮有界验证和尚未实施方向的放行/放弃阈值；该阈值不得回溯淘汰已产出候选。缩小负载的仿真结果不得在未证明可比性的情况下外推到完整目标 case。主 Agent 仍须按编排契约独立复核 `ceiling_bound` 或其他收敛条件，不得把零方案或 `convergence_eligible: no` 当作退出许可。
+其余情形按 headroom 与 bound 提出定向方案。实测超过内在 roofline 的 1.5 倍或落后 `REFERENCE_PERF` 时，报告须包含至少一个结构性方向作为候选或给出有证据的不可行结论，如消除中间搬运、布局/驻留改写、引擎与精度路径重映射。减字节/减 FLOP 不能放宽已冻结 dtype、格式或公开语义。零方案只是本轮没有可冻结的实施契约：报告须逐项列出仍可能填补目标差额的增量/结构性方向、证据化不可行项与足以改变判断的未知量，并明确写 `convergence_eligible: yes|no`。只有方向均有不可行证据、关键未知已定界时才写 `yes`；收益、同步安全或完整 case 关键路径仍未知时写 `no`，给出下一轮有界验证和尚未实施方向的放行/放弃阈值；该阈值不得回溯淘汰已产出候选。缩小负载的仿真结果不得在未证明可比性的情况下外推到完整目标 case。主 Agent 仍须按编排契约独立复核 `ceiling_bound` 或其他收敛条件，不得把零方案或 `convergence_eligible: no` 当作退出许可。
 
 涉及分核或核数相关选路的候选，按输入工作量、对齐和片上缓冲容量确定可行切分。根据运行时可用 AIC/AIV 核数计算 `BlockDim` 和每核任务量。核数影响选路时，根据实际可用资源和各路径的每核任务量推导选路阈值。
 
@@ -61,7 +71,7 @@
 
 不同模板、运行时分支互斥的路径可合入一个方案。同一分支的互斥策略每轮选择一种。相互依赖的架构修改写入同一契约，避免单独评估不可用的中间状态。方案必须包含：
 
-- 稳定 `scheme_id`、目标瓶颈、Tiling/流水/模板路径，按实际分派逐 case 核对受影响分支和沿用的原路径；
+- 稳定 `scheme_id`、目标瓶颈、数学改写与执行引擎/精度路径、Tiling/流水/模板路径，按实际分派逐 case 核对受影响分支和沿用的原路径；涉及迁移时给出操作数布局、精度依据、完整 DAG 新增成本及验证计划；
 - 方案只登记实际采用的知识卡及用途，字段见下文 `knowledge-decision.json` 示例；未采用时 `kb_cards` 留空。
 - 可证伪的收益假设与复盘条件，写成一行：`预测 <指标+比较方向+数值+case 集>；若观测到 <一次具体观测> 则记录 prediction_missed，供后续方案复盘`；预测未命中不改变已实施候选的门禁与终选资格；
 - 模板/VF readiness、目标构建契约、最小预检与 API 证据；
@@ -89,7 +99,7 @@
 }
 ```
 
-正文措施与 `required_features` 必须双向对应；“需要探针”表示先验证再实施，不表示 optional 或允许换路线。可选键 `expected_effect` 由正文预测派生，`cases` 是 `case_ids` 的子集；它只是事先声明的落盘记录，供下一轮处置 deferred/落选手段时对照，不参与候选选择，不构成候选最低收益门槛，也不改变其余键的要求。不得新增 `abandon_if`；历史契约中的该字段只能按 `prediction_missed` 复盘，不得作为已实施候选的淘汰条件。standard 的整体 target 未达只影响循环控制与最终达标状态，不改变 eligible 候选的终选资格。
+正文措施与 `required_features` 必须双向对应；迁移方案把实际引擎、操作数分解/补偿、累加与舍入边界等必要特征写入现有字段，不能只写“使用 Cube”。“需要探针”表示先验证再实施，不表示 optional 或允许换路线。可选键 `expected_effect` 由正文预测派生，`cases` 是 `case_ids` 的子集；它只是事先声明的落盘记录，供下一轮处置 deferred/落选手段时对照，不参与候选选择，不构成候选最低收益门槛，也不改变其余键的要求。不得新增 `abandon_if`；历史契约中的该字段只能按 `prediction_missed` 复盘，不得作为已实施候选的淘汰条件。standard 的整体 target 未达只影响循环控制与最终达标状态，不改变 eligible 候选的终选资格。
 
 ## 搜索候选交接
 
@@ -99,7 +109,7 @@
 
 `knowledge-query`、`ascendc-performance-best-practices`、`ascendc-perf-optimize` 和 `ops-opmodel-toolkit` 都是候选方向来源。按上文检索与适用范围规则，在本轮已有分析中，把各来源得出的有效方向直接写入 `candidate-space` 的轴、值、binding、constraints 和预期增益；同一方案合并来源证据，未选方向保留供后续搜索，排除或暂缓的原因记入原分析报告。不另开候选汇总轮次，不要求每个来源每轮都产出方案；输入身份、平台与模型版本等适用条件未变时复用已核验的资料和结果。
 
-结构、DAG 或映射备选可用离散 `route` 轴表达，`contract_feature` binding 对应实施契约中的具体特征；互斥路线作为同一轴的不同值，避免无意义的交叉组合。可选 `axis.trigger` 按轴值的字符串形式附来源引用，例如：
+结构、DAG 或映射备选可用离散 `route` 轴表达，`contract_feature` binding 对应实施契约中的具体特征；例如原 Vector、原生精度 Cube、分解补偿 Cube 可作为路线备选，只有相容的精度/布局组合进入空间。互斥路线作为同一轴的不同值，避免无意义的交叉组合。可选 `axis.trigger` 按轴值的字符串形式附来源引用，例如：
 
 ```json
 {
@@ -186,12 +196,12 @@ frontier 中其余节点保留为后续分析输入，本轮只派发选定方�
 ## 输出与完成
 
 - `analysis/roundN/analysis.md`（《性能分析报告》，**由诊断分析阶段产出**）：一份自洽报告，报告头标注"诊断分析阶段（ops-perf-analysis）roundN"与当轮输入基线身份，依次包含：
-  - **分析流程**：基线复用/采集 → 逐 case bound/瓶颈分析 → 特殊算子路由 → 族/模板与 API 核验 → 方案和实施契约，每步引用实际使用的输入、工具与采集证据；
+  - **分析流程**：基线复用/采集 → 计算语义与逐 case bound/瓶颈分析 → 计算映射及精度路径 → 特殊算子路由、族/模板与 API 核验 → 方案和实施契约，每步引用实际使用的输入、工具与采集证据；
   - 输入身份与逐 case 当前性能数据（含来源 CSV/采集批次的 `total_us` 等实测值）；
   - 逐 case 瓶颈分析、该 case 采用的方案与优化手段、预期收益（收益区间或 unknown、目标差额贡献、证据可信度、处置）及 `MBU/MFU/mte2_util/cost_bound/ceiling_us/headroom_us/headroom_pct/verdict` 与所用峰值口径；
   - 理论建模的使用依据、结论可信度及其对方案与实施契约的影响；未采用时说明替代证据。实际运行或复用时引用 `analysis/roundN/theory/` 中的模型输入、报告、Skill/wheel 版本、硬件/成本来源及搜索/trace 证据，区分理论上限、调度合法性与性能预测；
   - 逐 case 前后对比：相对本轮开始前基线（round1 为冻结基线，roundN>1 为上一轮终选基线）的前后耗时、变化幅度和所用优化手段；无方案 case 显式标注 no-op 与原因；
-  - MC²/特殊算子路由、族/模板选路、检查点处置、实际采用的知识卡引用、覆盖表和风险；
+  - MC²/特殊算子路由、族/模板选路、计算映射与精度路径的采用/排除/待验证依据、检查点处置、实际采用的知识卡引用、覆盖表和风险；尚未实施的结构方向沿用原台账交接；
 - `analysis/roundN/implementation-contract-<scheme_id>.json`：每方案一份。
 - `analysis/roundN/source-isolation-<scheme_id>.json`：每方案一份，记录基线源码和构建输入的 SHA、最小可修改行范围及新增/复制文件映射。`validate_source_isolation.py validate-git` 两端均取当前基线可预检行号、`kind` 和新增文件声明。主 Agent 审阅范围能否容纳方案，登记 scope SHA 后派发实施。
 
