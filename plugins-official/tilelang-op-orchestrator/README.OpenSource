@@ -7,5 +7,23 @@
     "Owner": "Huawei Technologies Co., Ltd.",
     "Upstream URL": "https://gitcode.com/cann/cannbot",
     "Description": "hooks/run-hook.cmd is reused verbatim from plugins-community/ascendc-port-orchestrator/hooks/run-hook.cmd at this pinned CANNBot revision, including its CANN-2.0 copyright and license notices. The hook entry and TileLang session-start implementation remain unchanged."
+  },
+  {
+    "Name": "TileLang-Ascend Stage 3 orchestration documents",
+    "License": "MIT",
+    "License File": "NOTICE.md",
+    "Version Number": "24d0bc21f1ca896616a6b6dcf12e421a8e005c24",
+    "Owner": "Tile-AI",
+    "Upstream URL": "https://github.com/tile-ai/tilelang-ascend",
+    "Description": "workflows/Ascend910/workflow.md and workflows/Ascend910/agents/tilelang-op-perf-tuner.md incorporate Stage 3 Flash material from the upstream .opencode/agents documents."
+  },
+  {
+    "Name": "TileLang-Ascend Flash tuning skill assets",
+    "License": "MIT",
+    "License File": "workflows/Ascend950/LICENSE",
+    "Version Number": "24d0bc21f1ca896616a6b6dcf12e421a8e005c24",
+    "Owner": "DeepSeek",
+    "Upstream URL": "https://github.com/tile-ai/tilelang-ascend",
+    "Description": "The workflow, search coverage examples and reference from .agents/skills/tilelang-tuning-flash are adapted for Ascend910. The skill-level MIT license is identical to the existing Ascend950 license. The adapted offline regression tests are under script/test/fixtures/tilelang-ascend910 in CANNBot. The search coverage validator retains its upstream CANN-2.0 notice."
   }
 ]

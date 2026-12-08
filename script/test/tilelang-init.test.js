@@ -57,6 +57,17 @@ function assertInstalled(target, tool, plugin) {
   assert.ok(existsSync(join(target, tool === "claude" ? "CLAUDE.md" : "AGENTS.md")));
   assert.equal(record.skills.some((path) => basename(path) === pluginId), false);
   assertApiReferences(target, plugin, record);
+  assert.ok(existsSync(join(plugin, "workflows/Ascend910/workflows/tilelang-tuning-flash.md")));
+  for (const name of ["tilelang-op-profiling", "tilelang-performance-best-practices"]) {
+    const installed = record.skills.find((path) => basename(path) === name);
+    assert.ok(installed, name);
+    assert.ok(existsSync(join(target, installed, "Ascend910/instructions.md")), installed);
+  }
+  const standard = record.skills.find((path) => basename(path) === "tilelang-perf-optimization");
+  assert.ok(standard, "A5 Standard Skill is missing");
+  assert.ok(existsSync(join(target, standard, "Ascend950/instructions.md")));
+  assert.equal(existsSync(join(target, standard, "Ascend910")), false);
+  assert.throws(() => lstatSync(join(target, standard, "references")), { code: "ENOENT" });
 }
 
 function assertApiReferences(target, plugin, record) {

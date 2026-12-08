@@ -11,7 +11,18 @@ import test from "node:test";
 
 const workflow = resolve(import.meta.dirname, "../../plugins-official/tilelang-op-orchestrator/workflows/Ascend950");
 const validator = join(workflow, "scripts/validate_optimization_search_coverage.py");
+const ascend910Validator = resolve(workflow, "../Ascend910/scripts/validate_optimization_search_coverage.py");
 const examples = join(workflow, "workflows/optimization-search-coverage");
+
+test("Ascend910 Flash coverage passes the upstream offline regression suite", () => {
+  const tests = join(import.meta.dirname, "fixtures", "tilelang-ascend910");
+  const result = spawnSync("python3", ["-B", "-m", "unittest", "discover", "-s", tests], {
+    encoding: "utf8",
+    timeout: 10000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+});
 
 function run(t, fixture, args, mutate) {
   const directory = mkdtempSync(join(tmpdir(), "tilelang-coverage-"));
@@ -133,7 +144,9 @@ for node in ast.walk(tree):
         direct_stream_write = node.func.attr == "write" and ast.unparse(node.func.value) in {"sys.stdout", "sys.stderr"}
         assert not direct_stream_write, node.lineno
 `;
-  const result = spawnSync("python3", ["-c", check, validator], { encoding: "utf8", timeout: 10000 });
-  assert.ifError(result.error);
-  assert.equal(result.status, 0, result.stderr);
+  for (const script of [validator, ascend910Validator]) {
+    const result = spawnSync("python3", ["-c", check, script], { encoding: "utf8", timeout: 10000 });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, `${script}\n${result.stderr}`);
+  }
 });

@@ -95,7 +95,7 @@ test("TileLang leaves a foreign instruction symlink and its source intact on con
   const result = installTileLang(state);
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /instruction.*symlink|symbolic link/i);
-  assert.equal(realpathSync(state.entry), foreign);
+  assert.equal(realpathSync(state.entry), realpathSync(foreign));
   assert.equal(readFileSync(foreign, "utf8"), custom);
   assert.equal(existsSync(join(state.target, ".opencode/cannbot-plugin.json")), false);
 });

@@ -40,7 +40,7 @@ bash init.sh project codex /path/to/project --skills /path/to/cannbot-skills
 
 入口按 [TileLang 芯片路由说明](references/tilelang-routing.md) 按名称加载 `ascendc-env-check` Skill，以该 Skill 的真实目录为基准运行 `scripts/get_npu_arch.py --json`，查询完整 SoC 与 NpuArch 并校验组合：Ascend910B（含 B2C、B4-1）/ Ascend910_93、2201 进入 Ascend910；Ascend950PR / Ascend950DT、3510 进入 Ascend950。未知、冲突或不支持的型号停止路由，不默认使用某一分支；确定型号后再按名称加载 `npu-arch` 查询对应架构与硬件能力。
 
-- [Ascend910 workflow](workflows/Ascend910/workflow.md)：包含设计、开发、分层测试、覆盖门禁、状态恢复和性能调优。开始设计前运行本分支的 `scripts/prepare_framework.sh`，按需克隆并执行 `bash install_ascend.sh`；源码和编译环境有效时跳过对应步骤，再进行环境预检。
+- [Ascend910 workflow](workflows/Ascend910/workflow.md)：包含设计、开发、分层测试、覆盖门禁、状态恢复和 [Flash 性能调优](workflows/Ascend910/workflows/tilelang-tuning-flash.md)。开始设计前运行本分支的 `scripts/prepare_framework.sh`，按需克隆并执行 `bash install_ascend.sh`；源码和编译环境有效时跳过对应步骤，再进行环境预检。
 - [Ascend950 workflow](workflows/Ascend950/workflow.md)：按设计 → 生成 → 指定用例精度通过 → ST → 询问调优 → 确认后 Flash / Standard → 询问代码检视 → 确认后检视最终交付代码的顺序执行。框架源码和实际 Python 导入版本按本分支技能核实，不使用 Ascend910 的环境安装脚本。
 
 算子产物以用户项目为工作目录：Ascend910 使用 `custom/{op}/`，Ascend950 使用 `operators/`。技能、角色和 workflow 的相对引用以源文件真实目录为基准，不能把工作流源码目录当成算子输出目录。
@@ -67,13 +67,13 @@ bash init.sh project codex /path/to/project --skills /path/to/cannbot-skills
 | 方案设计 | `tilelang-op-design` |
 | 算子生成 | `tilelang-op-develop` |
 | ST 系统测试 | `tilelang-op-test-design` |
-| 性能优化 | `tilelang-perf-optimization` |
+| Standard 性能分析 | `tilelang-perf-optimization` |
 | 性能最佳实践 | `tilelang-performance-best-practices` |
 | 代码检视 | `tilelang-review` |
 | 芯片识别与能力查询 | `ascendc-env-check` / `get_npu_arch.py` → `npu-arch` |
 | 性能采集与分析 | `tilelang-op-profiling` |
 
-Ascend910 工作流按阶段加载 `tilelang-env-check`、`tilelang-op-design`、`tilelang-op-test-design`、`tilelang-op-develop`、`tilelang-perf-optimization` 等 Skill；API 与编程模式参考分别加载 `tilelang-api-best-practices`、`tilelang-programming-model-guide`，需要时加载 `tilelang-submodule-pull` 和 `tilelang-review`。子代理分别按角色名 `tilelang-op-analyst`、`tilelang-op-developer`、`tilelang-op-perf-tuner` 调度；角色缺失时停止并报告。
+Ascend910 工作流按阶段加载 `tilelang-env-check`、`tilelang-op-design`、`tilelang-op-test-design`、`tilelang-op-develop`、`tilelang-op-profiling`、`tilelang-performance-best-practices` 等 Skill；API 与编程模式参考分别加载 `tilelang-api-best-practices`、`tilelang-programming-model-guide`，需要时加载 `tilelang-submodule-pull` 和 `tilelang-review`。子代理分别按角色名 `tilelang-op-analyst`、`tilelang-op-developer`、`tilelang-op-perf-tuner` 调度；角色缺失时停止并报告。
 
 Ascend950 的 ST 能力包括覆盖设计、可信度审查、静态发现、用例规格校验和 pytest 执行证据。生成阶段通过指定用例后直接进入 ST，ST 验收运行已确认的完整目标用例清单。代码检视使用 tilelang-review 的 Ascend950 正文，包含格式检查、适用条例检视与报告生成，只检查明确指定的本地文件或目录。调优完成后经用户确认检视最终交付文件，格式修复另需用户确认。这两项技能也支持独立调用；已有测试按本分支测试执行说明运行。
 
@@ -84,8 +84,8 @@ Ascend910 使用 `tilelang-op-analyst`、`tilelang-op-developer`、`tilelang-op-
 ## 维护与验证
 
 - 修改 Ascend910 时只改 `Ascend910/`，修改 Ascend950 时只改 `Ascend950/`；不提取公共业务步骤、API 或测试标准。
-- 入口共享的只有芯片识别和路径路由。跨 Skill 按名称加载 `ascendc-env-check`，再以其真实目录内的 `scripts/get_npu_arch.py` 取得本机型号；平台确定后按名称加载 `npu-arch` 查询架构与硬件能力。Ascend950 profiling 独立保存在 tilelang-op-profiling，与通用 ops-profiling 相互独立。
-- 技能根目录的 `references/`、`scripts/`、`examples/` 等资源链接指向 Ascend910 分支。维护时编辑对应平台目录内的文件；工作流按名称加载 Skill，Skill 正文按自身目录的相对路径引用资源。
+- 入口共享的只有芯片识别和路径路由。跨 Skill 按名称加载 `ascendc-env-check`，再以其真实目录内的 `scripts/get_npu_arch.py` 取得本机型号；平台确定后按名称加载 `npu-arch` 查询架构与硬件能力。两平台的 profiling 分别保存在 tilelang-op-profiling 的对应分支内，与通用 ops-profiling 相互独立。
+- 维护时编辑对应平台目录内的文件；工作流按名称加载 Skill，Skill 正文按自身目录的相对路径引用资源。
 - Ascend950 分支的许可证见 [LICENSE](workflows/Ascend950/LICENSE)。
 - 更新时逐项核对本分支技能、正文及依赖；保留模板成熟度、版本限制和验证记录。不得直接覆盖另一平台或通用 profiling 内容。
 - 新增发现入口时同时更新 `init.sh` 白名单、插件 manifest、marketplace 和对应分支的引用。芯片路由支持范围变更时补充路由测试。

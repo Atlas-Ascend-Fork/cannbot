@@ -18,4 +18,4 @@ bash init.sh project codex --skills /absolute/cannbot-skills
 - [Ascend910 工作流](workflows/Ascend910/workflow.md)
 - [Ascend950 工作流](workflows/Ascend950/workflow.md)
 
-Ascend950 原始文件保留 [MIT 许可证](workflows/Ascend950/LICENSE)；跨平台钩子包装器复用仓内 CANN-2.0 实现，来源与声明见 [README.OpenSource](README.OpenSource)。其余内容适用仓库根许可证。
+Ascend950 原始文件保留 [MIT 许可证](workflows/Ascend950/LICENSE)。跨平台钩子包装器复用仓内 CANN-2.0 实现，来源与声明见 [README.OpenSource](README.OpenSource)。Ascend910 Flash 技能资料与离线测试适用同一份 [DeepSeek MIT 许可证](workflows/Ascend950/LICENSE)。编排文档引用的 Tile-AI MIT 声明随插件分发，见 [NOTICE.md](NOTICE.md)。其余内容适用仓库根许可证。

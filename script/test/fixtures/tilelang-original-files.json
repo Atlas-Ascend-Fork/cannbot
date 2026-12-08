@@ -61,8 +61,12 @@
       "reason": "Installation/SCA: reuse the existing CANNBot AscendC-port CANN-2.0 dispatcher verbatim with pinned repository provenance; hook entry and TileLang workflows unchanged."
     },
     "workflows/Ascend910/workflow.md": {
-      "sha256": "b9f7c584dbae54fb3c46476119210a3c83e8a9ac7d8b12be2e510559882984ab",
-      "reason": "Migration resource references: resolve the three Ascend910 API documents from the installed tilelang-api-best-practices Skill real directory; workflow stages, roles and business rules unchanged."
+      "sha256": "ad18e682f8e156524a8e92f184491b68849117de021de01d79a8d632174aa442",
+      "reason": "Sync TileLang-Ascend #1938 Flash Stage 3, retaining installed API references, the custom/ layout, test entrypoints, and plugin-local upstream attribution."
+    },
+    "workflows/Ascend910/agents/tilelang-op-perf-tuner.md": {
+      "sha256": "c660f98ee731dd47b89613125befe7f49664ee759f267fedcc9c4b3f8c8fb28d",
+      "reason": "Sync TileLang-Ascend #1938 Flash tuner using the Ascend910 workflow, installed Skills, and plugin-local upstream attribution."
     }
   }
 }
