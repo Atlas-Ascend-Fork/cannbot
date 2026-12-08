@@ -305,6 +305,19 @@ def _allow(event: str, reason: str = "", context: str = "") -> None:
     emit(event, decision="allow", reason=reason, context=context)
 
 
+def _emit_internal_error(event: str, mode: str, exc: Exception) -> None:
+    """hook 自身异常时的兜底：pre 阶段阻断，post 阶段显式告警。
+
+    Claude Code 只把退出码 2 当作阻塞；未捕获异常会以非 2 退出码结束，
+    工具照常执行——门禁因此静默失效。这里主动给出可见结果。
+    """
+    detail = f"{type(exc).__name__}: {exc}"
+    if mode == "pre":
+        _deny(event, f"[Doc Gate] 内部错误，已阻止本次操作（避免门禁失效）: {detail}")
+    else:
+        _allow(event, context=f"[Doc Gate] 内部错误，本次记录未生效: {detail}")
+
+
 # ── handlers ─────────────────────────────────────────────────
 def handle_pre(tool_name: str, tool_input: dict, session_id: str) -> None:
     """PreToolUse: gate Edit/Write to kernel files.
@@ -604,12 +617,15 @@ def main() -> None:
         tool_input = {}
     session_id = str(data.get("session_id") or "default")
 
-    if mode == "post":
-        handle_post(tool_name, tool_input, session_id)
-    elif mode == "skill_post":
-        handle_skill_post(tool_name, tool_input, session_id)
-    else:
-        handle_pre(tool_name, tool_input, session_id)
+    try:
+        if mode == "post":
+            handle_post(tool_name, tool_input, session_id)
+        elif mode == "skill_post":
+            handle_skill_post(tool_name, tool_input, session_id)
+        else:
+            handle_pre(tool_name, tool_input, session_id)
+    except Exception as exc:  # noqa: BLE001 - 崩溃必须可见，不能静默放行
+        _emit_internal_error(event, mode, exc)
 
 
 if __name__ == "__main__":

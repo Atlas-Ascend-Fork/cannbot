@@ -549,11 +549,22 @@ def main():
         emit_pretooluse("allow")
         return
 
-    if should_intercept(command):
-        execute_intercepted(command, session_id)
-    else:
-        # 不拦截 —— 让 harness 正常处理（不在此重复执行）
-        emit_pretooluse("allow")
+    try:
+        if should_intercept(command):
+            execute_intercepted(command, session_id)
+        else:
+            # 不拦截 —— 让 harness 正常处理（不在此重复执行）
+            emit_pretooluse("allow")
+    except Exception as exc:  # noqa: BLE001 - 崩溃必须可见，不能静默放行
+        # 未捕获异常会以非 2 退出码结束，harness 视为非阻塞错误放行；
+        # 这里主动 deny，避免精度门禁在最需要时静默失效。
+        emit_pretooluse(
+            "deny",
+            reason=(
+                "[skill_script_hook] 内部错误，已阻止本次命令（避免门禁失效）: "
+                f"{type(exc).__name__}: {exc}"
+            ),
+        )
 
 
 if __name__ == "__main__":
