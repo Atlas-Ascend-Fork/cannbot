@@ -636,7 +636,9 @@ function isSymbolicLink(path) {
 
 function runMarkdownCleaner(dependency, skills, directory, target) {
   if (!dependency.cleanMarkdownWithSkill) return;
-  const cleanerSkill = skills.find((skill) => skill.name === dependency.cleanMarkdownWithSkill);
+  const cleanerSkill = Array.isArray(skills)
+    ? skills.find((skill) => skill.name === dependency.cleanMarkdownWithSkill)
+    : null;
   const cleaner = cleanerSkill
     ? join(cleanerSkill.source, "scripts", "clean_markdown.py")
     : null;
@@ -655,7 +657,7 @@ function dependencyLinkTarget(dependencyRoot, revision) {
 // Shared dependencies keep one immutable checkout per revision next to the
 // installed dependency; the dependency path links to the revision checkout so
 // a running workflow keeps the revision it was prepared with.
-function prepareSharedDependency(dependency, dependencyRoot, skills, target) {
+function prepareSharedDependency(dependency, dependencyRoot, skills, target, pendingCleaners = null) {
   const live = join(dependencyRoot, dependency.name);
   const sharedRoot = join(dependencyRoot, ".shared", dependency.name);
   mkdirSync(sharedRoot, { recursive: true });
@@ -696,8 +698,13 @@ function prepareSharedDependency(dependency, dependencyRoot, skills, target) {
       const updated = tryRun("git", ["-C", temporary, "submodule", "update", "--init", "--recursive", "--depth", "1"], target);
       if (!updated) console.warn(`cannbot: ${dependency.name} submodule update was incomplete`);
     }
-    runMarkdownCleaner(dependency, skills, temporary, target);
+    if (skills) {
+      runMarkdownCleaner(dependency, skills, temporary, target);
+    }
     renameSync(temporary, revision);
+    if (!skills && dependency.cleanMarkdownWithSkill && pendingCleaners) {
+      pendingCleaners.push({ dependency, destination: revision });
+    }
   }
   const link = join(dependencyRoot, `.${dependency.name}.link`);
   rmSync(link, { force: true });
@@ -743,7 +750,7 @@ function provisionDependencies(pluginDir, plugin, target, skills) {
     const shared = dependency.shared === true;
     let available = existsSync(join(destination, ".git"));
     if (shared) {
-      available = prepareSharedDependency(dependency, dependencyRoot, skills, target);
+      available = prepareSharedDependency(dependency, dependencyRoot, skills, target, pendingCleaners);
     } else if (linked) {
       // A link prepared by another plugin or by a shared revision owns the
       // checkout; updating it in place would change an already frozen run.

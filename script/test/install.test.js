@@ -1832,3 +1832,104 @@ test("shared dependencies pin an existing checkout without cloning it again", ()
   const revision = join(dependencyRoot, ".shared", "shared-dependency", `rev-${first}`);
   assert.equal(readFileSync(join(revision, "local.txt"), "utf8"), "kept\n");
 });
+
+test("shared dependencies defer markdown cleanup until skills are resolved and keep revisions immutable", () => {
+  const sandbox = createSandbox("cannbot-shared-cleaner-");
+  const remote = createDependencyRepository(sandbox, "shared-cleaner-remote", { "value.txt": "one\n" });
+  const first = dependencyRefGit(remote, "rev-parse", "HEAD").slice(0, 12);
+
+  const plugin = "shared-cleaner-fixture";
+  const bundleRoot = join(sandbox, "bundle");
+  const pluginRoot = join(bundleRoot, "plugins-official", plugin);
+  const skillsRepository = join(bundleRoot, "skills-repository");
+  const fixtureSkill = join(skillsRepository, "fixture-skill");
+  mkdirSync(join(pluginRoot, ".claude-plugin"), { recursive: true });
+  mkdirSync(join(fixtureSkill, "scripts"), { recursive: true });
+  mkdirSync(join(skillsRepository, ".git"));
+  writeFileSync(join(pluginRoot, ".claude-plugin", "plugin.json"), JSON.stringify({
+    name: plugin,
+    version: "1.0.0",
+    description: "Shared cleaner fixture",
+  }));
+  writeFileSync(join(pluginRoot, "plugin-sources.json"), JSON.stringify({
+    skillsRepository: "skills-repository",
+    skillInstallMode: "symlink",
+    skills: ["fixture-skill"],
+  }));
+  writeFileSync(join(fixtureSkill, "SKILL.md"), [
+    "---",
+    "name: fixture-skill",
+    "description: Test fixture",
+    "---",
+    "",
+  ].join("\n"));
+  writeFileSync(join(fixtureSkill, "scripts", "clean_markdown.py"), [
+    "import argparse",
+    "from pathlib import Path",
+    "parser = argparse.ArgumentParser()",
+    "parser.add_argument('--dir', required=True)",
+    "parser.add_argument('--no-backup', action='store_true')",
+    "parser.add_argument('--quiet', action='store_true')",
+    "args = parser.parse_args()",
+    "marker = Path(args.dir, '.cleaned-by-skill')",
+    "count = int(marker.read_text().strip()) + 1 if marker.exists() else 1",
+    "marker.write_text(f'{count}\\n')",
+    "",
+  ].join("\n"));
+  writeFileSync(join(pluginRoot, "plugin-install.json"), JSON.stringify({
+    dependencies: [{
+      name: "shared-dependency",
+      repository: remote,
+      expose: "shared-dependency",
+      cleanMarkdownWithSkill: "fixture-skill",
+      shared: true,
+    }],
+  }));
+
+  const target = join(sandbox, "project");
+  mkdirSync(target);
+  const runInstall = () => spawnSync(process.execPath, [
+    cli,
+    "install",
+    plugin,
+    "--tool",
+    "dsh",
+    "--target",
+    target,
+    "--source",
+    bundleRoot,
+  ], {
+    cwd: target,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      HOME: join(sandbox, "home"),
+      XDG_CACHE_HOME: join(sandbox, "cache"),
+      CANNBOT_SKIP_DEPENDENCY_REPOS: "0",
+      GIT_ALLOW_PROTOCOL: "file",
+    },
+  });
+
+  let result = runInstall();
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const dependencyRoot = join(target, ".cannbot", "dependencies", plugin);
+  const live = join(dependencyRoot, "shared-dependency");
+  const sharedRoot = join(dependencyRoot, ".shared", "shared-dependency");
+  assert.equal(lstatSync(live).isSymbolicLink(), true);
+  assert.equal(basename(realpathSync(live)), `rev-${first}`);
+  assert.equal(readFileSync(join(live, ".cleaned-by-skill"), "utf8"), "1\n");
+
+  result = runInstall();
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.equal(readFileSync(join(sharedRoot, `rev-${first}`, ".cleaned-by-skill"), "utf8"), "1\n");
+
+  writeFileSync(join(remote, "value.txt"), "two\n");
+  dependencyRefGit(remote, "add", "value.txt");
+  dependencyRefGit(remote, "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "--quiet", "-m", "two");
+  const second = dependencyRefGit(remote, "rev-parse", "HEAD").slice(0, 12);
+  result = runInstall();
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.equal(basename(realpathSync(live)), `rev-${second}`);
+  assert.equal(readFileSync(join(sharedRoot, `rev-${second}`, ".cleaned-by-skill"), "utf8"), "1\n");
+  assert.equal(readFileSync(join(sharedRoot, `rev-${first}`, ".cleaned-by-skill"), "utf8"), "1\n");
+});
