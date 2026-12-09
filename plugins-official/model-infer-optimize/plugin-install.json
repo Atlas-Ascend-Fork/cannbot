@@ -4,6 +4,15 @@
       "name": "cann-recipes-infer",
       "repository": "https://gitcode.com/cann/cann-recipes-infer.git",
       "expose": "cann-recipes-infer"
+    },
+    {
+      "name": "cannbot-knowledge",
+      "repository": "https://gitcode.com/cann/cannbot-knowledge.git",
+      "ref": "master",
+      "shared": true
     }
+  ],
+  "retiredSkills": [
+    "model-infer-superkernel"
   ]
 }

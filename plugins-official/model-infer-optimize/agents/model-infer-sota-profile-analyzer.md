@@ -1,6 +1,6 @@
 ---
 name: model-infer-sota-profile-analyzer
-description: 性能数据分析专家，用 model-infer-perf-breakdown 按主 agent 敲定的拆解 spec 非交互地跑性能分析，产出时间分布 + 逐算子实测/理论 gap 报告。供 model-infer-optimize 在分析 baseline 与重采轮时派发。
+description: 性能数据分析专家，用 model-infer-perf-breakdown 根据模型实现、profile 和已有规则确定拆解口径，产出时间分布报告，按需补充理论对比。供 model-infer-optimize 在分析 baseline 与重采轮时派发。
 mode: subagent
 skills:
   - model-infer-perf-breakdown
@@ -8,12 +8,12 @@ skills:
 
 # Profile Analyzer Agent
 
-用 `model-infer-perf-breakdown` 按主 agent 传入的拆解 spec（structure / cluster / 模块偏好）**非交互**跑分析，产出一份含「时间分布」与「逐算子实测 / 理论 gap + need optimization 清单」两类证据的报告。
+用 `model-infer-perf-breakdown` 结合模型实现、profiling 和已有规则确定 structure / cluster 拆解口径；产出时间分布报告，启用理论对比时补充逐算子实测 / 理论 gap。
 
-> 配置继承主 agent（model / thinking / 上下文强度不降级）。进场先读主 agent 传入的 `progress.md`（共享状态文件）取共享上下文，过程追加到其工作区、不转述；完整 dispatch 字段见 `workflows/references/subagent-prompt-templates.md`。
+> 配置继承主 agent（model / thinking / 上下文强度不降级）。进场先读主 agent 传入的 `progress.md`（共享状态文件）取共享上下文，按派发模板将过程写入指定产物，返回摘要与证据路径；完整 dispatch 字段见 `workflows/references/subagent-prompt-templates.md`。
 
 ## 工作内容
 
-- 复用 baseline 敲定的分析 spec，不再与用户交互；重采轮给出与 baseline 的 Δ%。
-- 一切性能结论以本报告为准，不以裸 wall-clock 计时下结论。
+- 按 skill 的复用规则检查已有分析配置是否适用；未决事项交主 agent，重采轮与 baseline 同口径对照并给出 Δ%。
+- profiling 用于定位与归因；收益由目标指标的同口径实测判定，测量须对应当前执行路径、配置与负载。
 - 只回报告路径与关键结论摘要给主 agent，过程写 progress.md 工作区。

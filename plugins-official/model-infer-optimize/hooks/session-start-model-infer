@@ -18,10 +18,19 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 PLUGIN_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-INFER_REPO_DIR="${PLUGIN_ROOT}/cann-recipes-infer"
+PROJECT_ROOT="${CLAUDE_PROJECT_DIR:-$PWD}"
+if [ -z "${INFER_REPO_DIR:-}" ]; then
+  if [ -d "${PROJECT_ROOT}/executor/core" ]; then
+    INFER_REPO_DIR="$PROJECT_ROOT"
+  elif [ -e "${PROJECT_ROOT}/cann-recipes-infer/.git" ]; then
+    INFER_REPO_DIR="${PROJECT_ROOT}/cann-recipes-infer"
+  else
+    INFER_REPO_DIR="${PLUGIN_ROOT}/cann-recipes-infer"
+  fi
+fi
 
 # --- Step 1: Ensure cann-recipes-infer reference repo is available ---
-if [ ! -d "$INFER_REPO_DIR/.git" ]; then
+if [ ! -e "$INFER_REPO_DIR" ]; then
   git clone --quiet --depth 1 https://gitcode.com/cann/cann-recipes-infer.git "$INFER_REPO_DIR" 2>/dev/null || true
 fi
 
@@ -29,25 +38,25 @@ fi
 # Claude Code sources $CLAUDE_ENV_FILE before every Bash command, so this
 # makes `$INFER_REPO_DIR` usable in LLM-issued shell commands without needing
 # any cwd symlink.
-if [ -n "${CLAUDE_ENV_FILE:-}" ] && [ -d "$INFER_REPO_DIR/.git" ]; then
+if [ -n "${CLAUDE_ENV_FILE:-}" ] && [ -e "$INFER_REPO_DIR/.git" ]; then
   printf 'export INFER_REPO_DIR=%q\n' "$INFER_REPO_DIR" >> "$CLAUDE_ENV_FILE"
 fi
 
 # --- Step 2: Build session context ---
 AGENTS_MD="${PLUGIN_ROOT}/AGENTS.md"
-if [ ! -f "$AGENTS_MD" ]; then
-  exit 0
+# Unified installs already register instructions in the project's CLAUDE.md.
+agents_content=""
+if [ -f "$AGENTS_MD" ]; then
+  agents_content=$(sed -n '/^---$/,/^---$/!p' "$AGENTS_MD" 2>/dev/null || cat "$AGENTS_MD")
 fi
-
-# Read AGENTS.md, strip frontmatter
-agents_content=$(sed -n '/^---$/,/^---$/!p' "$AGENTS_MD" 2>/dev/null || cat "$AGENTS_MD")
 
 # Build path guide — tell the agent where everything actually lives
 path_guide="## CANNBot Installation Paths (model-infer-optimize)
 
-All relative references in skills/agents/workflows resolve to absolute paths:
+Resolve framework paths against the selected infer repository; resolve skill resources against the loaded SKILL.md:
 - \`cann-recipes-infer/\` → \`${INFER_REPO_DIR}/\`
-- \`skills/\` → \`${PLUGIN_ROOT}/skills/\`
+- \`executor/\`, \`models/\`, \`docs/\` → relative to \`${INFER_REPO_DIR}/\`
+- Skill scripts and references → relative to each loaded \`SKILL.md\`
 - \`agents/\` → \`${PLUGIN_ROOT}/agents/\`
 - \`workflows/\` → \`${PLUGIN_ROOT}/workflows/\`
 

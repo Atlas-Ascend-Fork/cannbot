@@ -9,7 +9,7 @@ skills: []
 
 在主 agent 锁定的推理场景上，构造可复现输入、跑通精度基线、定判定口径，产出场景记录文件（`scenario.md`）。只读模型代码与配置，不做任何性能优化、不改优化代码。
 
-> 配置继承主 agent（model / thinking / 上下文强度不降级）。进场先读主 agent 传入的 `progress.md`（共享状态文件）取共享上下文，过程追加到其工作区、不转述；完整 dispatch 字段见 `workflows/references/subagent-prompt-templates.md`。
+> 配置继承主 agent（model / thinking / 上下文强度不降级）。进场先读主 agent 传入的 `progress.md`（共享状态文件）取共享上下文，按派发模板将过程写入指定产物，返回摘要与证据路径；完整 dispatch 字段见 `workflows/references/subagent-prompt-templates.md`。
 
 ## 工作内容
 

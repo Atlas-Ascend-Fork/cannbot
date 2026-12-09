@@ -11,6 +11,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -236,7 +237,12 @@ function isWithin(root, candidate) {
 function installPluginAssets(pluginDir, plugin, target, sourceDefinition, skillRewrites, sharedSkills, extraAssets = []) {
   const relativeRoot = `.cannbot/plugins/${plugin.name}`;
   const destinationRoot = join(target, relativeRoot);
-  const assets = { destinationRoot, relativeRoot };
+  // Model inference agents also run from the nested infer repository or model directory.
+  const assets = {
+    destinationRoot,
+    relativeRoot,
+    referenceRoot: plugin.name === "model-infer-optimize" ? destinationRoot : relativeRoot,
+  };
   const missing = [];
   let existing = resolve(destinationRoot);
   while (!existsSync(existing)) {
@@ -314,13 +320,14 @@ function rewritePluginReferences(markdown, assets, skillRewrites) {
     rewritten = rewritten.replace(pattern, (match, prefix) => `${prefix}${installed}`);
   }
   if (!assets) return rewritten;
+  const referenceRoot = assets.referenceRoot ?? assets.relativeRoot;
   return rewritten
     .replaceAll("../workflows/", "workflows/")
-    .replaceAll("workflows/", `${assets.relativeRoot}/workflows/`)
+    .replaceAll("workflows/", `${referenceRoot}/workflows/`)
     .replace(/\]\((?:\.\/)?(state_updates\.md(?:#[^\s)]*)?)\)/g,
       (_, document) => `](${assets.relativeRoot}/${document})`)
     .replace(/\]\((?:\.\/)?agents\/([^\s)]+\.md(?:#[^\s)]*)?)\)/g,
-      (_, agent) => `](${assets.relativeRoot}/agents/${agent})`);
+      (_, agent) => `](${referenceRoot}/agents/${agent})`);
 }
 
 function rewriteTreeReferences(root, assets, skillRewrites) {
@@ -520,16 +527,23 @@ function replaceStrings(value, replacement) {
 }
 
 function installClaudeHooksFrom(hooksDir, target, tool, destinationRoot) {
-  const definitionPath = join(hooksDir, "hooks.json");
-  if (tool !== "claude" || !existsSync(definitionPath)) return null;
+  if (!["claude", "codex"].includes(tool)) return null;
+  const definitionPath = join(hooksDir, tool === "codex" ? "codex-hooks.json" : "hooks.json");
+  if (!existsSync(definitionPath)) return null;
 
   const configDir = toolConfigDir(target, tool);
-  const settingsPath = join(configDir, "settings.json");
+  const settingsPath = join(configDir, tool === "codex" ? "hooks.json" : "settings.json");
   const existing = existsSync(settingsPath) ? readJson(settingsPath) : {};
   const definition = replaceStrings(readJson(definitionPath), destinationRoot);
   existing.hooks ??= {};
   for (const [event, entries] of Object.entries(definition.hooks ?? {})) {
-    const current = Array.isArray(existing.hooks[event]) ? existing.hooks[event] : [];
+    // Replace this plugin's handlers even when a matcher changed on upgrade.
+    // Other handlers in the same group belong to the user and must survive.
+    const current = (Array.isArray(existing.hooks[event]) ? existing.hooks[event] : []).flatMap((group) => {
+      const hooks = (group.hooks ?? []).filter((hook) =>
+        !hook.command?.includes(`${destinationRoot}/hooks/`));
+      return hooks.length ? [{ ...group, hooks }] : [];
+    });
     const known = new Set(current.map((entry) => JSON.stringify(entry)));
     for (const entry of entries) {
       const serialized = JSON.stringify(entry);
@@ -553,6 +567,48 @@ function pathExists(path) {
     return true;
   } catch {
     return false;
+  }
+}
+
+function retireInstalledSkills(definition, plugin, target, tool, resolvedSkills) {
+  const names = definition.retiredSkills ?? [];
+  if (!Array.isArray(names)) fail("retiredSkills must be an array of Skill names");
+  const registryPath = join(toolConfigDir(target, tool), "cannbot-plugin.json");
+  if (!existsSync(registryPath)) return;
+  const records = readJson(registryPath).plugins ?? [];
+  const previous = records.find((record) => record.plugin === plugin.name);
+  for (const name of names) {
+    validateInstallName(name, "retired Skill");
+    if (resolvedSkills.some((skill) => skill.name === name)) fail(`active Skill is marked retired: ${name}`);
+    const destination = join(toolSkillsDir(target, tool), name);
+    const installedPath = relative(target, destination);
+    if (!previous?.skills?.includes(installedPath) || !pathExists(destination)) continue;
+    // Several clients can discover the same physical Skill directory. Check
+    // their registries before removing a path that another plugin still owns.
+    const otherRegistries = new Set(TOOL_NAMES.flatMap((client) =>
+      TOOL_DIRECTORIES[client].configDirs.map((dir) => join(target, dir, "cannbot-plugin.json"))));
+    const sharedOwner = [...otherRegistries].some((path) => {
+      if (!existsSync(path)) return false;
+      const entries = readJson(path).plugins ?? [];
+      return entries.some((record) => record.plugin !== plugin.name && record.skills?.some((entry) => {
+        const candidate = resolve(target, entry);
+        return candidate === resolve(destination)
+          || (existsSync(candidate) && existsSync(destination) && realpathSync(candidate) === realpathSync(destination));
+      }));
+    });
+    if (sharedOwner) continue;
+    // Keep any local edits, including copied package installs, outside discovery.
+    const backup = join(target, ".cannbot", "retired-skills", plugin.name, tool, `${name}-${Date.now()}`);
+    mkdirSync(dirname(backup), { recursive: true });
+    if (lstatSync(destination).isSymbolicLink()) {
+      // Store the original absolute target so moving a relative symlink remains valid.
+      const source = resolve(dirname(destination), readlinkSync(destination));
+      symlinkSync(source, backup, "dir");
+      rmSync(destination);
+    } else {
+      renameSync(destination, backup);
+    }
+    console.log(`  retired Skill preserved at: ${backup}`);
   }
 }
 
@@ -718,6 +774,34 @@ function prepareSharedDependency(dependency, dependencyRoot, skills, target, pen
   return true;
 }
 
+function installedKnowledgeSelection(target) {
+  const config = join(target, ".cannbot", "knowledge.env");
+  if (!existsSync(config)) return null;
+  // Parse assignments as data. Never source a project-owned shell file.
+  const parsed = spawnSync(process.env.CANNBOT_PYTHON || "python3", ["-c", `
+import json, shlex, sys
+from pathlib import Path
+values = {}
+for line in Path(sys.argv[1]).read_text().splitlines():
+    tokens = shlex.split(line, comments=True)
+    if tokens and tokens[0] == "export": tokens = tokens[1:]
+    for token in tokens:
+        key, sep, value = token.partition("=")
+        if sep and key in ("CANNBOT_KNOWLEDGE_ROOT", "CANNBOT_KNOWLEDGE_PROFILE"):
+            values[key] = value
+print(json.dumps(values))
+`, config], { encoding: "utf8" });
+  if (parsed.status !== 0) throw new Error(`cannot read existing knowledge config: ${config}`);
+  const values = JSON.parse(parsed.stdout);
+  const root = values.CANNBOT_KNOWLEDGE_ROOT;
+  const profile = values.CANNBOT_KNOWLEDGE_PROFILE || "consumer";
+  if (!root || !isAbsolute(root) || !existsSync(join(root, "install.sh"))) {
+    throw new Error(`existing knowledge root is unavailable; repair ${config} before reinstalling`);
+  }
+  if (!["consumer", "contributor"].includes(profile)) throw new Error(`invalid knowledge profile in ${config}`);
+  return { root: resolve(root), profile };
+}
+
 function provisionDependencies(pluginDir, plugin, target, skills) {
   const definitionPath = join(pluginDir, "plugin-install.json");
   if (!existsSync(definitionPath)) return { installed: [], pendingCleaners: [] };
@@ -742,14 +826,25 @@ function provisionDependencies(pluginDir, plugin, target, skills) {
     if (dependency.requiredPaths !== undefined && !Array.isArray(dependency.requiredPaths)) {
       fail(`invalid dependency requiredPaths in ${definitionPath}`);
     }
+    let selection = null;
+    if (dependency.name === "cannbot-knowledge") {
+      try {
+        selection = installedKnowledgeSelection(target);
+      } catch (error) {
+        fail(error.message);
+      }
+    }
     const exposedPath = dependency.expose
       ? dependencyExposePath(target, dependency.expose, definitionPath)
       : null;
-    const destination = join(dependencyRoot, dependency.name);
+    const destination = selection?.root ?? join(dependencyRoot, dependency.name);
     const linked = isSymbolicLink(destination);
     const shared = dependency.shared === true;
     let available = existsSync(join(destination, ".git"));
-    if (shared) {
+    if (selection) {
+      // Reuse the user's checkout without fetching or replacing it.
+      available = true;
+    } else if (shared) {
       available = prepareSharedDependency(dependency, dependencyRoot, skills, target, pendingCleaners);
     } else if (linked) {
       // A link prepared by another plugin or by a shared revision owns the
@@ -790,7 +885,7 @@ function provisionDependencies(pluginDir, plugin, target, skills) {
         fail(`required dependency ${dependency.name} is missing required file: ${requiredPath}`);
       }
     }
-    if (!shared && !linked && dependency.cleanMarkdownWithSkill) {
+    if (!selection && !shared && !linked && dependency.cleanMarkdownWithSkill) {
       if (!skills) {
         pendingCleaners.push({ dependency, destination });
       } else {
@@ -802,7 +897,8 @@ function provisionDependencies(pluginDir, plugin, target, skills) {
       dependency,
       destination,
       definitionPath,
-      path: join(".cannbot", "dependencies", plugin.name, dependency.name),
+      path: relative(target, destination),
+      ...(selection ? { knowledgeProfile: selection.profile } : {}),
     });
   }
   return { installed, pendingCleaners };
@@ -1266,7 +1362,8 @@ function installKnowledgeConsumer(provisioned, target, tool) {
   // project config and index lifecycle. Query itself remains read-only.
   const root = knowledge.destination;
   const installer = join(root, "install.sh");
-  const args = [installer, tool, target, "consumer", "--skip-repository-update"];
+  const profile = knowledge.knowledgeProfile ?? "consumer";
+  const args = [installer, tool, target, profile, "--knowledge-root", root, "--skip-repository-update"];
   if (process.env.CANNBOT_SKIP_KNOWLEDGE_RESOURCES === "1") args.push("--skip-resources");
   const unavailable = (reason) => {
     console.warn(`  knowledge consumer: unavailable (${reason}); knowledgeIndex=pending`);
@@ -1289,10 +1386,15 @@ function installKnowledgeConsumer(provisioned, target, tool) {
     if (!existsSync(join(target, ".cannbot", "knowledge.env"))) {
       return unavailable("missing .cannbot/knowledge.env");
     }
+    const selection = installedKnowledgeSelection(target);
+    if (realpathSync(selection.root) !== realpathSync(root) || selection.profile !== profile) {
+      return unavailable("installer changed the selected knowledge root or profile");
+    }
     const query = join(target, ".agents", "skills", "knowledge-query", "scripts", "knowledge_query.py");
     const discovered = spawnSync(process.env.CANNBOT_PYTHON || "python3", [
       query, "discover", "--json",
-    ], { cwd: target, encoding: "utf8", timeout: 120000 });
+    ], { cwd: target, encoding: "utf8", timeout: 120000,
+      env: { ...process.env, CANNBOT_KNOWLEDGE_ROOT: root, CANNBOT_KNOWLEDGE_PROFILE: profile } });
     if (discovered.status !== 0) {
       return unavailable(discovered.error?.message || discovered.stderr?.trim()
         || discovered.stdout?.trim() || `discover exit ${discovered.status}`);
@@ -1428,6 +1530,7 @@ async function install(options, initializing = [], skipInitializer = false) {
   // 依赖仓库已在共享 Skills 切换前校验通过；这里补做需要 Skill 源码的 Markdown 清理。
   applyDependencyCleaners(preProvisioned.pendingCleaners, resolvedSkills, options.target);
   const provisioned = preProvisioned.installed;
+  retireInstalledSkills(definition, plugin, options.target, options.tool, resolvedSkills);
   const skillsDir = toolSkillsDir(options.target, options.tool);
   mkdirSync(skillsDir, { recursive: true });
   const installedSkills = [];

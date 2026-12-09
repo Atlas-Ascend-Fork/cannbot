@@ -3,9 +3,9 @@
 // See script/LICENSE for the full license text.
 
 import assert from "node:assert/strict";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, basename, delimiter, dirname, join, resolve } from "node:path";
+import { isAbsolute, basename, delimiter, dirname, join, relative, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
@@ -410,7 +410,8 @@ for (const source of sources) {
       assert.equal(existsSync(join(root, "agents", agent)), true);
       assert.equal(existsSync(join(workflow, "optimize-workflow.md")), true);
       const record = readPluginRecord(target, tool, "model-infer-optimize");
-      assert.equal(record.skills.length, 14);
+      assert.equal(record.skills.length, 13);
+      assert.equal(existsSync(join(skillRoot(target, tool), "model-infer-superkernel")), false);
       assert.equal(record.agents.length, 9);
       assert.equal(record.sourcePackage, sourcePackage);
       assert.equal(record.source.kind, source);
@@ -425,6 +426,12 @@ for (const source of sources) {
       if (tool === "claude") {
         assert.equal(existsSync(join(root, "settings.json")), true);
         assert.equal(existsSync(join(target, ".cannbot", "plugins", "model-infer-optimize", "hooks", "pre_tool_use.py")), true);
+      }
+      if (tool === "codex" || tool === "claude") {
+        const hooksPath = join(root, tool === "codex" ? "hooks.json" : "settings.json");
+        const hooks = JSON.parse(readFileSync(hooksPath, "utf8")).hooks;
+        assert.equal(hooks.PostToolUse[0].matcher, "Read|Edit|Write");
+        assert.equal(hooks.SubagentStop[0].matcher, "model-infer-implementer");
       }
     });
   }
@@ -832,6 +839,51 @@ test("Claude hook installation is idempotent", () => {
   assert.equal(result.status, 0, result.stderr || result.stdout);
   assert.equal(readFileSync(settingsPath, "utf8"), before);
 });
+
+for (const tool of ["claude", "codex"]) {
+  test(`${tool} upgrades model inference hooks and retires only recorded Skills`, () => {
+    const { sandbox, target } = installPlugin("model-infer-optimize", tool, "package");
+    const config = configRoot(target, tool);
+    const hookPath = join(config, tool === "codex" ? "hooks.json" : "settings.json");
+    const settings = JSON.parse(readFileSync(hookPath, "utf8"));
+    const handler = settings.hooks.PostToolUse[0].hooks[0];
+    const userHook = { type: "command", command: "echo user-hook" };
+    settings.hooks.PostToolUse = [{ matcher: "Read", hooks: [handler, userHook] }];
+    settings.userPreference = "keep";
+    writeFileSync(hookPath, JSON.stringify(settings));
+    const retired = join(skillRoot(target, tool), "model-infer-superkernel");
+    mkdirSync(retired);
+    writeFileSync(join(retired, "local-edit.md"), "user edits");
+    const registryPath = join(config, "cannbot-plugin.json");
+    const registry = JSON.parse(readFileSync(registryPath, "utf8"));
+    registry.plugins.find((item) => item.plugin === "model-infer-optimize")
+      .skills.push(retired.slice(target.length + 1));
+    writeFileSync(registryPath, JSON.stringify(registry));
+    const reinstall = () => {
+      const result = spawnSync(process.execPath, [cli, "install", "model-infer-optimize",
+        "--tool", tool, "--target", target], { encoding: "utf8", env: {
+        ...process.env, HOME: join(sandbox, "home"), XDG_CACHE_HOME: join(sandbox, "cache"),
+        CANNBOT_SKIP_CODEX_PLUGIN_ADD: "1", CANNBOT_SKIP_DEPENDENCY_REPOS: "1",
+      } });
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+    };
+    reinstall();
+    const upgraded = JSON.parse(readFileSync(hookPath, "utf8"));
+    assert.equal(upgraded.userPreference, "keep");
+    assert.deepEqual(upgraded.hooks.PostToolUse.map((group) => group.matcher), ["Read", "Read|Edit|Write"]);
+    assert.deepEqual(upgraded.hooks.PostToolUse[0].hooks, [userHook]);
+    assert.equal(existsSync(retired), false);
+    const backups = join(target, ".cannbot", "retired-skills", "model-infer-optimize", tool);
+    const [backup] = readdirSync(backups);
+    assert.equal(readFileSync(join(backups, backup, "local-edit.md"), "utf8"), "user edits");
+    mkdirSync(retired);
+    writeFileSync(join(retired, "SKILL.md"), "manual skill");
+    reinstall();
+    assert.equal(readFileSync(join(retired, "SKILL.md"), "utf8"), "manual skill");
+    assert.deepEqual(JSON.parse(readFileSync(hookPath, "utf8")), upgraded);
+    assert.equal(readdirSync(backups).length, 1);
+  });
+}
 
 test("declarative dependencies use the same project-level install flow", () => {
   const sandbox = createSandbox("cannbot-dependency-");
@@ -1279,6 +1331,52 @@ test("agent bodies resolve Skill script paths after installation, and prose is l
     assert.doesNotMatch(body, new RegExp(`bash skills/${referenced}/`));
     // This sentence names the plugin's own skills/ directory, not a Skill, and stands.
     assert.match(body, /Place new material in the skills\/ directory of the plugin\./);
+  }
+});
+
+test("model-infer workflow links and commands survive infer working directory changes", () => {
+  const sandbox = createSandbox("cannbot-infer-paths-");
+  const bundle = createCommunityBundle(sandbox, "bundle", [{
+    ...communityFixturePlugin, name: "model-infer-optimize",
+  }]);
+  const pluginRoot = bundle.plugins[0].pluginRoot;
+  const source = join(repositoryRoot, "plugins-official", "model-infer-optimize");
+  cpSync(join(source, "workflows"), join(pluginRoot, "workflows"), { recursive: true });
+  cpSync(join(source, "AGENTS.md"), join(pluginRoot, "AGENTS.md"));
+  writeFileSync(join(pluginRoot, "agents", "fixture-agent.md"), [
+    "---", "name: fixture-agent", "description: Fixture agent", "---",
+    "Read `workflows/references/scenario-setup.md`.",
+  ].join("\n"));
+
+  for (const tool of tools) {
+    const { target, result } = installFromBundle(bundle.bundleRoot, "model-infer-optimize", tool, sandbox);
+    assert.equal(result.status, 0, `${tool}: ${result.stderr || result.stdout}`);
+    const workflows = join(target, ".cannbot", "plugins", "model-infer-optimize", "workflows");
+    for (const file of readdirSync(workflows, { recursive: true }).filter((name) => name.endsWith(".md"))) {
+      const document = join(workflows, file);
+      for (const [, link] of readFileSync(document, "utf8").matchAll(/\]\(([^)]+)\)/g)) {
+        if (/^(?:https?:|#)/.test(link)) continue;
+        assert.ok(existsSync(resolve(dirname(document), link.split("#")[0])), `${tool}: ${file}: ${link}`);
+      }
+    }
+    const agent = readFileSync(join(configRoot(target, tool), "agents",
+      tool === "codex" ? "fixture-agent.toml" : "fixture-agent.md"), "utf8");
+    assert.ok(agent.includes(join(workflows, "references", "scenario-setup.md")));
+    const workflow = readFileSync(join(workflows, "optimize-workflow.md"), "utf8");
+    const command = workflow.match(/`(python3 [^`]*archive_progress\.py[^`]*)`/)[1];
+    const infer = join(target, "cann-recipes-infer");
+    const model = join(infer, "models", "example model");
+    mkdirSync(join(model, "agentic"), { recursive: true });
+    const progress = join(model, "agentic", "progress.md");
+    for (const cwd of [target, infer, model]) {
+      writeFileSync(progress, "Persistent\n<!-- ===== 以上为常驻区，不清除 ===== -->\n\n<!-- ===== 以下为工作区，阶段推进时归档并清空 ===== -->\n\nRound evidence\n");
+      const archive = spawnSync("bash", ["-c", command.replaceAll("{model_dir}", model)], {
+        cwd, encoding: "utf8", env: { ...process.env, WORKFLOW_DIR: workflows },
+      });
+      assert.equal(archive.status, 0, `${tool}, ${cwd}: ${archive.stderr}`);
+      assert.doesNotMatch(readFileSync(progress, "utf8"), /Round evidence/);
+      assert.match(readFileSync(join(model, "agentic", "progress_history.md"), "utf8"), /Round evidence/);
+    }
   }
 });
 
@@ -1933,3 +2031,32 @@ test("shared dependencies defer markdown cleanup until skills are resolved and k
   assert.equal(readFileSync(join(sharedRoot, `rev-${second}`, ".cleaned-by-skill"), "utf8"), "1\n");
   assert.equal(readFileSync(join(sharedRoot, `rev-${first}`, ".cleaned-by-skill"), "utf8"), "1\n");
 });
+
+for (const [tool, ownerTool] of [["codex", "opencode"], ["opencode", "codex"], ["codex", "codex"]]) {
+  test(`${tool} keeps a retired Skill owned by another plugin in ${ownerTool}`, () => {
+    const { target } = installPlugin("model-infer-optimize", tool, "package");
+    const retired = join(skillRoot(target, tool), "model-infer-superkernel");
+    mkdirSync(retired);
+    writeFileSync(join(retired, "SKILL.md"), "shared user content");
+    const installedPath = relative(target, retired);
+    const registryPath = join(configRoot(target, tool), "cannbot-plugin.json");
+    const registry = JSON.parse(readFileSync(registryPath, "utf8"));
+    registry.plugins.find((item) => item.plugin === "model-infer-optimize").skills.push(installedPath);
+    writeFileSync(registryPath, JSON.stringify(registry));
+    const ownerPath = join(configRoot(target, ownerTool), "cannbot-plugin.json");
+    mkdirSync(dirname(ownerPath), { recursive: true });
+    const owners = existsSync(ownerPath) ? JSON.parse(readFileSync(ownerPath, "utf8")) : { plugins: [] };
+    owners.plugins.push({ plugin: "custom-superkernel-workflow", skills: [installedPath] });
+    writeFileSync(ownerPath, JSON.stringify(owners));
+    const result = spawnSync(process.execPath, [cli, "install", "model-infer-optimize",
+      "--tool", tool, "--target", target], { encoding: "utf8", env: {
+      ...process.env, CANNBOT_SKIP_CODEX_PLUGIN_ADD: "1", CANNBOT_SKIP_OPENCODE_PLUGIN_ADD: "1",
+      CANNBOT_SKIP_DEPENDENCY_REPOS: "1",
+    } });
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    assert.equal(readFileSync(join(retired, "SKILL.md"), "utf8"), "shared user content");
+    assert.equal(existsSync(join(target, ".cannbot/retired-skills")), false);
+    assert.ok(JSON.parse(readFileSync(ownerPath, "utf8")).plugins
+      .some((item) => item.plugin === "custom-superkernel-workflow" && item.skills.includes(installedPath)));
+  });
+}

@@ -29,7 +29,10 @@ import json, os, shlex, sys
 from pathlib import Path
 root = Path(__file__).resolve().parent if __file__ != '-' else Path.cwd()
 tool, target, mode, *options = sys.argv[1:]
-assert mode == 'consumer'
+assert mode in ('consumer', 'contributor')
+if options[:1] == ['--knowledge-root']:
+    assert options[1] == str(root)
+    options = options[2:]
 assert set(options) <= {'--skip-repository-update', '--skip-resources'}
 (root / 'installer-args.json').write_text(json.dumps(sys.argv[1:]))
 if os.environ.get('FIXTURE_INSTALL_FAIL') or tool == 'dsh':
@@ -46,7 +49,7 @@ for name in ['knowledge-query', 'ascendc-api-knowledge-query']:
         adapter.parent.mkdir(parents=True, exist_ok=True)
         if not adapter.is_symlink():
             adapter.symlink_to(canonical, target_is_directory=True)
-(target / '.cannbot/knowledge.env').write_text('CANNBOT_KNOWLEDGE_ROOT=' + shlex.quote(str(root)) + '\\n')
+(target / '.cannbot/knowledge.env').write_text('CANNBOT_KNOWLEDGE_ROOT=' + shlex.quote(str(root)) + '\\nCANNBOT_KNOWLEDGE_PROFILE=' + mode + '\\n')
 index = root / 'artifacts/indexes/knowledge.sqlite3'
 index.parent.mkdir(parents=True, exist_ok=True)
 index.write_text('prepared by consumer')
@@ -127,7 +130,7 @@ for (const tool of ["opencode", "codex", "claude", "trae"]) {
     assert.equal(result.status, 0, result.stderr || result.stdout);
     assert.equal(f.record(tool).knowledgeIndex, "ready");
     assert.deepEqual(JSON.parse(readFileSync(join(f.checkout, "installer-args.json"), "utf8")),
-      [tool, f.target, "consumer", "--skip-repository-update"]);
+      [tool, f.target, "consumer", "--knowledge-root", f.checkout, "--skip-repository-update"]);
     for (const name of ["knowledge-query", "ascendc-api-knowledge-query"]) {
       assert.equal(realpathSync(join(f.target, ".agents/skills", name)),
         realpathSync(join(f.checkout, ".agents/skills", name)));
@@ -215,4 +218,47 @@ test("a generic public initializer still installs the knowledge consumer", () =>
       realpathSync(join(checkout, ".agents/skills", name)));
   }
   assert.match(result.stdout, /knowledge index: ready/);
+});
+
+for (const profile of ["consumer", "contributor"]) {
+  test(`existing knowledge root and ${profile} profile survive install and reinstall`, () => {
+    const f = fixture();
+    const root = join(f.sandbox, "existing user's 知识库");
+    cpSync(f.repository, root, { recursive: true });
+    const envPath = join(f.target, ".cannbot/knowledge.env");
+    mkdirSync(dirname(envPath), { recursive: true });
+    const quoted = `'${root.replaceAll("'", "'\\''")}'`;
+    writeFileSync(envPath, `export CANNBOT_KNOWLEDGE_ROOT=${quoted}\nexport CANNBOT_KNOWLEDGE_PROFILE=${profile}\n`);
+    const contributor = join(f.target, ".agents/skills/knowledge-ingest/local-note.md");
+    mkdirSync(dirname(contributor), { recursive: true });
+    writeFileSync(contributor, "existing contributor resource");
+    for (const tool of ["codex", "opencode"]) {
+      const result = f.install(tool, { CANNBOT_KNOWLEDGE_ROOT: join(f.sandbox, "unrelated shell root") });
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      assert.equal(f.record(tool).knowledgeIndex, "ready");
+      assert.equal(existsSync(f.checkout), false, "must reuse the existing checkout without provisioning another");
+      assert.deepEqual(JSON.parse(readFileSync(join(root, "installer-args.json"), "utf8")),
+        [tool, f.target, profile, "--knowledge-root", root, "--skip-repository-update"]);
+      assert.equal(realpathSync(join(f.target, ".agents/skills/knowledge-query")),
+        realpathSync(join(root, ".agents/skills/knowledge-query")));
+      assert.equal(readFileSync(contributor, "utf8"), "existing contributor resource");
+      assert.match(readFileSync(envPath, "utf8"), new RegExp(`CANNBOT_KNOWLEDGE_PROFILE=${profile}`));
+    }
+    const failure = f.install("codex", { FIXTURE_INSTALL_FAIL: "1" });
+    assert.equal(f.record("codex").knowledgeIndex, "pending");
+    assert.match(failure.stderr, new RegExp(`'${profile}' '--knowledge-root'`));
+  });
+}
+
+test("an unavailable configured knowledge root is preserved instead of replaced", () => {
+  const f = fixture();
+  const config = join(f.target, ".cannbot/knowledge.env");
+  mkdirSync(dirname(config), { recursive: true });
+  const before = `export CANNBOT_KNOWLEDGE_ROOT='${join(f.sandbox, "missing")}'\nexport CANNBOT_KNOWLEDGE_PROFILE=contributor\n`;
+  writeFileSync(config, before);
+  const result = f.install("codex");
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /existing knowledge root is unavailable/);
+  assert.equal(readFileSync(config, "utf8"), before);
+  assert.equal(existsSync(f.checkout), false);
 });

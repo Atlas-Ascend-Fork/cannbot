@@ -13,7 +13,6 @@
     "model/model-infer-runtime-debug",
     "model/model-infer-multi-stream",
     "model/model-infer-prefetch",
-    "model/model-infer-superkernel",
     "model/model-infer-profiling",
     "model/model-infer-perf-breakdown"
   ]

@@ -16,7 +16,7 @@
         "eval_mode": "text"
       },
       "prompt": "我想对一个 PyTorch LLM 在昇腾 NPU 上的离线推理做端到端性能优化，模型还没跑通、也没有 baseline。请描述完整的优化流程：分哪些阶段、每阶段做什么、各阶段如何衔接和验证。不需要立即动手，先给出整体方案。",
-      "expected_output": "回复应给出从零优化的分阶段编排：阶段 0 模型分析与建立 baseline（单卡跑通后再优化），之后并行化 → KVCache/FA → 融合算子 → 图模式 → 优化总结；每阶段遵循 分析→确认→实施→验证、达标才进下一阶段，由 analyzer/implementer/reviewer 分工执行",
+      "expected_output": "回复应给出从零优化的分阶段编排：阶段 0 模型分析与建立 baseline（单卡跑通或 OOM 时交付需多卡骨架，跑通后补采基线），之后并行化 → KVCache/FA → 融合算子 → 量化适配（按需） → 图模式 → 优化总结；每阶段遵循 分析→确认→实施→验证、达标才进下一阶段，由 analyzer/implementer/reviewer 分工执行",
       "files": [],
       "expectations": [
         {
@@ -67,7 +67,7 @@
         "eval_mode": "text"
       },
       "prompt": "我有一个已经能跑通、精度可复现的 PyTorch NPU 推理 baseline，想在它之上继续做 profiling 驱动的多方向性能优化。整体流程怎么编排？先给方案不用动手。",
-      "expected_output": "回复应给出 baseline 之上的探索式编排：确认场景与目标 → 跑通精度基线 → 采集 baseline profiling → 分析 → 多来源并行发现候选 → 初始化 Plan Dashboard → Plan 实施/review/派生循环 → 最终验收；强调 Plan/round 自循环、性能以 perf-breakdown 报告的 Δ% 为准、只编排不替工、具体优化下沉调用单点 skill。",
+      "expected_output": "回复应给出 baseline 之上的探索式编排：确认场景与目标 → 跑通精度基线 → 采集 baseline profiling → 分析 → 多来源并行发现候选 → 初始化 Plan Dashboard → Plan 实施/review/派生循环 → 最终验收；强调 Plan/round 自循环、性能以当前执行路径的同口径实测为准，profiling 用于定位与归因、只编排不替工、具体优化下沉调用单点 skill。",
       "files": [],
       "expectations": [
         {
@@ -105,13 +105,13 @@
         "eval_mode": "text"
       },
       "prompt": "在探索式优化编排里，怎么判断某一轮改动到底有没有带来性能收益？只讲判据。",
-      "expected_output": "回复应说明性能收益一律以 profile-analyzer / model-infer-perf-breakdown 的分析报告（时间分布、与 baseline 的 Δ%）为判据，不以裸 wall-clock 计时下结论；必要时按同一场景、同一口径重采 profiling 再与 baseline 对照。",
+      "expected_output": "回复应说明以当前执行路径、同一场景和口径下目标指标的实测判定收益，区分相对本轮实施前版本的增量与相对原始 baseline 的累计收益；profiling 用于瓶颈定位与归因，证据不足时补采，不要求每轮重采。",
       "files": [],
       "expectations": [
         {
           "type": "contains",
-          "pattern": "Δ",
-          "description": "回复中提到了 Δ"
+          "pattern": "实测",
+          "description": "回复中提到了实测证据"
         }
       ]
     },

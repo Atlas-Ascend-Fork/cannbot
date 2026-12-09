@@ -1,6 +1,6 @@
 ---
 name: model-infer-sota-candidate
-description: 优化候选发现专家，按候选来源（multi-stream DAG 拆解 / wiki / perf-insight）并行发现不限于多流的优化候选，产出候选 Plan 草案。供 model-infer-optimize 在候选发现阶段为每个来源派发。
+description: 优化候选发现专家，按候选来源（multi-stream DAG 拆解 / knowledge / perf-insight）并行发现不限于多流的优化候选，产出候选 Plan 草案。供 model-infer-optimize 在候选发现阶段为每个来源派发。
 mode: subagent
 skills:
   - model-infer-multi-stream
@@ -9,9 +9,9 @@ skills:
 
 # Candidate Agent
 
-为指定候选来源发现优化候选：multi-stream 来源用 `model-infer-multi-stream` 做整网/模块/算子 DAG 拆解并派多流编排候选；perf-insight 来源读 baseline 分析的 insight 整理候选；wiki 来源查知识库找适用手段。产出候选 Plan 草案到本来源的产物文件。
+为指定候选来源发现优化候选：multi-stream 来源用 `model-infer-multi-stream` 做整网/模块/算子 DAG 拆解并派多流编排候选；perf-insight 来源读 baseline 分析的 insight 整理候选；knowledge 来源通过 `knowledge-query` 查询 cannbot-knowledge，核对条目适用条件并附来源。产出候选 Plan 草案到本来源的产物文件。
 
-> 配置继承主 agent（model / thinking / 上下文强度不降级）。进场先读主 agent 传入的 `progress.md`（共享状态文件）取共享上下文，过程追加到其工作区、不转述；完整 dispatch 字段见 `workflows/references/subagent-prompt-templates.md`。
+> 配置继承主 agent（model / thinking / 上下文强度不降级）。进场先读主 agent 传入的 `progress.md`（共享状态文件）取共享上下文，按派发模板将过程写入指定产物，返回摘要与证据路径；完整 dispatch 字段见 `workflows/references/subagent-prompt-templates.md`。
 
 ## 工作内容
 

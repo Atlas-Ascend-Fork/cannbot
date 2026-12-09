@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 # ----------------------------------------------------------------------------------------------------------
 # Copyright (c) 2026 Huawei Technologies Co., Ltd.
 # This program is free software, you can redistribute it and/or modify it under the terms and conditions of
@@ -7,7 +8,7 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 # ----------------------------------------------------------------------------------------------------------
-"""PreToolUse hook: 角色越界文件保护 + 改代码前必读 progress.md"""
+"""Enforce model-agent edit boundaries."""
 
 import fnmatch
 import json
@@ -15,11 +16,12 @@ import logging
 import os
 import sys
 
+from hook_paths import tool_file_paths
+
 logging.basicConfig(stream=sys.stderr, level=logging.WARNING, format="%(message)s")
 logger = logging.getLogger(__name__)
 
-# 保护模式：agent_type -> 不允许修改的文件模式列表
-# 只读模型代码与配置的 agent 共用一套：禁改 modeling/runner/yaml/executor，产物仅限 .md
+# agent_type -> file patterns that role must not modify
 _READONLY_MODEL_PATTERNS = [
     "modeling_*.py",
     "runner_*.py",
@@ -28,22 +30,18 @@ _READONLY_MODEL_PATTERNS = [
 ]
 
 PROTECTED_PATTERNS = {
-    # 基础流程
     "model-infer-analyzer": _READONLY_MODEL_PATTERNS,
     "model-infer-reviewer": [
         "modeling_*.py",
         "runner_*.py",
     ],
-    # 探索流程只读 agent（scenario/profile-analyzer/candidate/reviewer）：只读代码与配置
-    # profiling-instrumenter 需改 YAML 启用 profiling，implementer 为唯一写码方，均不纳入
+    # CANNBot also dispatches six dedicated SOTA roles.
     "model-infer-sota-scenario": _READONLY_MODEL_PATTERNS,
     "model-infer-sota-profile-analyzer": _READONLY_MODEL_PATTERNS,
     "model-infer-sota-candidate": _READONLY_MODEL_PATTERNS,
-    "model-infer-sota-reviewer": _READONLY_MODEL_PATTERNS,
+    # The reviewer may prepare test configuration; implementation stays separate.
+    "model-infer-sota-reviewer": ["modeling_*.py", "runner_*.py", "executor/*"],
 }
-
-# 改代码前必读 progress.md 的文件模式
-CODE_PATTERNS = ["modeling_*.py", "runner_*.py"]
 
 
 def matches_any(basename, full_path, patterns):
@@ -56,52 +54,31 @@ def matches_any(basename, full_path, patterns):
 
 
 def check_role_protection(data):
-    """检查 1：角色越界文件保护（P0，阻断）"""
+    """Reject edits to files the acting role is not allowed to touch."""
     agent_type = data.get("agent_type", "")
     agent_id = data.get("agent_id", "")
-    file_path = data.get("tool_input", {}).get("file_path", "")
-
-    if not agent_id or not file_path:
+    if not agent_id:
         return None
 
     patterns = PROTECTED_PATTERNS.get(agent_type)
     if not patterns:
         return None
 
-    basename = os.path.basename(file_path)
-    if matches_any(basename, file_path, patterns):
-        return f"禁止：{agent_type} 不允许修改 {basename}。模型代码修改请通过 implementer 执行。"
+    for file_path in tool_file_paths(data):
+        basename = os.path.basename(file_path)
+        if matches_any(basename, file_path, patterns):
+            return f"禁止：{agent_type} 不允许修改 {basename}。模型代码修改请通过 implementer 执行。"
 
     return None
-
-
-def check_read_progress_first(data):
-    """检查 2：改代码前必读 progress.md（P1，阻断）"""
-    agent_id = data.get("agent_id", "")
-    file_path = data.get("tool_input", {}).get("file_path", "")
-
-    if not agent_id or not file_path:
-        return None
-
-    basename = os.path.basename(file_path)
-    if not matches_any(basename, file_path, CODE_PATTERNS):
-        return None
-
-    marker = f"/tmp/hook_read_progress_{agent_id}.marker"
-    if os.path.exists(marker):
-        return None
-
-    return "禁止：修改模型代码前必须先读取 progress.md，了解当前阶段方案和实施记录后再修改代码。"
 
 
 def main():
     data = json.load(sys.stdin)
 
-    for check in [check_role_protection, check_read_progress_first]:
-        reason = check(data)
-        if reason:
-            logger.error(reason)
-            sys.exit(2)
+    reason = check_role_protection(data)
+    if reason:
+        logger.error(reason)
+        sys.exit(2)
 
     sys.exit(0)
 

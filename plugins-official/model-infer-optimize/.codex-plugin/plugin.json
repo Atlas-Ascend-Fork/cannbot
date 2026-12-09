@@ -1,6 +1,6 @@
 {
   "name": "model-infer-optimize",
-  "version": "1.0.6",
+  "version": "1.1.0",
   "description": "NPU 模型迁移与推理性能优化工作流。",
   "author": { "name": "CANNBot" },
   "homepage": "https://gitcode.com/cann/cannbot",

@@ -8,11 +8,13 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 # ----------------------------------------------------------------------------------------------------------
-"""归档 progress.md 的工作区内容到 progress_history.md。
+"""Archive the working section of progress.md into progress_history.md.
 
-常驻区与工作区用以下标记分隔：
-    <!-- ===== 以上为常驻区，不清除 ===== -->
-    <!-- ===== 以下为工作区，阶段推进时归档并清空 ===== -->
+progress.md is split into a persistent section and a working section by the
+marker lines defined in SEPARATOR_END / SEPARATOR_START below, which must stay
+byte-identical to templates/progress_template.md. Everything after the
+working-section marker is appended to progress_history.md and then cleared, so
+the persistent section survives across stage transitions.
 """
 
 import logging
@@ -55,7 +57,7 @@ def archive_progress(progress_path: str) -> None:
         logger.info("工作区为空，无需归档。")
         return
 
-    # 归档到 progress_history.md
+    # Append to progress_history.md, seeding it with a persistent-section snapshot on first run
     progress_dir = os.path.dirname(os.path.abspath(progress_path))
     history_path = os.path.join(progress_dir, "progress_history.md")
     timestamp = datetime.now(tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
@@ -65,7 +67,7 @@ def archive_progress(progress_path: str) -> None:
     if not os.path.exists(history_path):
         persistent_text = parts[0].strip()
         header = (
-            "<!-- 本文件默认禁止全文读取。需要历史信息时请用 Grep 按关键字查找。 -->\n"
+            "<!-- 历史归档：优先读取 progress.md，按需定位并读取相关历史记录。 -->\n"
             f"# 进度历史归档\n\n## 常驻区快照\n\n{persistent_text}\n"
         )
         with open(history_path, "w", encoding="utf-8") as f:
@@ -74,7 +76,7 @@ def archive_progress(progress_path: str) -> None:
     with open(history_path, "a", encoding="utf-8") as f:
         f.write(archive_entry)
 
-    # 清空工作区
+    # Rewrite progress.md as the persistent section plus an empty working section
     new_content = f"{persistent_section}\n\n{SEPARATOR_START}\n\n"
     with open(progress_path, "w", encoding="utf-8") as f:
         f.write(new_content)
