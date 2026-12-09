@@ -9,20 +9,24 @@ approach:
 - |
   2. 生成规格与需求记录
 
-    使用 `cannbot-dsl-spec-gen` 按已确认需求与该 Skill 的规格及精度契约生成 `$WORK_DIR/req-specs/spec.yaml`：完整保留用户或来源规格已明确的标准与语义，未指定部分遵循 Skill 默认规则，只写有来源或明确推导的约束；工具无法表达的参考实现交由下游 Golden 完成。在 `$WORK_DIR/req-specs/REQUIREMENTS.md` 仅记录需求来源、交付范围、用户要求、性能目标、关键取舍和未决项，不重复抄写 `spec.yaml` 字段。
+    使用 `cannbot-dsl-spec-gen` 按已确认需求与该 Skill 的规格及精度契约生成 `$WORK_DIR/req-specs/spec.yaml`：完整保留用户或来源规格已明确的标准与语义，未指定部分遵循 Skill 默认规则，只写有来源或明确推导的约束。先从原需求和引用的精度标准确定先比什么、超限后怎么处理、整条用例怎样算通过；只给了误差阈值，不能据此选单阶段。工具无法表达的参考实现交由下游 Golden 完成。在 `$WORK_DIR/req-specs/REQUIREMENTS.md` 仅记录需求来源、交付范围、用户要求、性能目标、关键取舍和未决项，不重复抄写 `spec.yaml` 字段。
 - |
-  3. 执行规格校验与问题处置
+  3. aclgraph 模式专题
+
+    若需求或提示词声明 aclgraph 模式，在 `REQUIREMENTS.md` 记录并确定：是否要求 aclgraph 入图；是否加入 AICPU 前序算子（需要、不需要或不适用），以及提示词已给出的形态与约束。决策注明来源，作为下游唯一依据；提示词未给出是否加入 AICPU 前序算子时，记入未决项并写明缺口，不自行推断或预设默认。
+- |
+  4. 执行规格校验与问题处置
 
     按 `cannbot-dsl-spec-gen` 的校验与判定规范对 `$WORK_DIR/req-specs/spec.yaml` 完成校验，并将校验结果保存至 `$WORK_DIR/.workflow/reports/spec-validation.json`。真实规格错误或来源冲突直接修正；确属校验工具能力缺口时，按规范在 `$WORK_DIR/.workflow/reports/spec-validation-exceptions.yaml` 登记原因与下游义务，禁止篡改业务字段造假通过或反复盲目重试。运行过程中缺 Python 包时，可在当前确认环境用 `"$PYTHON" -m pip install <包>`（优先考虑国内源）补装后重跑，包名、版本与退出码记入报告；不更换环境、不改系统 Python 与 CANN 包，装不上按缺口结束。
 - |
-  4. 写执行报告
+  5. 写执行报告
 
     在 `$WORK_DIR/.workflow/reports/requirements-spec.md` 写简短执行报告（记录关键依据、校验结果摘要与遗留事项，叙述控制在约 5KB 内，不重复粘贴完整校验原文）。执行者与验收者共享同一口径，验收只复核产物、关键语义和校验结果。
 procedure:
 - |
   1. 核对产物与需求一致性
 
-    核对 `$WORK_DIR/req-specs/spec.yaml` 与 `REQUIREMENTS.md` 存在、可解析，且算子语义、支持域和精度声明符合已确认需求及 `cannbot-dsl-spec-gen` 契约。
+    核对 `$WORK_DIR/req-specs/spec.yaml` 与 `REQUIREMENTS.md` 存在、可解析，且算子语义、支持域和精度声明符合已确认需求及 `cannbot-dsl-spec-gen` 契约。对照原需求和引用的精度标准，核对规格是否保留了已明确的判定条件。发现条件遗漏或无依据选用单阶段时，在规格冻结前退回本节点修正。若需求声明 aclgraph 模式，核对 `REQUIREMENTS.md` 已记录 aclgraph 模式与 AICPU 前序决策及来源，决策缺失时已登记未决项。
 - |
   2. 核对校验结果与证据一致性
 
