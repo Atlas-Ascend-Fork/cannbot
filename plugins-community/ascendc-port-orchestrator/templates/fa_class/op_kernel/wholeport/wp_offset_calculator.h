@@ -9,7 +9,7 @@
  */
 
 /*!
- * \file offset_calculator.h
+ * \file wp_offset_calculator.h
  * \brief
  */
 #ifndef WP_OFFSET_CALCULATOR_H

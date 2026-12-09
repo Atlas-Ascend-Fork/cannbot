@@ -9,7 +9,7 @@
  */
 
 /*!
- * \file gm_coord.h
+ * \file wp_mc_gm_coord.h
  * \brief
  */
 #ifndef GM_COORD_H

@@ -9,7 +9,7 @@
  */
 
 /*!
- * \file fa_l1_tensor.h
+ * \file wp_mc_fa_l1_tensor.h
  * \brief
  */
 #ifndef FA_L1_TENSOR_H
