@@ -35,6 +35,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR"
 
 # Directory containing evaluation skills (generate_pybind, evaluate, etc.)
+CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "${SCRIPT_DIR}/../../.." && pwd)}"
 EVAL_SKILL_DIR="${CLAUDE_PLUGIN_ROOT}/skills/ascendc-evaluation/scripts"
 
 # ---------------------------------------------------------------------------
@@ -82,11 +83,20 @@ fi
 # Resolve paths
 # ---------------------------------------------------------------------------
 
+# Resolve a possibly not-yet-created path to an absolute path cleanly under set -e
+resolve_abs_path() {
+    local target="$1"
+    if realpath -m -- "$target" 2>/dev/null; then
+        return 0
+    fi
+    python3 -c 'import os, sys; print(os.path.abspath(sys.argv[1]))' "$target"
+}
+
 # PascalCase project directory name: <OpName>Custom -> e.g. CausalConv1dFnCustom
 PASCAL_NAME="$(to_pascal_case "${OP_NAME}_custom")"
 
 # Base install directory (evaluate.py always resolves runtime paths here)
-INSTALL_DIR="$(realpath output/${OP_NAME})"
+INSTALL_DIR="$(resolve_abs_path "output/${OP_NAME}")"
 
 if [ "$EVO_MODE" -eq 1 ]; then
     VARIANT_DIR="output/${OP_NAME}_evo_${EVO_DATE}/round_${ROUND}/parallel_${PARALLEL}"
