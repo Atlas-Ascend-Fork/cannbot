@@ -260,7 +260,7 @@ python3 "<config>/skills/tilelang2ascendc-knowledge/scripts/knowledge_store.py" 
 - 必须将核心计算融合成单个算子实现，不要拆分成多个独立算子。
 - `model_new_tilelang.py` 和 `model_new_ascendc.py` 中禁止使用 torch 算子；只允许进行张量创建，张量变换以及调用你实现的自定义算子。
 - 在 TileLang / AscendC 实现中不能用标量逐元素写法，只能使用 `T.copy`、`T.tile.*`、矩阵/向量原语等块级或向量化操作
-- 只允许修改或新增 `{output_dir}/` 目录中的文件，不要改动其他目录中的文件。
+- 只允许修改或新增 `{output_dir}/` 目录中的文件，以及 Phase 7 知识写回使用的项目暂存知识目录 `.tilelang2ascendc/knowledge/learned/`；不要改动其他目录中的文件。
 - 只允许读取当前工作区目录结构内的文件与子目录；禁止读取当前工作区之外的任何路径。
 - archive_tasks 目录是历史成功任务，可作为参考实现
 

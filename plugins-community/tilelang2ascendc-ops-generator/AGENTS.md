@@ -251,7 +251,7 @@ Subagent 返回
 - 简单算子 REVIEW.md 修复循环上限 3 轮 → 超限暂停
 - TileLang 性能迭代（Phase 3 Step 4）p_retry 上限 3 轮 → 超限必须产出 final_report.md（含上限分析）后继续，不阻塞流程；禁止以"连续无提升"为由空报终止
 - AscendC Phase 4 迭代: A 类（编译/运行时错误）上限 5 次（a_retry），D 类（精度不匹配）上限 D1 7 次 + D2 5 次 = 12 次（d_retry）。A/D 计数器相互独立，A 类用完后若转入 D 类则 D 类从 0 开始有完整 12 次机会。
-- 禁止修改 `{output_dir}/` 之外的任何文件
+- 禁止修改 `{output_dir}/` 与项目暂存知识目录 `.tilelang2ascendc/knowledge/learned/`（仅 Phase 7 知识写回使用）之外的任何文件
 - TileLang 功能验证（evaluate_tilelang.sh）默认必须执行且精度必须通过——精度通过是 Phase 3 Step 4 性能迭代的强制前置；仅当对照实验证明属 TileLang 编译器/框架底层不支持时才可跳过（需记录证据）并继续 Phase 4，其余失败必须迭代修复
 - 禁止手动修改或删除门禁状态目录下的分片文件（Claude Code: `.claude/hooks/state/precision_gate/`；OpenCode: `.cannbot/state/precision_gate/`；由 Hook 自动管理，绕过即违规）
 
