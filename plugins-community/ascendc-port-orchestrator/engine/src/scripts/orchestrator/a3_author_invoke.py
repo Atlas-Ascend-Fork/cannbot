@@ -25,6 +25,7 @@ This module:
 Mirror of kb_invoke.merge_one structure. Orchestrator decides WHEN to
 invoke; LLM inside the skill decides CONTENT.
 """
+
 from __future__ import annotations
 
 import ast
@@ -32,13 +33,13 @@ import datetime as _dt
 import json
 import operator as _operator
 import re
-import subprocess
 import sys as _sys
 from pathlib import Path
-from typing import Optional
 
 # Harness-decoupling: the claude invocation is owned by the Backend, not hardcoded here.
-_sys.path.insert(0, str(Path(__file__).resolve().parent))  # orchestrator/ for `backends` package
+_sys.path.insert(
+    0, str(Path(__file__).resolve().parent)
+)  # orchestrator/ for `backends` package
 from backends import get_backend
 from source_op import resolve_logical_op_name
 
@@ -47,9 +48,9 @@ _backend = get_backend()
 
 # Path A (torch_npu wrapper) — required tokens in runner script
 _PATH_A_RUNNER_TOKENS = (
-    "torch_npu",        # must import the NPU backend
+    "torch_npu",  # must import the NPU backend
     "torch.npu.set_device(",
-    "edge_inputs.pt",   # must read fixture
+    "edge_inputs.pt",  # must read fixture
     "edge_dataset.pt",  # must write outputs
     "a3_baseline_perf.json",  # must write per-case timings
     "def main(",
@@ -57,7 +58,7 @@ _PATH_A_RUNNER_TOKENS = (
 )
 # Path B (cpp-binary wrapper) — required artifacts + runner tokens
 _PATH_B_RUNNER_TOKENS = (
-    "subprocess",       # must invoke the compiled binary
+    "subprocess",  # must invoke the compiled binary
     "edge_inputs.pt",
     "edge_dataset.pt",
     "a3_baseline_perf.json",
@@ -71,8 +72,8 @@ _PATH_B_REQUIRED_FILES = (
     "build_runner.sh",
 )
 _REQUIRED_INPUT_GEN_TOKENS = (
-    "edge_inputs.pt",   # must write fixture
-    "manifest.json",    # must write per-case meta
+    "edge_inputs.pt",  # must write fixture
+    "manifest.json",  # must write per-case meta
     "def main(",
     'if __name__ == "__main__"',
     "torch.save",
@@ -233,8 +234,10 @@ def _module_assignments(tree: ast.Module, name: str) -> list[ast.AST]:
     values: list[ast.AST] = []
     for statement in tree.body:
         if isinstance(statement, ast.Assign):
-            if any(isinstance(target, ast.Name) and target.id == name
-                   for target in statement.targets):
+            if any(
+                isinstance(target, ast.Name) and target.id == name
+                for target in statement.targets
+            ):
                 values.append(statement.value)
             continue
         annotation_value = _named_annotation_value(statement, name)
@@ -304,8 +307,12 @@ def _matches_limit_relation(
     allowed: bool,
 ) -> bool:
     """Match either the accepted or rejected direction of a limit comparison."""
-    forward = _ast_name_matches(left, value_name) and _ast_name_matches(right, limit_name)
-    reverse = _ast_name_matches(left, limit_name) and _ast_name_matches(right, value_name)
+    forward = _ast_name_matches(left, value_name) and _ast_name_matches(
+        right, limit_name
+    )
+    reverse = _ast_name_matches(left, limit_name) and _ast_name_matches(
+        right, value_name
+    )
     if allowed:
         return (forward and isinstance(relation, (ast.Lt, ast.LtE))) or (
             reverse and isinstance(relation, (ast.Gt, ast.GtE))
@@ -336,9 +343,7 @@ def _has_limit_relation(
                 limit_name,
                 allowed=allowed,
             )
-            for left, relation, right in zip(
-                operands, comparison.ops, operands[1:]
-            )
+            for left, relation, right in zip(operands, comparison.ops, operands[1:])
         ):
             return True
     return False
@@ -359,8 +364,7 @@ def _rejects_above_limit(
         )
     if isinstance(test, ast.BoolOp):
         return any(
-            _rejects_above_limit(value, value_name, limit_name)
-            for value in test.values
+            _rejects_above_limit(value, value_name, limit_name) for value in test.values
         )
     return _has_limit_relation(test, value_name, limit_name, allowed=False)
 
@@ -554,6 +558,7 @@ def _find_aclnn_entry(op_dir: Path, op_name: str) -> Path | None:
     """Find a supported aclnn entry, retaining the conservative fallback path."""
     try:
         from phase_o25_a3_ref import derive_aclnn_entry  # type: ignore
+
         return derive_aclnn_entry(op_dir)
     except Exception:
         fallback = op_dir / "examples" / f"test_aclnn_{op_name}.cpp"
@@ -624,11 +629,7 @@ def _finish_authoring(
 
     if verdict == "AUTHORED":
         marker = workspace / ".a3_authored"
-        marker.write_text(
-            f"ts={log_entry['ts']}\n"
-            f"op_dir={op_dir}\n"
-            "verdict=AUTHORED\n"
-        )
+        marker.write_text(f"ts={log_entry['ts']}\nop_dir={op_dir}\nverdict=AUTHORED\n")
         log_entry["marker"] = str(marker)
     else:
         fail_marker = workspace / f".a3_author_FAILED-{verdict.lower()}"
@@ -719,7 +720,9 @@ def _authored_script_paths(workspace: Path) -> tuple[Path, Path]:
 
 def _missing_script_errors(paths: tuple[Path, Path]) -> list[str]:
     """Return the missing-artifact errors in the historical validation order."""
-    return [f"{path.name} missing after skill run" for path in paths if not path.exists()]
+    return [
+        f"{path.name} missing after skill run" for path in paths if not path.exists()
+    ]
 
 
 def _parse_authored_scripts(
@@ -774,8 +777,7 @@ def _path_b_build_runner_errors(workspace: Path) -> list[str]:
         errors.append("build_runner.sh [Path-B] is an empty exit 0 stub")
     if not _has_clean_first_build_command(build_runner_text):
         errors.append(
-            "build_runner.sh [Path-B] must execute "
-            "cmake --build ... --clean-first"
+            "build_runner.sh [Path-B] must execute cmake --build ... --clean-first"
         )
     return errors
 
@@ -842,9 +844,7 @@ def _validate_authored_scripts(workspace: Path) -> tuple[str, list[str]]:
     runner_text = runner.read_text()
     # Detect path: A (torch_npu wrapper) vs B (cpp-binary) by presence
     # of CMakeLists.txt + build_runner.sh in workspace.
-    path_b_present = all(
-        (workspace / f).exists() for f in _PATH_B_REQUIRED_FILES
-    )
+    path_b_present = all((workspace / f).exists() for f in _PATH_B_REQUIRED_FILES)
     errors.extend(_runner_token_errors(runner_text, path_b_present))
 
     if path_b_present:
@@ -859,7 +859,9 @@ def _validate_authored_scripts(workspace: Path) -> tuple[str, list[str]]:
     return "AUTHORED", []
 
 
-def _prompt_source_and_path_selection(op_name: str, op_dir: Path, workspace: Path) -> str:
+def _prompt_source_and_path_selection(
+    op_name: str, op_dir: Path, workspace: Path
+) -> str:
     """Build the source-reading and Path-A/Path-B selection prompt section."""
     return (
         f"Run the /aog-a3-author skill for op `{op_name}`. "
@@ -868,7 +870,7 @@ def _prompt_source_and_path_selection(op_name: str, op_dir: Path, workspace: Pat
         f"and the output-shape inference from "
         f"`{op_dir}/op_host/{op_name}_proto.cpp` (if present).\n\n"
         f"STEP 1 — decide Path A or Path B:\n"
-        f"  - Run `python3 -c \"import torch_npu; print(dir(torch_npu))\" | "
+        f'  - Run `python3 -c "import torch_npu; print(dir(torch_npu))" | '
         f"tr ',' '\\n' | grep -i '{op_name}'` to check whether a "
         f"torch_npu Python wrapper exists for `{op_name}` "
         f"(any of: torch_npu.npu_{op_name}, torch_npu._C._npu_{op_name}, "
@@ -897,7 +899,8 @@ def _prompt_fixture_generation_steps(reference_provider: Path, workspace: Path) 
         f"Audit 2026-05-24 caught all 20 prior port_a3 archives hand-authored 8 cases → "
         f"under-coverage; 已 pass 的 op 必须用修复的 harness 重新 cold start 验证. \n"
         f"    1. `cp {reference_provider}/input_gen.template.py {workspace}/input_gen.py`\n"
-        f"    2. `cp {reference_provider}/case_gen.py {workspace}/case_gen.py`\n"
+        f'    2. `python3 "{reference_provider}/case_shared.py" "{workspace}"` '
+        f"to stage case_gen.py and all of its runtime dependencies.\n"
         f"    3. Fill SCHEMA dict per op signature (op_name, formula, tensor_inputs, "
         f"scalar_inputs, tensor_output, rank). Read V220 source `op_host/<op>_def.cpp` + "
         f"`op_kernel/<op>.cpp` for input/output shape signature.\n"
@@ -924,27 +927,27 @@ def _prompt_fixture_generation_steps(reference_provider: Path, workspace: Path) 
 def _prompt_runner_requirements(op_name: str, workspace: Path) -> str:
     """Build runner, Path-B artifact, invariant, and golden-reference instructions."""
     return (
-        f"  - `run_a3_reference.py`: for each case, captures a3_outputs to "
-        f"edge_dataset.pt + median timing to a3_baseline_perf.json. At the end "
-        f"it MUST also write `a3_capture_manifest.json` = "
-        f"{{\"n_total\": <#cases>, \"n_captured\": <#cases that actually got "
-        f"a3_outputs>}} (task#25 Tier-1 capture gate — O2.5 declares READY only "
-        f"when n_captured == n_total AND a3_baseline_perf.json median_ms_per_case "
-        f"is non-empty; a partial/empty capture → CAPTURE_INCOMPLETE fail-fast, "
-        f"NOT a silent CPU-truth degrade)\n"
-        f"  - (Path B only) `<op>_runner.cpp` + `CMakeLists.txt` + "
-        f"`build_runner.sh` per upstream test_aclnn pattern. Do not define generic "
-        f"macros such as CHECK_RET (CANN headers already define them); use ordinary "
-        f"functions or an op-specific prefix.\n\n"
-        f"Invariants (validation gates will check):\n"
-        f"  - Both .py files must `def main()` + `if __name__ == \"__main__\": main()`\n"
-        f"  - Path A `run_a3_reference.py` must import torch_npu and call "
-        f"torch.npu.set_device(0)\n"
-        f"  - Path B `run_a3_reference.py` must import `subprocess` (to invoke "
-        f"the binary) and still produce the same edge_dataset.pt + "
-        f"a3_baseline_perf.json outputs\n\n"
-        f"Golden reference (Path A): `workspace/ctc_loss_v3/` and "
-        f"`workspace/gather_elements_v2/` — validated end-to-end."
+        "  - `run_a3_reference.py`: for each case, captures a3_outputs to "
+        "edge_dataset.pt + median timing to a3_baseline_perf.json. At the end "
+        "it MUST also write `a3_capture_manifest.json` = "
+        '{"n_total": <#cases>, "n_captured": <#cases that actually got '
+        "a3_outputs>} (task#25 Tier-1 capture gate — O2.5 declares READY only "
+        "when n_captured == n_total AND a3_baseline_perf.json median_ms_per_case "
+        "is non-empty; a partial/empty capture → CAPTURE_INCOMPLETE fail-fast, "
+        "NOT a silent CPU-truth degrade)\n"
+        "  - (Path B only) `<op>_runner.cpp` + `CMakeLists.txt` + "
+        "`build_runner.sh` per upstream test_aclnn pattern. Do not define generic "
+        "macros such as CHECK_RET (CANN headers already define them); use ordinary "
+        "functions or an op-specific prefix.\n\n"
+        "Invariants (validation gates will check):\n"
+        '  - Both .py files must `def main()` + `if __name__ == "__main__": main()`\n'
+        "  - Path A `run_a3_reference.py` must import torch_npu and call "
+        "torch.npu.set_device(0)\n"
+        "  - Path B `run_a3_reference.py` must import `subprocess` (to invoke "
+        "the binary) and still produce the same edge_dataset.pt + "
+        "a3_baseline_perf.json outputs\n\n"
+        "Golden reference (Path A): `workspace/ctc_loss_v3/` and "
+        "`workspace/gather_elements_v2/` — validated end-to-end."
     )
 
 
@@ -962,11 +965,13 @@ def _build_prompt(op_dir: Path, workspace: Path) -> str:
     this prompt names the skill + provides concrete paths + selection guide
     between Path A (torch_npu wrapper) and Path B (cpp-binary)."""
     op_name = resolve_logical_op_name(op_dir)
-    return "".join((
-        _prompt_source_and_path_selection(op_name, op_dir, workspace),
-        _prompt_fixture_generation_steps(_reference_provider_path(), workspace),
-        _prompt_runner_requirements(op_name, workspace),
-    ))
+    return "".join(
+        (
+            _prompt_source_and_path_selection(op_name, op_dir, workspace),
+            _prompt_fixture_generation_steps(_reference_provider_path(), workspace),
+            _prompt_runner_requirements(op_name, workspace),
+        )
+    )
 
 
 def _append_log(workspace: Path, log_entry: dict) -> None:

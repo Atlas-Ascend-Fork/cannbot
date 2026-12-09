@@ -16,10 +16,22 @@ worker's external-reference verification step.
 | `autograd_backward_reference.py` | CPU/fp64 truth for backward operators |
 | `backward_input_gen.py` | Backward input and gradient-output generation |
 | `case_gen.py` / `case_schema.py` | Shared case construction and validation |
+| `case_shared.py` | Load the standalone provider's common logic and stage the complete generator runtime |
 | `reference_regen.py` | Rebuild a CPU PyTorch reference dataset |
 | `verify.py` | Compare an AscendC candidate with staged reference outputs |
 
 ## Workflow
+
+For an independent workspace, stage the generator and its dependencies with:
+
+```bash
+python3 case_shared.py /path/to/workspace
+```
+
+The workspace receives `case_gen.py`, `case_schema.py`, `case_synth.py`,
+`case_shared.py`, and `case_gen_shared.py`. The last file contains the plugin's
+standalone provider implementation, which supplies common case planning,
+scalar handling, and stable seed logic to the engine.
 
 1. For `npubench`, stage the supplied task/sidecar bundle by digest and preflight
    it; for `a3_live`, generate deterministic

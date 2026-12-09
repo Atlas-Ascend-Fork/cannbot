@@ -12,14 +12,16 @@
 
 """case_synth — tensor + case synthesis (builders, generators, expanders), extracted from
 case_gen.py (behavior-neutral, 2026-07-05). Depends on case_schema for shape/dtype helpers."""
+
 from __future__ import annotations
 import math
-import struct
 from typing import Any, NamedTuple
 
 import torch
 
-from case_schema import _base_shape_for_rank, _tensor_dtype_for, _tensor_shape_for
+from case_shared import load_shared_cases
+
+from case_schema import _tensor_dtype_for, _tensor_shape_for
 
 _DEFAULT_MAX_CASE_TENSOR_BYTES = 100 * 1024 * 1024
 
@@ -183,14 +185,18 @@ def _mk_tensor(gen_fn, shape: list[int], dtype: torch.dtype, seed: int) -> torch
     return flat.reshape(*shape)
 
 
-def _build_inputs(tensor_inputs: list[dict], base_shape: list[int],
-                   default_gen_fn, global_dtype: torch.dtype, seed_base: int,
-                   force_gen_fn_per_tensor: dict | None = None,
-                   scalars: dict[str, Any] | None = None,
-                   max_case_tensor_bytes: int | None = _DEFAULT_MAX_CASE_TENSOR_BYTES,
-                   case_label: str = "unknown",
-                   resolved_plan: tuple[_ResolvedTensorSpec, ...] | None = None,
-                   ) -> dict[str, torch.Tensor]:
+def _build_inputs(
+    tensor_inputs: list[dict],
+    base_shape: list[int],
+    default_gen_fn,
+    global_dtype: torch.dtype,
+    seed_base: int,
+    force_gen_fn_per_tensor: dict | None = None,
+    scalars: dict[str, Any] | None = None,
+    max_case_tensor_bytes: int | None = _DEFAULT_MAX_CASE_TENSOR_BYTES,
+    case_label: str = "unknown",
+    resolved_plan: tuple[_ResolvedTensorSpec, ...] | None = None,
+) -> dict[str, torch.Tensor]:
     """Construct all tensor inputs for one case, honoring per-tensor shape_derive + dtype.
 
     force_gen_fn_per_tensor: optional dict {tensor_name: callable(n, dtype, seed) -> tensor}
@@ -225,8 +231,12 @@ def _build_inputs(tensor_inputs: list[dict], base_shape: list[int],
         # may use per_item_shape_derive(base_shape, item_idx, N, scalars).
         if tinput.get("kind") == "list_of_tensors":
             inputs[name] = _build_list_of_tensors_item(
-                tinput, base_shape, default_gen_fn, global_dtype,
-                seed_base + i * 17, scalars or {},
+                tinput,
+                base_shape,
+                default_gen_fn,
+                global_dtype,
+                seed_base + i * 17,
+                scalars or {},
                 resolved_shapes=item_plan.shapes,
                 resolved_dtype=item_plan.dtype,
             )
@@ -260,8 +270,12 @@ def _build_inputs(tensor_inputs: list[dict], base_shape: list[int],
 
 
 def _build_list_of_tensors_item(
-    tinput: dict, base_shape: list[int], default_gen_fn,
-    global_dtype: torch.dtype, seed_base: int, scalars: dict[str, Any],
+    tinput: dict,
+    base_shape: list[int],
+    default_gen_fn,
+    global_dtype: torch.dtype,
+    seed_base: int,
+    scalars: dict[str, Any],
     *,
     resolved_shapes: tuple[tuple[int, ...], ...] | None = None,
     resolved_dtype: torch.dtype | None = None,
@@ -301,7 +315,9 @@ def _build_list_of_tensors_item(
 
     shapes = resolved_shapes
     if shapes is None:
-        shapes = tuple(tuple(shape) for shape in _list_item_shapes(tinput, base_shape, scalars))
+        shapes = tuple(
+            tuple(shape) for shape in _list_item_shapes(tinput, base_shape, scalars)
+        )
     if len(shapes) != n:
         raise ValueError(
             f"resolved list shape plan for {name!r} has {len(shapes)} items; expected {n}"
@@ -321,8 +337,119 @@ def _build_list_of_tensors_item(
     return items
 
 
-def _mk_invariant_gen(invariant: str, tinput: dict, scalars: dict[str, Any],
-                       base_shape: list[int] | None = None):
+def _dimension_index_upper(invariant, scalars, base_shape):
+    scalar_name = invariant.split(":", 1)[1]
+    if base_shape is None or len(base_shape) == 0:
+        raise ValueError(
+            (
+                f"invariant="
+                f"{invariant!r}"
+                f" requires base_shape but caller passed None/empty. "
+                f"_build_inputs must pass base_shape through to "
+                f"_mk_invariant_gen."
+            )
+        )
+    rank = len(base_shape)
+    dim_raw = scalars.get(scalar_name)
+    if dim_raw is None:
+        raise ValueError(
+            (
+                f"invariant="
+                f"{invariant!r}"
+                f" refers to scalar "
+                f"{scalar_name!r}"
+                f" which is absent from per-case scalars "
+                f"{sorted(scalars.keys())!r}"
+                f". Make sure scalar "
+                f"{scalar_name!r}"
+                f" is declared in SCHEMA's scalar_inputs."
+            )
+        )
+    dim_norm = int(dim_raw) if int(dim_raw) >= 0 else rank + int(dim_raw)
+    if dim_norm < 0 or dim_norm >= rank:
+        raise ValueError(
+            (
+                f"invariant="
+                f"{invariant!r}"
+                f": scalar "
+                f"{scalar_name!r}"
+                f"="
+                f"{dim_raw!r}"
+                f" normalizes to "
+                f"{dim_norm}"
+                f" which is out of bounds for rank="
+                f"{rank}"
+            )
+        )
+    upper = int(base_shape[dim_norm])
+    if upper <= 0:
+        raise ValueError(
+            f"invariant={invariant!r}: base_shape[{dim_norm}]={upper} must be positive"
+        )
+    return upper
+
+
+def _dimension_index_generator(
+    invariant: str,
+    tinput: dict,
+    scalars: dict[str, Any],
+    base_shape: list[int] | None = None,
+):
+    upper = _dimension_index_upper(invariant, scalars, base_shape)
+    allow_dup = bool(tinput.get("allow_dup_indices", True))
+
+    def _fn(n, dt, seed):
+        g = torch.Generator().manual_seed(seed)
+        if not allow_dup and n <= upper:
+            return _unique_indices_without_large_permutation(n, upper, dt, seed, g)
+        return torch.randint(0, upper, (n,), generator=g, dtype=dt)
+
+    return _fn
+
+
+def _scalar_index_generator(
+    invariant: str,
+    tinput: dict,
+    scalars: dict[str, Any],
+    base_shape: list[int] | None = None,
+):
+    spec = invariant.split(":", 1)[1]
+    try:
+        upper = int(spec)
+    except ValueError as exc:
+        upper = int(scalars.get(spec, 0))
+        if upper <= 0:
+            raise ValueError(
+                (
+                    f"invariant="
+                    f"{invariant!r}"
+                    f" refers to scalar "
+                    f"{spec!r}"
+                    f" which is "
+                    f"{scalars.get(spec)!r}"
+                    f" — must be positive integer. Make sure scalar "
+                    f"{spec!r}"
+                    f" has a `derive` or `default` that resolves before this "
+                    f"tensor is built."
+                )
+            ) from exc
+    allow_dup = bool(tinput.get("allow_dup_indices", False))
+
+    def _fn(n, dt, seed):
+        g = torch.Generator().manual_seed(seed)
+        if not allow_dup and n <= upper:
+            return _unique_indices_without_large_permutation(n, upper, dt, seed, g)
+        return torch.randint(0, upper, (n,), generator=g, dtype=dt)
+
+    return _fn
+
+
+def _mk_invariant_gen(
+    invariant: str,
+    tinput: dict,
+    scalars: dict[str, Any],
+    base_shape: list[int] | None = None,
+):
     """Generator factory for tensors with declared invariants.
 
     invariant ∈ {
@@ -342,92 +469,33 @@ def _mk_invariant_gen(invariant: str, tinput: dict, scalars: dict[str, Any],
     the per-case base_shape passed by _build_inputs.
     """
     if invariant == "permutation":
+
         def _fn(n, dt, seed):
             g = torch.Generator().manual_seed(seed + 31337)
             return torch.randperm(n, generator=g).to(dt)
+
         return _fn
     if invariant == "non_negative":
-        lo, hi = tinput.get("int_range", (0, 1000))
+        (lo, hi) = tinput.get("int_range", (0, 1000))
 
         def _fn(n, dt, seed):
             g = torch.Generator().manual_seed(seed)
             return torch.randint(max(0, lo), max(1, hi), (n,), generator=g, dtype=dt)
+
         return _fn
     if invariant == "positive":
-        lo, hi = tinput.get("int_range", (1, 1000))
+        (lo, hi) = tinput.get("int_range", (1, 1000))
         lo = max(1, lo)
 
         def _fn(n, dt, seed):
             g = torch.Generator().manual_seed(seed)
             return torch.randint(lo, max(lo + 1, hi), (n,), generator=g, dtype=dt)
+
         return _fn
     if invariant.startswith("index_range_dim:"):
-        # V3.7.5 (2026-05-02): scalar-shaped ops where index.shape[dim] != x.shape[dim]
-        # but index values must lie in [0, x.shape[dim]). Resolves upper bound from
-        # per-case base_shape + scalar value.
-        scalar_name = invariant.split(":", 1)[1]
-        if base_shape is None or len(base_shape) == 0:
-            raise ValueError(
-                f"invariant={invariant!r} requires base_shape but caller passed None/empty. "
-                f"_build_inputs must pass base_shape through to _mk_invariant_gen."
-            )
-        rank = len(base_shape)
-        dim_raw = scalars.get(scalar_name)
-        if dim_raw is None:
-            raise ValueError(
-                f"invariant={invariant!r} refers to scalar {scalar_name!r} which is "
-                f"absent from per-case scalars {sorted(scalars.keys())!r}. "
-                f"Make sure scalar {scalar_name!r} is declared in SCHEMA's scalar_inputs."
-            )
-        # Normalize negative dim to [0, rank-1]
-        dim_norm = int(dim_raw) if int(dim_raw) >= 0 else rank + int(dim_raw)
-        if dim_norm < 0 or dim_norm >= rank:
-            raise ValueError(
-                f"invariant={invariant!r}: scalar {scalar_name!r}={dim_raw!r} "
-                f"normalizes to {dim_norm} which is out of bounds for rank={rank}"
-            )
-        upper = int(base_shape[dim_norm])
-        if upper <= 0:
-            raise ValueError(
-                f"invariant={invariant!r}: base_shape[{dim_norm}]={upper} must be positive"
-            )
-        allow_dup = bool(tinput.get("allow_dup_indices", True))  # scatter typically allows dup
-
-        def _fn(n, dt, seed):
-            g = torch.Generator().manual_seed(seed)
-            if not allow_dup and n <= upper:
-                return _unique_indices_without_large_permutation(n, upper, dt, seed, g)
-            return torch.randint(0, upper, (n,), generator=g, dtype=dt)
-        return _fn
+        return _dimension_index_generator(invariant, tinput, scalars, base_shape)
     if invariant.startswith("index_range:"):
-        # V3.2 (2026-04-24): unique-by-default when feasible (n <= upper).
-        # Avoids generating duplicate indices that would race the reference
-        # CANN scatter (op#12 cold-start lesson). Opt-in to duplicates via
-        # `tensor_inputs[i]["allow_dup_indices"] = True` for ops that
-        # specifically test scatter race semantics.
-        spec = invariant.split(":", 1)[1]
-        # Resolve: integer literal or scalar input name
-        try:
-            upper = int(spec)
-        except ValueError as exc:
-            upper = int(scalars.get(spec, 0))
-            if upper <= 0:
-                raise ValueError(
-                    f"invariant={invariant!r} refers to scalar {spec!r} which is "
-                    f"{scalars.get(spec)!r} — must be positive integer. "
-                    f"Make sure scalar {spec!r} has a `derive` or `default` that resolves "
-                    f"before this tensor is built."
-                ) from exc
-        allow_dup = bool(tinput.get("allow_dup_indices", False))
-
-        def _fn(n, dt, seed):
-            g = torch.Generator().manual_seed(seed)
-            if not allow_dup and n <= upper:
-                # Unique sample: randperm + slice
-                return _unique_indices_without_large_permutation(n, upper, dt, seed, g)
-            # n > upper or duplicates explicitly allowed: fall back to randint
-            return torch.randint(0, upper, (n,), generator=g, dtype=dt)
-        return _fn
+        return _scalar_index_generator(invariant, tinput, scalars, base_shape)
     raise ValueError(f"unknown tensor invariant {invariant!r}")
 
 
@@ -459,6 +527,7 @@ def _mk_int_uniform_gen(int_range: tuple[int, int]):
     def _f(n, dt, seed):
         g = torch.Generator().manual_seed(seed)
         return torch.randint(lo, hi, (n,), generator=g, dtype=dt)
+
     return _f
 
 
@@ -466,115 +535,23 @@ def _mk_bool_uniform_gen():
     def _f(n, _dt, seed):
         g = torch.Generator().manual_seed(seed)
         return torch.randint(0, 2, (n,), generator=g, dtype=torch.int8).to(torch.bool)
+
     return _f
 
 
-def _scalar_only_cases(schema: dict[str, Any], coverage_tier: str) -> list[dict]:
-    """Scalar-only schema case generation (tensor_inputs empty).
-
-    Coverage = baseline (all defaults) + per-scalar probe variants + at
-    sign_off/production tier, also emit 1-2 "cross-probe" combinations
-    (two scalars varied simultaneously) for interaction coverage.
-
-    Each case's `inputs` dict is purely scalars. `shape` is omitted
-    (set to [] — consumers should treat as "shape derived from scalars
-    per op semantics"; edge_runner computes it at Model.forward time).
-    """
-    scalar_inputs = schema.get("scalar_inputs", [])
-
-    def _coerce_scalar(val, dtype_str):
-        if dtype_str in ("int", "int32", "int64"):
-            return int(val)
-        if dtype_str == "bool":
-            return bool(val)
-        if dtype_str in ("str", "string"):
-            # Pass-through for enum/string scalars (e.g. rotary_mode: "half"|"interleave").
-            # Added 2026-04-22 for op#1 RotaryMul where mode is a string enum.
-            return str(val)
-        return float(val)
-
-    defaults = {s["name"]: _coerce_scalar(s.get("default", 0), s.get("dtype", "float"))
-                for s in scalar_inputs}
-
-    cases = []
-    idx = 0
-
-    # Baseline: all defaults.
-    cases.append({
-        "idx": idx, "name": "scalar_only_baseline",
-        "shape": [], "inputs": dict(defaults),
-        "meta": {"band": "S_baseline", "note": "all defaults"},
-    })
-    idx += 1
-
-    # Per-scalar probe variants (like Band C in tensor mode).
-    # 2026-05-18 Gap #3 unblock: probe_values may be a CALLABLE
-    # (lambda rank: [...] or lambda base_shape: [...]) so the probe
-    # set can be rank/shape-dependent — needed for ops like 9_TopK
-    # whose valid `dim` range is {-rank..rank-1}.
-    rank_for_probe = schema.get("rank")
-
-    def _resolve_probe_values(s_spec):
-        pv = s_spec.get("probe_values", [])
-        if not callable(pv):
-            return list(pv)
-        import inspect as _inspect
-        try:
-            sig = _inspect.signature(pv)
-            param_names = [p.name for p in sig.parameters.values()]
-        except (TypeError, ValueError):
-            param_names = []
-        # Pass rank by default; if caller wants base_shape, use that
-        # parameter name explicitly.
-        if param_names and param_names[0] in ("base_shape", "shape"):
-            return list(pv(_base_shape_for_rank(rank_for_probe or 1)))
-        return list(pv(rank_for_probe if rank_for_probe is not None else 1))
-
-    for s_spec in scalar_inputs:
-        name = s_spec["name"]
-        dtype_str = s_spec.get("dtype", "float")
-        for probe_v in _resolve_probe_values(s_spec):
-            if probe_v == s_spec.get("default"):
-                continue
-            inputs = dict(defaults)
-            inputs[name] = _coerce_scalar(probe_v, dtype_str)
-            cases.append({
-                "idx": idx, "name": f"scalar_{name}_{probe_v}",
-                "shape": [], "inputs": inputs,
-                "meta": {"band": "S_probe", "scalar": name, "value": probe_v},
-            })
-            idx += 1
-
-    # Sign_off + production: add cross-probe pairs (two scalars varied simultaneously).
-    # Targets interaction bugs (e.g. past_kv_length > 0 AND sliding_window < seq_length).
-    if coverage_tier in ("sign_off", "production"):
-        probed = [s for s in scalar_inputs if s.get("probe_values")]
-        if len(probed) >= 2:
-            # Take first probe_value from each of the first two probed scalars.
-            s1, s2 = probed[0], probed[1]
-            s1_values = _resolve_probe_values(s1)
-            s2_values = _resolve_probe_values(s2)
-            v1 = next((v for v in s1_values if v != s1.get("default")), None)
-            v2 = next((v for v in s2_values if v != s2.get("default")), None)
-            if v1 is not None and v2 is not None:
-                inputs = dict(defaults)
-                inputs[s1["name"]] = _coerce_scalar(v1, s1.get("dtype", "float"))
-                inputs[s2["name"]] = _coerce_scalar(v2, s2.get("dtype", "float"))
-                cases.append({
-                    "idx": idx,
-                    "name": f"scalar_cross_{s1['name']}_{v1}_{s2['name']}_{v2}",
-                    "shape": [], "inputs": inputs,
-                    "meta": {"band": "S_cross", "scalars": [s1["name"], s2["name"]],
-                             "values": [v1, v2], "note": "interaction probe"},
-                })
-                idx += 1
-
-    return cases
+_shared_cases = load_shared_cases()
+_scalar_only_cases = _shared_cases.scalar_only_cases
+_list_input_seed = _shared_cases.list_input_seed
 
 
 def _expand_list_of_tensors_lengths(
-    cases: list[dict], list_specs: list[dict], tensor_inputs: list[dict],
-    schema: dict[str, Any], *, coverage_tier: str, global_dtype: torch.dtype,
+    cases: list[dict],
+    list_specs: list[dict],
+    tensor_inputs: list[dict],
+    schema: dict[str, Any],
+    *,
+    coverage_tier: str,
+    global_dtype: torch.dtype,
     max_case_tensor_bytes: int | None = _DEFAULT_MAX_CASE_TENSOR_BYTES,
 ) -> list[dict]:
     """V1.7 (2026-05-21): fork each case over the cartesian product of
@@ -592,6 +569,7 @@ def _expand_list_of_tensors_lengths(
     records the per-list length value at `list_length_<name>` key.
     """
     import itertools
+
     if not list_specs:
         return cases
 
@@ -608,8 +586,9 @@ def _expand_list_of_tensors_lengths(
         # Scalars present in the case (everything in inputs that's not a Tensor
         # and not a list-of-Tensors and not None).
         scalars: dict[str, Any] = {
-            k: v for k, v in c["inputs"].items()
-            if not isinstance(v, torch.Tensor) and not isinstance(v, list) and v is not None
+            k: v
+            for k, v in c["inputs"].items()
+            if v is not None and not isinstance(v, (torch.Tensor, list))
         }
         for combo in combos:
             # Inject per-fork list lengths into scalars dict so the per-item
@@ -635,18 +614,24 @@ def _expand_list_of_tensors_lengths(
                 # Seed deterministically from case idx + spec name + N so
                 # the same (case, spec, N) triple always produces the same
                 # tensors across runs.
-                seed_base = (c["idx"] + 9001) * 31 + hash(spec["name"]) % 997 + int(n) * 7
+                seed_base = _list_input_seed(c["idx"], spec["name"], n)
                 # Default generator: standard randn — matches single-tensor path.
 
                 def _randn(num, dt, seed):
                     g = torch.Generator().manual_seed(seed)
                     return torch.randn(num, generator=g, dtype=dt)
+
                 item_plan = next(
-                    plan_item for plan_item in resolved_plan
+                    plan_item
+                    for plan_item in resolved_plan
                     if plan_item.name == spec["name"]
                 )
                 new_inputs[spec["name"]] = _build_list_of_tensors_item(
-                    spec, base_shape, _randn, global_dtype, seed_base,
+                    spec,
+                    base_shape,
+                    _randn,
+                    global_dtype,
+                    seed_base,
                     fork_scalars,
                     resolved_shapes=item_plan.shapes,
                     resolved_dtype=item_plan.dtype,
@@ -654,16 +639,16 @@ def _expand_list_of_tensors_lengths(
             new_meta = dict(c.get("meta", {}))
             for name, n in zip(spec_names, combo):
                 new_meta[f"list_length_{name}"] = int(n)
-            length_tags = "_".join(
-                f"{name}N{n}" for name, n in zip(spec_names, combo)
+            length_tags = "_".join(f"{name}N{n}" for name, n in zip(spec_names, combo))
+            expanded.append(
+                {
+                    "idx": next_idx,
+                    "name": c["name"] + "_" + length_tags,
+                    "shape": c["shape"],
+                    "inputs": new_inputs,
+                    "meta": new_meta,
+                }
             )
-            expanded.append({
-                "idx": next_idx,
-                "name": c["name"] + "_" + length_tags,
-                "shape": c["shape"],
-                "inputs": new_inputs,
-                "meta": new_meta,
-            })
             next_idx += 1
     return expanded
 
