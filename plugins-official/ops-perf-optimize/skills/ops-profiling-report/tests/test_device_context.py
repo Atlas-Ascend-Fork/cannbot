@@ -9,15 +9,16 @@
 # -----------------------------------------------------------------------------------------------------------
 
 """Test device namespaces, frozen environments and PID continuity at launch."""
+
 import copy
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 
 import pytest
 
+import report_common
 from device_fixture import binding, bare_plan, bind_plan, process_receipt
 import device_context as devices
 import report_contract
@@ -25,12 +26,21 @@ import report_contract
 backend = report_contract.backend({"provider": "msopprof"})
 
 
-@pytest.mark.parametrize("visible,application,physical", [
-    ("0", 0, 0), ("4", 0, 4), ("5", 0, 5),
-    ("4,5", 0, 4), ("4,5", 1, 5), ("5,4", 0, 5),
-    ("1,2", 0, 6),  # container runtime ID 1 maps to host physical ID 6
-])
-def test_runtime_mapping_is_not_inferred_from_visible_numbers(visible, application, physical):
+@pytest.mark.parametrize(
+    "visible,application,physical",
+    [
+        ("0", 0, 0),
+        ("4", 0, 4),
+        ("5", 0, 5),
+        ("4,5", 0, 4),
+        ("4,5", 1, 5),
+        ("5,4", 0, 5),
+        ("1,2", 0, 6),  # container runtime ID 1 maps to host physical ID 6
+    ],
+)
+def test_runtime_mapping_is_not_inferred_from_visible_numbers(
+    visible, application, physical
+):
     device = binding(application=application, physical=physical, visible=visible)
     assert devices.validate(device)["physical_device"] == physical
     plan = bare_plan(backend.PROTOCOL)
@@ -39,7 +49,9 @@ def test_runtime_mapping_is_not_inferred_from_visible_numbers(visible, applicati
     row = {"op_name": "A", "device_id": physical}
     assert backend.select_record({"records": [row]}, {"kernel_name": "A"}, plan) == row
     with pytest.raises(ValueError, match="DEVICE_ID_MISMATCH"):
-        backend.select_record({"records": [dict(row, device_id=physical + 1)]}, {"kernel_name": "A"}, plan)
+        backend.select_record(
+            {"records": [dict(row, device_id=physical + 1)]}, {"kernel_name": "A"}, plan
+        )
 
 
 @pytest.mark.parametrize("visible", ["", "4,4", "-1", "4,", "x", "4 5"])
@@ -88,7 +100,10 @@ def test_environment_is_frozen_without_changing_global_environment():
 
 def test_different_tasks_keep_separate_environments():
     first, second = bare_plan(backend.PROTOCOL), bare_plan(backend.PROTOCOL)
-    env1, env2 = dict(os.environ, ASCEND_RT_VISIBLE_DEVICES="4"), dict(os.environ, ASCEND_RT_VISIBLE_DEVICES="5")
+    env1, env2 = (
+        dict(os.environ, ASCEND_RT_VISIBLE_DEVICES="4"),
+        dict(os.environ, ASCEND_RT_VISIBLE_DEVICES="5"),
+    )
     bind_plan(first, physical=4, environment=env1)
     bind_plan(second, physical=5, environment=env2)
     assert devices.launch_environment(first, env1)["ASCEND_RT_VISIBLE_DEVICES"] == "4"
@@ -108,15 +123,23 @@ def test_missing_binding_or_wrong_namespace_is_rejected():
         backend.report_device_id(plan)
 
 
-def test_exec_launcher_records_the_measured_pid_and_preserves_visibility(tmp_path, monkeypatch):
+def test_exec_launcher_records_the_measured_pid_and_preserves_visibility(
+    tmp_path, monkeypatch
+):
     monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "4")
     plan = bare_plan(backend.PROTOCOL)
     bind_plan(plan, physical=4)
     output = tmp_path / "output"
     output.mkdir()
     devices.write_binding(plan, output)
-    runner = [sys.executable, "-c", "import os; print(os.getpid(), os.environ['ASCEND_RT_VISIBLE_DEVICES'])"]
-    result = subprocess.run(devices.wrapped_runner(plan, runner, output), text=True, capture_output=True)
+    runner = [
+        sys.executable,
+        "-c",
+        "import os; print(os.getpid(), os.environ['ASCEND_RT_VISIBLE_DEVICES'])",
+    ]
+    result = subprocess.run(
+        devices.wrapped_runner(plan, runner, output), text=True, capture_output=True
+    )
     assert result.returncode == 0, result.stderr
     pid, visible = result.stdout.strip().split()
     item = backend.receipt(tmp_path / "target-process.json")
@@ -135,14 +158,21 @@ def test_read_boundary_rejects_wrong_card_without_rewriting_csv(tmp_path):
     csv = tmp_path / "OpBasicInfo.csv"
     raw = "Op Name,Device Id,Task Duration(us),Pid\nA,4,12,1234\n"
     csv.write_text(raw)
-    assert backend.read_bound_records(tmp_path, {"kernel_name": "A"}, plan)["records"][0]["device_id"] == 4
+    assert (
+        backend.read_bound_records(tmp_path, {"kernel_name": "A"}, plan)["records"][0][
+            "device_id"
+        ]
+        == 4
+    )
     assert csv.read_text() == raw
     csv.write_text(raw + "A,0,1,5678\n")
     with pytest.raises(ValueError, match="DEVICE_ID_MISMATCH"):
         backend.read_bound_records(tmp_path, {"kernel_name": "A"}, plan)
 
 
-def test_raw_sample_rejects_wrong_pid_and_accepts_offline_environment(tmp_path, monkeypatch):
+def test_raw_sample_rejects_wrong_pid_and_accepts_offline_environment(
+    tmp_path, monkeypatch
+):
     plan = bare_plan(backend.PROTOCOL)
     plan["frequency_policy"] = "record_only"
     identity = {"kernel_name": "A", "runner": ["/fake/runner"]}
@@ -155,15 +185,25 @@ def test_raw_sample_rejects_wrong_pid_and_accepts_offline_environment(tmp_path, 
     extraction.write_text(json.dumps(data))
     process = process_receipt(tmp_path, plan, identity["runner"])
     selected = tmp_path / "selected.json"
-    document = {"record": data["records"][0], "extraction": backend.receipt(extraction),
-                "target_process": process, "capture_output": str(tmp_path / "output"),
-                "effect_case_id": plan["effect_case_id"]}
+    document = {
+        "record": data["records"][0],
+        "extraction": backend.receipt(extraction),
+        "target_process": process,
+        "capture_output": str(tmp_path / "output"),
+        "effect_case_id": plan["effect_case_id"],
+    }
 
     selected.write_text(json.dumps(document))
     monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "7")
-    monkeypatch.setattr(devices, "probe", lambda *a: pytest.fail("offline replay must not query hardware"))
+    monkeypatch.setattr(
+        devices,
+        "probe",
+        lambda *a: pytest.fail("offline replay must not query hardware"),
+    )
     assert backend.raw_sample(selected, identity, plan) == (12, 1234)
-    document["target_process"] = process_receipt(tmp_path, plan, identity["runner"], pid=9999)
+    document["target_process"] = process_receipt(
+        tmp_path, plan, identity["runner"], pid=9999
+    )
     selected.write_text(json.dumps(document))
     with pytest.raises(ValueError, match="TARGET_PID_MISMATCH"):
         backend.raw_sample(selected, identity, plan)
@@ -171,11 +211,16 @@ def test_raw_sample_rejects_wrong_pid_and_accepts_offline_environment(tmp_path, 
 
 def test_live_mapping_change_prevents_profiler_start(tmp_path, monkeypatch):
     plan = bare_plan(backend.PROTOCOL)
-    plan.update(frequency_policy="record_only", identities={"baseline": {"kernel_name": "A", "runner": ["/fake/app"]}})
+    plan.update(
+        frequency_policy="record_only",
+        identities={"baseline": {"kernel_name": "A", "runner": ["/fake/app"]}},
+    )
     changed = copy.deepcopy(plan["device_binding"])
     changed["physical_device"] = 5
     monkeypatch.setattr(devices, "probe", lambda *a: changed)
-    monkeypatch.setattr(backend.subprocess, "run", lambda *a, **k: pytest.fail("must not launch"))
+    monkeypatch.setattr(
+        report_common.subprocess, "run", lambda *a, **k: pytest.fail("must not launch")
+    )
     with pytest.raises(ValueError, match="mapping changed"):
         backend.collect_attempt(plan, plan["identities"]["baseline"], {}, tmp_path)
     assert not (tmp_path / "output").exists()
@@ -183,10 +228,15 @@ def test_live_mapping_change_prevents_profiler_start(tmp_path, monkeypatch):
 
 def test_application_replay_is_rejected_before_device_probe(tmp_path, monkeypatch):
     from msopprof_fixture import fake_tool
+
     tool = fake_tool(tmp_path)
-    monkeypatch.setattr(devices, "probe", lambda *a: pytest.fail("unsupported mode must not probe"))
+    monkeypatch.setattr(
+        devices, "probe", lambda *a: pytest.fail("unsupported mode must not probe")
+    )
     with pytest.raises(ValueError, match="application replay"):
-        backend.prepare({"tool": str(tool), "application_device": 0, "replay_mode": "application"})
+        backend.prepare(
+            {"tool": str(tool), "application_device": 0, "replay_mode": "application"}
+        )
     plan = bare_plan(backend.PROTOCOL)
     plan.update(frequency_policy="record_only", identities={})
     plan["protocol"]["replay_mode"] = "application"

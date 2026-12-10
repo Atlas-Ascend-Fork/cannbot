@@ -58,17 +58,15 @@ def test_one_or_multiple_guided_tools_need_no_measurement_adapter(
 def test_default_registry_has_only_active_children(monkeypatch):
     assert set(report_contract._TOOLS) == {"msopprof", "msprof"}
     assert set(report_contract._BACKENDS) == {"msopprof", "msprof"}
-    monkeypatch.setattr("shutil.which", lambda name: pytest.fail("inactive providers must not probe tools"))
+    monkeypatch.setattr(
+        "shutil.which",
+        lambda name: pytest.fail("inactive providers must not probe tools"),
+    )
     with pytest.raises(ValueError, match="inactive"):
         report_contract.backend({"provider": "npu-compute"})
 
 
-def test_mother_keeps_distinct_protocols_and_carries_optimization_analysis(
-    tmp_path, monkeypatch
-):
-    configure_guided_tools(tmp_path, monkeypatch)
-    monkeypatch.setitem(report_contract._BACKENDS, "second", "external")
-    monkeypatch.setitem(report_contract._MODULES, "external", SimpleNamespace(validate_report=lambda report: None))
+def specialist_reports(tmp_path):
     raw = tmp_path / "raw.csv"
     raw.write_text("fixture")
     reports = []
@@ -80,7 +78,9 @@ def test_mother_keeps_distinct_protocols_and_carries_optimization_analysis(
                     "provider": name,
                     "case_id": "case",
                     "status": "diagnostic_valid",
-                    "collection_root": {"device": str(raw.parent)} if index == 0 else str(tmp_path),
+                    "collection_root": {"device": str(raw.parent)}
+                    if index == 0
+                    else str(tmp_path),
                     "identity": {"input": "same"},
                     "protocol": {"boundary": "kernel" if index == 0 else "application"},
                     "measurements": [
@@ -97,6 +97,21 @@ def test_mother_keeps_distinct_protocols_and_carries_optimization_analysis(
             )
         )
         reports.append(path)
+    return reports
+
+
+def test_mother_keeps_distinct_protocols_and_carries_optimization_analysis(
+    tmp_path, monkeypatch
+):
+    configure_guided_tools(tmp_path, monkeypatch)
+    adapter = SimpleNamespace(validate_report=lambda report: None)
+    monkeypatch.setattr(
+        report_contract,
+        "report_adapter",
+        lambda name: adapter if name == "second" else None,
+    )
+    reports = specialist_reports(tmp_path)
+    raw = tmp_path / "raw.csv"
     analysis = {
         "findings": ["两套计时边界不同，分别展示"],
         "recommendations": [
@@ -108,7 +123,10 @@ def test_mother_keeps_distinct_protocols_and_carries_optimization_analysis(
         ],
     }
     result = profile_report.consolidate(reports, tmp_path, analysis)
-    assert [child["validation"] for child in result["children"]] == ["receipts_only", "raw_verified"]
+    assert [child["validation"] for child in result["children"]] == [
+        "receipts_only",
+        "raw_verified",
+    ]
     assert len(result["measurements"]) == 2 and "total_us" not in result
     assert result["recommendations"] == analysis["recommendations"]
     assert (
@@ -137,8 +155,15 @@ def test_consolidation_hashes_the_bytes_it_parses(tmp_path, monkeypatch):
     configure_guided_tools(tmp_path, monkeypatch)
     source, replacement = tmp_path / "child.json", tmp_path / "replacement"
     for path, duration in ((source, 1), (replacement, 2)):
-        path.write_text(json.dumps({"provider": "first", "status": "valid",
-                                    "measurements": [{"duration_us": duration}]}))
+        path.write_text(
+            json.dumps(
+                {
+                    "provider": "first",
+                    "status": "valid",
+                    "measurements": [{"duration_us": duration}],
+                }
+            )
+        )
     before = hashlib.sha256(source.read_bytes()).hexdigest()
     original_open = Path.open
 
@@ -156,7 +181,9 @@ def test_consolidation_hashes_the_bytes_it_parses(tmp_path, monkeypatch):
     assert result["measurements"][0]["duration_us"] == 1
 
 
-@pytest.mark.skipif(not hasattr(signal, "SIGXFSZ"), reason="requires POSIX file size limits")
+@pytest.mark.skipif(
+    not hasattr(signal, "SIGXFSZ"), reason="requires POSIX file size limits"
+)
 def test_killed_report_writer_never_publishes_truncated_data(tmp_path):
     program = """
 import resource, signal, sys
@@ -167,8 +194,10 @@ resource.setrlimit(resource.RLIMIT_FSIZE, (4096, 4096))
 signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
 write_report_files(Path(sys.argv[1]), {"payload": "x" * 65536}, ["complete Markdown"])
 """
-    process = subprocess.run([sys.executable, "-B", "-c", program, str(tmp_path)],
-                             cwd=Path(profile_report.__file__).parent)
+    process = subprocess.run(
+        [sys.executable, "-B", "-c", program, str(tmp_path)],
+        cwd=Path(profile_report.__file__).parent,
+    )
     assert process.returncode == -signal.SIGXFSZ
     assert not (tmp_path / "profile-report.json").exists()
     assert not (tmp_path / "性能分析报告.md").exists()
@@ -186,15 +215,24 @@ check_receipt(item)
 check_receipt(json.loads(sys.argv[2]))
 print(json.dumps([data, item]))
 """
-    result = subprocess.check_output([sys.executable, "-B", "-c", program, str(source),
-                                      json.dumps(receipt(source))], cwd=Path(profile_report.__file__).parent,
-                                     env={**os.environ, "LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"})
+    result = subprocess.check_output(
+        [sys.executable, "-B", "-c", program, str(source), json.dumps(receipt(source))],
+        cwd=Path(profile_report.__file__).parent,
+        env={
+            **os.environ,
+            "LC_ALL": "C",
+            "PYTHONUTF8": "0",
+            "PYTHONCOERCECLOCALE": "0",
+        },
+    )
     data, item = json.loads(result)
     assert data == {"note": "原件"}
     assert check_receipt(item) == receipt(source)
 
 
-@pytest.mark.skipif(sys.platform not in ("linux", "darwin"), reason="POSIX exclusive publish paths")
+@pytest.mark.skipif(
+    sys.platform not in ("linux", "darwin"), reason="POSIX exclusive publish paths"
+)
 @pytest.mark.parametrize("allow_links", [True, False])
 def test_concurrent_replacement_is_preserved(tmp_path, monkeypatch, allow_links):
     link = os.link
@@ -234,3 +272,33 @@ def test_receipt_uses_canonical_file_with_or_without_procfs(tmp_path, monkeypatc
 
     monkeypatch.setattr(os, "readlink", without_procfs)
     assert receipt(link) == expected
+
+
+@pytest.mark.parametrize(
+    ("measurement", "provider"),
+    [
+        ("kernel_timing", "msopprof"),
+        ("invocation_timing", "msprof"),
+    ],
+)
+def test_prepare_routes_measurement_without_tool_context(
+    monkeypatch, measurement, provider
+):
+    captured = []
+
+    def prepare(data):
+        captured.append(data)
+        return {"report_context": {}}
+
+    monkeypatch.setattr(
+        report_contract, "backend", lambda _: SimpleNamespace(prepare=prepare)
+    )
+    result = report_contract.prepare(
+        {"measurement": measurement, "application_device": 0}
+    )
+    assert result["provider"] == provider
+    assert captured == [{"application_device": 0}]
+    with pytest.raises(ValueError, match="either"):
+        report_contract.prepare({"measurement": measurement, "tools": [provider]})
+    with pytest.raises(ValueError, match="configured tool"):
+        report_contract.prepare({"measurement": "unsupported"})

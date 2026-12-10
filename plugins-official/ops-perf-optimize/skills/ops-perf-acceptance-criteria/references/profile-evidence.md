@@ -1,6 +1,6 @@
 # 报告采集与性能证据
 
-工作流管理身份、采样与验收，测量通过 `ops-profiling-report` 的 [调用契约](../../ops-profiling-report/references/caller-contract.md) 执行。先取得测量绑定，再冻结计划。
+工作流管理身份、采样与验收，测量通过 `ops-profiling-report` 的 [调用契约](../../ops-profiling-report/references/caller-contract.md) 执行。按测量目的请求绑定（context 的 `measurement` 取 `kernel_timing` 或 `invocation_timing`），收到绑定后再冻结计划。
 
 ## 策略
 

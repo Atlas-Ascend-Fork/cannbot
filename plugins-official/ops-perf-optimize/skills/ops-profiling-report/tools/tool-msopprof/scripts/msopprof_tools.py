@@ -24,7 +24,14 @@ import sys
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
-from report_common import check_report_output, kernel_overview, receipt, write_report_files
+from report_common import (
+    measurements as measurements,
+    add_brief_option,
+    check_report_output,
+    kernel_overview,
+    receipt,
+    write_report_files,
+)
 
 
 def find_tool(requested=None):
@@ -54,12 +61,24 @@ def find_tool(requested=None):
 
 
 def capabilities(prefix):
-    help_run = subprocess.run([*prefix, "--help"], capture_output=True, text=True, errors="replace", timeout=30)
+    help_run = subprocess.run(
+        [*prefix, "--help"],
+        capture_output=True,
+        text=True,
+        errors="replace",
+        timeout=30,
+    )
     help_text = help_run.stdout + help_run.stderr
     if help_run.returncode:
         raise ValueError("msopprof --help failed: " + help_text)
     try:
-        run = subprocess.run([*prefix, "--version"], capture_output=True, text=True, errors="replace", timeout=3)
+        run = subprocess.run(
+            [*prefix, "--version"],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=3,
+        )
         version = {"returncode": run.returncode, "text": run.stdout + run.stderr}
     except (OSError, subprocess.TimeoutExpired) as error:
         version = {"returncode": None, "text": str(error)}
@@ -155,6 +174,24 @@ def number(value, integer=False):
     return int(result) if integer else result
 
 
+def analysis_blocks(log):
+    header = re.compile(
+        r"^\[INFO\]\s+Start analyze kernel on device: device(\d+), "
+        r"kernel: (.+?), name is: .+$",
+        re.MULTILINE,
+    )
+    blocks = list(header.finditer(log))
+    for index, block in enumerate(blocks):
+        end = blocks[index + 1].start() if index + 1 < len(blocks) else len(log)
+        start = block.end()
+        pairs = re.findall(
+            r"^\s*(Op Name|Device Id|Pid|Task Duration\(us\)|Block Dim):[^\S\n]*(.*?)\s*$",
+            log[start:end],
+            re.MULTILINE,
+        )
+        yield block[2], int(block[1]), pairs
+
+
 def inspect_collection(
     root, op_names=None, device=None, basic_info=None, include_data=False
 ):
@@ -191,8 +228,14 @@ def inspect_collection(
                 or (is_basic and chosen is None and not op_names)
             )
             if is_basic and chosen is None and op_names:
-                selected = (fields.count("Op Name") != 1 or not rows
-                            or any(not row.get("Op Name") or row["Op Name"] in op_names for row in rows))
+                selected = (
+                    fields.count("Op Name") != 1
+                    or not rows
+                    or any(
+                        not row.get("Op Name") or row["Op Name"] in op_names
+                        for row in rows
+                    )
+                )
             if selected:
                 raise ValueError(str(error)) from error
             warnings.append({"path": str(path), "reason": str(error)})
@@ -265,19 +308,14 @@ def build_report(
         if not basic_info and not root.is_file():
             raise ValueError("--line needs a single CSV or --basic-info")
         data["records"] = [r for r in data["records"] if r["line"] == line]
-        if len(data["records"]) != 1 or set(op_names or []) - {data["records"][0]["op_name"]}:
+        if len(data["records"]) != 1 or set(op_names or []) - {
+            data["records"][0]["op_name"]
+        }:
             raise ValueError("selected CSV line does not match the requested launch")
     result = report_from_data(data, case_id, identity, protocol, conditions)
     if publish:
         write_report(result, out)
     return result
-
-
-def measurements(records, binding=None):
-    return [{"kernel": r["op_name"], "device": r["device_id"], "pid": r["pid"],
-             "duration_us": r["duration_us"], "evidence": r["source"], "line": r["line"],
-             **({"application_device": binding["application_device"], "physical_device": binding["physical_device"],
-                 "device_namespace": "physical"} if binding else {})} for r in records]
 
 
 def report_from_data(data, case_id, identity, protocol, conditions, binding=None):
@@ -389,18 +427,23 @@ def main():
     report.add_argument("--case-id", help="Case label for an unbound diagnostic report")
     report.add_argument("--op-name", action="append")
     report.add_argument("--basic-info", type=Path)
-    report.add_argument("--line", type=int, help="select one raw CSV record in a diagnostic report")
+    report.add_argument(
+        "--line", type=int, help="select one raw CSV record in a diagnostic report"
+    )
     report.add_argument("--device", type=int)
     report.add_argument("--protocol", type=Path)
     report.add_argument("--identity", type=Path)
-    report.add_argument("--plan", type=Path, help="Frozen plan for a device-bound report")
-    report.add_argument("--attempt", type=Path, help="Validated attempt belonging to --plan")
+    report.add_argument(
+        "--plan", type=Path, help="Frozen plan for a device-bound report"
+    )
+    report.add_argument(
+        "--attempt", type=Path, help="Validated attempt belonging to --plan"
+    )
     report.add_argument(
         "--conditions", type=Path, help="recorded warmup/L2/ownership evidence"
     )
     report.add_argument("--out", type=Path, required=True)
-    for action in (inspect, report):
-        action.add_argument("--brief", action="store_true", help="show names, counts and device time on stdout")
+    add_brief_option(inspect, report)
     args = parser.parse_args()
     try:
         if args.action == "env":
@@ -442,18 +485,31 @@ def main():
                         args.line,
                     )
                 ):
-                    raise ValueError("bound reports take identity, selection and protocol from the plan")
+                    raise ValueError(
+                        "bound reports take identity, selection and protocol from the plan"
+                    )
                 import report_contract
+
                 adapter = report_contract.backend({"provider": "msopprof"})
                 attempt = json.loads(args.attempt.read_text())
                 if args.root.resolve() != adapter.output_path(attempt):
                     raise ValueError("report root differs from the bound capture")
-                result = adapter.build_bound_report(args.plan, args.attempt, args.out,
-                    conditions=json.loads(args.conditions.read_text()) if args.conditions else None)
+                result = adapter.build_bound_report(
+                    args.plan,
+                    args.attempt,
+                    args.out,
+                    conditions=json.loads(args.conditions.read_text())
+                    if args.conditions
+                    else None,
+                )
             else:
                 if not args.case_id:
-                    raise ValueError("--case-id is required for an unbound diagnostic report")
-                protocol = json.loads(args.protocol.read_text()) if args.protocol else None
+                    raise ValueError(
+                        "--case-id is required for an unbound diagnostic report"
+                    )
+                protocol = (
+                    json.loads(args.protocol.read_text()) if args.protocol else None
+                )
                 if protocol and "protocol" in protocol:
                     protocol = protocol["protocol"]
                 result = build_report(
@@ -466,10 +522,13 @@ def main():
                         json.loads(args.identity.read_text()) if args.identity else None
                     ),
                     conditions=(
-                        json.loads(args.conditions.read_text()) if args.conditions else None
+                        json.loads(args.conditions.read_text())
+                        if args.conditions
+                        else None
                     ),
                     basic_info=args.basic_info,
-                    device=args.device, line=args.line,
+                    device=args.device,
+                    line=args.line,
                 )
         else:
             result = inspect_collection(
@@ -479,8 +538,14 @@ def main():
             with args.out.open("x") as stream:
                 json.dump(result, stream, ensure_ascii=False, indent=2, allow_nan=False)
         brief = getattr(args, "brief", False)
-        print(json.dumps(kernel_overview(result) if brief else result, ensure_ascii=False,
-                         indent=None if brief else 2, allow_nan=False))
+        print(
+            json.dumps(
+                kernel_overview(result) if brief else result,
+                ensure_ascii=False,
+                indent=None if brief else 2,
+                allow_nan=False,
+            )
+        )
         return 0
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         print(

@@ -15,7 +15,7 @@
 
 ## 2. runner/harness 规则
 
-- **注册输入**：runner 通过注册入口执行（aclnn / 框架注册入口），不直接 launch kernel；一般算子补持久 `msprof application` runner；MC²/多 rank 加载 `ascendc-mc2-best-practice` 并沿用 `msprof op` harness。
+- **注册输入**：runner 通过注册入口执行（aclnn / 框架注册入口），不直接 launch kernel；提供可复现一次目标调用的 runner；MC²/多 rank 加载 `ascendc-mc2-best-practice`，保留原通信拓扑与多进程入口。采集配置交给 `ops-profiling-report`。
 - **直调输入**：保留原 host launch、参数打包、workspace、stream 和 kernel 入口，不套注册工程、不更换 launch ABI；已有独立 demo 可复制为 harness 并验证。
 - harness 不得修改 kernel、Tiling、launch ABI 或功能入口；只做工程接线适配，逐项记录必要差异。
 
@@ -26,7 +26,7 @@
 1. **注册输入**：脚手架取自目标机本次 CANN 安装的自带模板（两套家族：`tools/op_project_templates/ascendc/customize/`（cmake/config.cmake + opbuild + presets）与 `tools/new_op_project_template/custom_op/`（`find_package(ASC)` + `npu_op_*`）），先只读探测确认家族再实例化；不得沿用旧文档参数或编造命令。
 2. **直调输入**：现场搭建最小可运行 harness，保留原 launch ABI。
 3. **staging 衔接规则（A1 硬约束）**：骨架/harness 消费的算子源**来自 git worktree**；构建期生成的 staging 副本（骨架要求的目录重排、拷贝等）是**构建派生产物**，记录来源 commit，**禁止在 staging 区直接修改代码**——发现任何修改需求必须回到 worktree 实施后重建。staging 信息记入 workspace-manifest 的 `build.staging` 字段。
-4. msprof application 持久 runner、TTK 环境校验与 CSV 转换统一加载 TTK 标准 skill（`ttk-how-run-test` / `ttk-how-write-case` / `ttk-how-write-plugin`）。**TTK 必须从 TTK 安装根目录运行**（`cd /path/to/ops-test-kit && python3 -m ttk ...`）：warmup kernel 编译产物写入 CWD 相对 `kernel_meta/`，而校验读 TTK 根的 `kernel_meta/`，从其他目录运行必然报 `Compile warmup kernel failed`。用绝对路径引用用例 CSV 和输出文件。
+4. 采用 TTK runner 时，环境校验与 CSV 转换统一加载 TTK 标准 skill（`ttk-how-run-test` / `ttk-how-write-case` / `ttk-how-write-plugin`）。**TTK 必须从 TTK 安装根目录运行**（`cd /path/to/ops-test-kit && python3 -m ttk ...`）：warmup kernel 编译产物写入 CWD 相对 `kernel_meta/`，而校验读 TTK 根的 `kernel_meta/`，从其他目录运行必然报 `Compile warmup kernel failed`。用绝对路径引用用例 CSV 和输出文件。
 
 ## 3.5 构建执行纪律与解释器绑定
 

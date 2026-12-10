@@ -3,12 +3,14 @@
     {
       "id": "msopprof",
       "guide": "tools/tool-msopprof/TOOL.md",
-      "adapter": "tools/tool-msopprof/scripts/adapter.py"
+      "adapter": "tools/tool-msopprof/scripts/adapter.py",
+      "measurement": "kernel_timing"
     },
     {
       "id": "msprof",
       "guide": "tools/tool-msprof/TOOL.md",
-      "adapter": "tools/tool-msprof/scripts/adapter.py"
+      "adapter": "tools/tool-msprof/scripts/adapter.py",
+      "measurement": "invocation_timing"
     }
   ]
 }

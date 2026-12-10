@@ -9,78 +9,161 @@
 # -----------------------------------------------------------------------------------------------------------
 
 """Profiling captures integrated with workflow reuse and preflight recovery."""
+
 import copy
 import json
 from pathlib import Path
 import sys
 import pytest
+import report_common
 from msopprof_fixture import backend, captured
 
 
-def test_candidate_sample_reuse_is_validated_against_its_original_plan(tmp_path, monkeypatch):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/ops-perf-optimize-workflow/scripts"))
-    import collect_profile
-    previous, identity, attempt, _ = captured(tmp_path, monkeypatch, variant="candidate")
-    previous.update(kind="profile_median_v1", soc="Ascend950", snapshot={}, precision_policy={}, samples_per_variant=1)
+sys.path.insert(
+    0,
+    str(
+        Path(__file__).resolve().parents[1]
+        / "skills/ops-perf-optimize-workflow/scripts"
+    ),
+)
+import collect_profile
+
+
+def previous_collection(tmp_path, plan, variant, name):
+    plan.update(
+        kind="profile_median_v1",
+        soc="Ascend950",
+        snapshot={},
+        precision_policy={},
+        samples_per_variant=1,
+    )
     previous_path = tmp_path / "previous.json"
-    previous_path.write_text(json.dumps(previous))
-    collection = {"schema_version": 1, "kind": previous["kind"], "plan": backend.receipt(previous_path),
-                  "samples": [{"variant": "candidate", "sample_index": 0,
-                               "attempts": [backend.receipt(tmp_path / "attempt.json")]}]}
-    collection_path = tmp_path / "collection.json"
+    previous_path.write_text(json.dumps(plan))
+    collection = {
+        "schema_version": 1,
+        "kind": plan["kind"],
+        "plan": backend.receipt(previous_path),
+        "samples": [
+            {
+                "variant": variant,
+                "sample_index": 0,
+                "attempts": [backend.receipt(tmp_path / "attempt.json")],
+            }
+        ],
+    }
+    collection_path = tmp_path / name
     collection_path.write_text(json.dumps(collection))
+    return collection_path
+
+
+def test_candidate_sample_reuse_is_validated_against_its_original_plan(
+    tmp_path, monkeypatch
+):
+    previous, identity, attempt, _ = captured(
+        tmp_path, monkeypatch, variant="candidate"
+    )
+    collection_path = previous_collection(
+        tmp_path, previous, "candidate", "collection.json"
+    )
     current = copy.deepcopy(previous)
-    current["identities"] = {"baseline": identity, "candidate": dict(identity, runner=["/new/candidate"])}
-    current["reuse"] = {"baseline": {"variant": "candidate", "collection": backend.receipt(collection_path)}}
-    monkeypatch.setattr(backend.subprocess, "run", lambda *a, **k: pytest.fail("reuse must not start a process"))
+    current["identities"] = {
+        "baseline": identity,
+        "candidate": dict(identity, runner=["/new/candidate"]),
+    }
+    current["reuse"] = {
+        "baseline": {
+            "variant": "candidate",
+            "collection": backend.receipt(collection_path),
+        }
+    }
+    monkeypatch.setattr(
+        report_common.subprocess,
+        "run",
+        lambda *a, **k: pytest.fail("reuse must not start a process"),
+    )
     samples = collect_profile.reused_samples(current)
     assert samples["baseline", 0][1] == 5
     # Reuse again after the original candidate became the next round's baseline.
     round2 = tmp_path / "round2.json"
     round2.write_text(json.dumps(current))
     collection2 = tmp_path / "collection2.json"
-    collection2.write_text(json.dumps({"schema_version": 1, "kind": current["kind"],
-        "plan": backend.receipt(round2), "samples": [{"variant": "baseline", "sample_index": 0,
-        **samples["baseline", 0][0]}]}))
+    collection2.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "kind": current["kind"],
+                "plan": backend.receipt(round2),
+                "samples": [
+                    {
+                        "variant": "baseline",
+                        "sample_index": 0,
+                        **samples["baseline", 0][0],
+                    }
+                ],
+            }
+        )
+    )
     third = copy.deepcopy(current)
     third["identities"]["candidate"]["runner"] = ["/third/candidate"]
-    third["reuse"] = {"baseline": {"variant": "baseline", "collection": backend.receipt(collection2)}}
+    third["reuse"] = {
+        "baseline": {"variant": "baseline", "collection": backend.receipt(collection2)}
+    }
     assert collect_profile.reused_samples(third)["baseline", 0][1] == 5
     assert json.loads((tmp_path / "attempt.json").read_text())["variant"] == "candidate"
 
 
-def test_reuse_rejects_wrong_side_with_same_runner_but_different_execution_identity(tmp_path, monkeypatch):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/ops-perf-optimize-workflow/scripts"))
-    import collect_profile
-    previous, candidate, attempt, _ = captured(tmp_path, monkeypatch, variant="candidate")
-    baseline = dict(candidate, cwd=str(tmp_path / "another-source"), execution_identity={"source": "different"})
+def test_reuse_rejects_wrong_side_with_same_runner_but_different_execution_identity(
+    tmp_path, monkeypatch
+):
+    previous, candidate, attempt, _ = captured(
+        tmp_path, monkeypatch, variant="candidate"
+    )
+    baseline = dict(
+        candidate,
+        cwd=str(tmp_path / "another-source"),
+        execution_identity={"source": "different"},
+    )
     previous["identities"]["baseline"] = baseline
-    previous.update(kind="profile_median_v1", soc="Ascend950", snapshot={}, precision_policy={}, samples_per_variant=1)
-    previous_path = tmp_path / "previous.json"
-    previous_path.write_text(json.dumps(previous))
-    collection_path = tmp_path / "mislabelled-collection.json"
-    collection_path.write_text(json.dumps({"schema_version": 1, "kind": previous["kind"],
-        "plan": backend.receipt(previous_path), "samples": [{"variant": "baseline", "sample_index": 0,
-        "attempts": [backend.receipt(tmp_path / "attempt.json")]}]}))
+    collection_path = previous_collection(
+        tmp_path, previous, "baseline", "mislabelled-collection.json"
+    )
     current = copy.deepcopy(previous)
-    current["reuse"] = {"baseline": {"variant": "baseline", "collection": backend.receipt(collection_path)}}
-    monkeypatch.setattr(backend.subprocess, "run", lambda *a, **k: pytest.fail("reuse must not launch"))
+    current["reuse"] = {
+        "baseline": {
+            "variant": "baseline",
+            "collection": backend.receipt(collection_path),
+        }
+    }
+    monkeypatch.setattr(
+        report_common.subprocess,
+        "run",
+        lambda *a, **k: pytest.fail("reuse must not launch"),
+    )
     with pytest.raises(ValueError, match="comparison identity changed"):
         collect_profile.reused_samples(current)
 
 
 @pytest.mark.parametrize("partial", [False, True])
-def test_preflight_failure_removes_only_an_empty_attempt_directory(tmp_path, monkeypatch, partial):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/ops-perf-optimize-workflow/scripts"))
-    import collect_profile
+def test_preflight_failure_removes_only_an_empty_attempt_directory(
+    tmp_path, monkeypatch, partial
+):
     plan_path = tmp_path / "plan.json"
     plan_path.write_text("{}")
     registration = tmp_path / "registration.json"
     registration.write_text(
-        json.dumps({"artifacts": [backend.receipt(plan_path)], "issued_at": "2000-01-01T00:00:00Z"})
+        json.dumps(
+            {
+                "artifacts": [backend.receipt(plan_path)],
+                "issued_at": "2000-01-01T00:00:00Z",
+            }
+        )
     )
-    plan = {"environment": {}, "tool": backend.receipt(plan_path), "identities": {"baseline": {}},
-            "order": [{"variant": "baseline", "slot": 0, "sample_index": 0}]}
+    plan = {
+        "environment": {},
+        "tool": backend.receipt(plan_path),
+        "identities": {"baseline": {}},
+        "order": [{"variant": "baseline", "slot": 0, "sample_index": 0}],
+    }
     monkeypatch.setattr(collect_profile, "validate_plan", lambda *a: (plan, {}))
     monkeypatch.setattr(collect_profile, "reused_samples", lambda *a: {})
 
@@ -88,6 +171,7 @@ def test_preflight_failure_removes_only_an_empty_attempt_directory(tmp_path, mon
         if partial:
             (directory / "run.log").write_text("retain partial evidence")
         raise ValueError("device probe unavailable")
+
     monkeypatch.setattr(collect_profile.report_contract, "collect_attempt", fail)
     out = tmp_path / "collection"
     with pytest.raises(ValueError, match="probe unavailable"):

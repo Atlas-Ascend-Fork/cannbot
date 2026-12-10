@@ -6,6 +6,8 @@
 
 `report_contract.py --prepare` 返回单个工具绑定或 `bindings`，不是完整采样 plan。多个工具的 context 可用 `per_tool` 区分；未接入项不读取指导、不导入适配器。自动独立采样由调用方按已有[采集 plan schema](../../ops-perf-acceptance-criteria/references/profile-evidence.md#plan-schema-1)补齐身份、输入、设备/频率与采样安排。仅命令或 trace 诊断按子工具指导执行，不要求正式统计计划。
 
+正式计时调用方在 context 中指定 `measurement`：`kernel_timing` 请求预热、清 L2 的逐 kernel 计时；`invocation_timing` 请求整次自然调用计时。准备器按注册表返回对应绑定，比较双方沿用同一协议。
+
 context 的 `tools` 选择已注册工具，例如 `{"tools":["msprof"],"application_device":0}`；省略则准备全部注册项。每版目标信息由工具解释：msopprof 使用 `report_op_name`（旧计划兼容 `kernel_name`）/ 可选 `occurrence`，msprof 使用 `kernels` 列表，见各自工具指导。
 
 自动测量适配器是可选接口：

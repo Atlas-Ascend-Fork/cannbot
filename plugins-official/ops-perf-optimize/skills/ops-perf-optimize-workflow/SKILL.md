@@ -1,6 +1,6 @@
 ---
 name: ops-perf-optimize-workflow
-description: AscendC / CANNBot-DSL 算子性能优化的五阶段主编排入口。仅当用户明确要求对某个具体 AscendC 算子或代码目录，以及 CANNBot-DSL 网络 case 执行性能优化/性能调优时使用；一般咨询、cases.csv 解读、msprof/profiling 报告、加速比分析、精度排障和普通检视不触发。负责请求接入、派发、门禁复核、循环、恢复和持续报告。
+description: AscendC / CANNBot-DSL 算子性能优化的五阶段主编排入口。仅当用户明确要求对某个具体 AscendC 算子或代码目录，以及 CANNBot-DSL 网络 case 执行性能优化/性能调优时使用；一般咨询、cases.csv 解读、profiling 报告、加速比分析、精度排障和普通检视不触发。负责请求接入、派发、门禁复核、循环、恢复和持续报告。
 ---
 
 # 算子性能优化主编排

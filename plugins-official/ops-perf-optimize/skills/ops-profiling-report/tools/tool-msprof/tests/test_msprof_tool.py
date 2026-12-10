@@ -46,15 +46,26 @@ def capture(tmp_path, monkeypatch, physical=4):
     monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", str(physical))
     tool = fake_tool(tmp_path)
     plan = report_contract.prepare({"tools": ["msprof"], "tool": str(tool)})
-    identity = {"runner": ["/unused/app", "baseline"], "cwd": str(tmp_path),
-                "kernels": [{"name": NAMES[0], "occurrence": 0}, {"name": NAMES[1]},
-                            {"name": NAMES[2]}, {"name": NAMES[0], "occurrence": 1}]}
+    identity = {
+        "runner": ["/unused/app", "baseline"],
+        "cwd": str(tmp_path),
+        "kernels": [
+            {"name": NAMES[0], "occurrence": 0},
+            {"name": NAMES[1]},
+            {"name": NAMES[2]},
+            {"name": NAMES[0], "occurrence": 1},
+        ],
+    }
     plan.update(identities={"baseline": identity}, effect_case_id="case")
     bind_plan(plan, physical=physical)
-    monkeypatch.setattr(backend.device_context, "probe", lambda *a: plan["device_binding"])
+    monkeypatch.setattr(
+        backend.device_context, "probe", lambda *a: plan["device_binding"]
+    )
     directory = tmp_path / "capture"
     directory.mkdir()
-    attempt = backend.collect_attempt(plan, identity, {"variant": "baseline", "slot": 0, "sample_index": 0}, directory)
+    attempt = backend.collect_attempt(
+        plan, identity, {"variant": "baseline", "slot": 0, "sample_index": 0}, directory
+    )
     assert attempt["status"] == "valid", attempt
     plan_path, attempt_path = tmp_path / "plan.json", tmp_path / "attempt.json"
     plan_path.write_text(json.dumps(plan))
@@ -85,8 +96,13 @@ def test_host_pid_must_be_an_integer(tmp_path):
 
 def test_explicit_l2_metric_option_is_supported(tmp_path):
     found = tools.capabilities(str(fake_tool(tmp_path)))
-    argv = tools.build_command(found["tool"]["path"], ["/app"], tmp_path / "output",
-                               ["--l2=on"], found["options"])
+    argv = tools.build_command(
+        found["tool"]["path"],
+        ["/app"],
+        tmp_path / "output",
+        ["--l2=on"],
+        found["options"],
+    )
     assert "--l2=on" in argv
 
 
@@ -102,17 +118,30 @@ def test_capture_recovery_and_mother_report(tmp_path, monkeypatch, physical):
     screened = backend.validate_screening(report)
     assert screened["duration_us"] == 18.478 and screened["frequency_mhz"] is None
     assert any(Path(r["path"]).name == "info.json" for r in screened["dependencies"])
-    combined = profile_report.consolidate([tmp_path / "report/profile-report.json"], tmp_path / "combined")
+    combined = profile_report.consolidate(
+        [tmp_path / "report/profile-report.json"], tmp_path / "combined"
+    )
     assert combined["invocations"][0]["duration_us"] == 18.478
-    assert not any("warmup" in item or "l2_cache" in item for item in combined["limitations"])
-    monkeypatch.setattr(report_common.subprocess, "run", lambda *a, **k: pytest.fail("recovery must stay offline"))
+    assert not any(
+        "warmup" in item or "l2_cache" in item for item in combined["limitations"]
+    )
+    monkeypatch.setattr(
+        report_common.subprocess,
+        "run",
+        lambda *a, **k: pytest.fail("recovery must stay offline"),
+    )
     recovery = tmp_path / "recovery"
     recovery.mkdir()
-    recovered = backend.recover_attempt(plan, identity, dict(attempt, status="needs_review"), recovery)
+    recovered = backend.recover_attempt(
+        plan, identity, dict(attempt, status="needs_review"), recovery
+    )
     assert recovered["status"] == "valid" and "tool_elapsed_seconds" not in recovered
 
 
-@pytest.mark.parametrize("field", ["identity", "case_id", "protocol", "invocation", "records", "measurements"])
+@pytest.mark.parametrize(
+    "field",
+    ["identity", "case_id", "protocol", "invocation", "records", "measurements"],
+)
 def test_report_cannot_change_bound_selection_or_total(tmp_path, monkeypatch, field):
     _, _, _, report = capture(tmp_path, monkeypatch)
     forged = copy.deepcopy(report)
@@ -128,7 +157,9 @@ def test_report_cannot_change_bound_selection_or_total(tmp_path, monkeypatch, fi
         backend.validate_screening(forged)
 
 
-@pytest.mark.parametrize("changed", ["device", "pid", "duration", "timestamp", "summary", "binding"])
+@pytest.mark.parametrize(
+    "changed", ["device", "pid", "duration", "timestamp", "summary", "binding"]
+)
 def test_raw_tampering_rejected_by_recovery(tmp_path, monkeypatch, changed):
     plan, identity, attempt, report = capture(tmp_path, monkeypatch)
     if changed in ("device", "duration", "timestamp"):
@@ -137,7 +168,11 @@ def test_raw_tampering_rejected_by_recovery(tmp_path, monkeypatch, changed):
             reader = csv.DictReader(f)
             fields = reader.fieldnames
             rows = list(reader)
-        column = {"device": "Device_id", "duration": "Task Duration(us)", "timestamp": "Task Start Time(us)"}[changed]
+        column = {
+            "device": "Device_id",
+            "duration": "Task Duration(us)",
+            "timestamp": "Task Start Time(us)",
+        }[changed]
         rows[0][column] = "N/A" if changed == "timestamp" else "0"
         with path.open("w", newline="") as f:
             writer = csv.DictWriter(f, fields)
@@ -156,18 +191,26 @@ def test_raw_tampering_rejected_by_recovery(tmp_path, monkeypatch, changed):
         (tmp_path / "plan.json").write_text(json.dumps(plan))
     with pytest.raises(ValueError):
         backend.validate_report(report)
-    if changed != "summary":  # recovery reconstructs derived summaries from intact originals
+    if (
+        changed != "summary"
+    ):  # recovery reconstructs derived summaries from intact originals
         folder = tmp_path / "recovery"
         folder.mkdir()
-        assert backend.recover_attempt(plan, identity, attempt, folder)["status"] == "needs_review"
+        assert (
+            backend.recover_attempt(plan, identity, attempt, folder)["status"]
+            == "needs_review"
+        )
 
 
 def test_ambiguous_missing_or_reused_launch_cannot_be_summed(tmp_path, monkeypatch):
     plan, identity, attempt, _ = capture(tmp_path, monkeypatch)
     data = json.loads(Path(attempt["import_log"]["path"]).read_text())
-    for kernels in ([{"name": NAMES[0]}], [{"name": "missing"}],
-                    [{"name": NAMES[0], "occurrence": 0}] * 2,
-                    [{"name": NAMES[0], "occurrence": 9}]):
+    for kernels in (
+        [{"name": NAMES[0]}],
+        [{"name": "missing"}],
+        [{"name": NAMES[0], "occurrence": 0}] * 2,
+        [{"name": NAMES[0], "occurrence": 9}],
+    ):
         with pytest.raises(ValueError):
             tools.select_records(data, {"kernels": kernels})
 
@@ -201,7 +244,9 @@ def test_brief_runtime_names_and_all_launches(tmp_path):
     )
 
     def cli(*args):
-        return json.loads(subprocess.check_output([sys.executable, tools.__file__, *args]))
+        return json.loads(
+            subprocess.check_output([sys.executable, tools.__file__, *args])
+        )
 
     full = cli("inspect", root)
     saved = tmp_path / "inspect.json"
@@ -214,7 +259,10 @@ def test_brief_runtime_names_and_all_launches(tmp_path):
     assert groups[NAMES[0]]["runtime_names"]["AddKernel"]["launches"] == 2
     assert all("runtime_names" not in groups[name] for name in NAMES[1:])
     timeline.unlink()
-    assert all("runtime_names" not in group for group in cli("inspect", root, "--brief")["kernels"])
+    assert all(
+        "runtime_names" not in group
+        for group in cli("inspect", root, "--brief")["kernels"]
+    )
 
     identity = tmp_path / "identity.json"
     identity.write_text('{"kernels":"all"}')
@@ -228,7 +276,9 @@ def test_brief_runtime_names_and_all_launches(tmp_path):
     assert report_brief["invocation"] == {"launches": 4, "duration_us": 18.478}
 
 
-def test_mother_report_alignment_validates_names_counts_and_scope(tmp_path, monkeypatch):
+def test_mother_report_alignment_validates_names_counts_and_scope(
+    tmp_path, monkeypatch
+):
     _, _, _, network = capture(tmp_path / "network", monkeypatch)
     detail_tools = report_contract.backend({"provider": "msopprof"}).tools
     detail = tmp_path / "OpBasicInfo.csv"
@@ -241,16 +291,25 @@ def test_mother_report_alignment_validates_names_counts_and_scope(tmp_path, monk
         tmp_path / "network/report/profile-report.json",
         tmp_path / "detail/profile-report.json",
     ]
-    matched = {"case_id": "case", "names": {"msprof": NAMES[0], "msopprof": "AddKernel"},
-               "basis": "Runner and device task name evidence"}
-    unknown = {"case_id": "case", "names": {"msprof": NAMES[1], "msopprof": None},
-               "basis": "Detail capture did not include this launch"}
+    matched = {
+        "case_id": "case",
+        "names": {"msprof": NAMES[0], "msopprof": "AddKernel"},
+        "basis": "Runner and device task name evidence",
+    }
+    unknown = {
+        "case_id": "case",
+        "names": {"msprof": NAMES[1], "msopprof": None},
+        "basis": "Detail capture did not include this launch",
+    }
     out = tmp_path / "combined"
-    result = profile_report.consolidate(reports, out, {"kernel_alignment": [matched, unknown]})
+    result = profile_report.consolidate(
+        reports, out, {"kernel_alignment": [matched, unknown]}
+    )
     left, right = result["kernel_alignment"]
     assert left["names"] == matched["names"]
     assert {name: source["launches"] for name, source in left["sources"].items()} == {
-        "msprof": 2, "msopprof": 2,
+        "msprof": 2,
+        "msopprof": 2,
     }
     assert right["names"]["msopprof"] is None and set(right["sources"]) == {"msprof"}
     assert len(result["measurements"]) == 6
@@ -264,10 +323,15 @@ def test_mother_report_alignment_validates_names_counts_and_scope(tmp_path, monk
         ([{**matched, "basis": ""}], "basis"),
         ([matched, matched], "one-to-one"),
         ([{**matched, "case_id": "other"}], "missing or ambiguous"),
-        ([{**matched, "names": {"msprof": NAMES[0], "msopprof": "Unseen"}}], "missing or ambiguous"),
+        (
+            [{**matched, "names": {"msprof": NAMES[0], "msopprof": "Unseen"}}],
+            "missing or ambiguous",
+        ),
     ):
         with pytest.raises(ValueError, match=reason):
-            profile_report.consolidate(reports, tmp_path / "invalid", {"kernel_alignment": invalid})
+            profile_report.consolidate(
+                reports, tmp_path / "invalid", {"kernel_alignment": invalid}
+            )
 
 
 def test_report_aligns_only_receipted_unambiguous_runtime_names(tmp_path):
@@ -280,20 +344,41 @@ def test_report_aligns_only_receipted_unambiguous_runtime_names(tmp_path):
     timeline = tools.task_table(source)
     with timeline.open("w", newline="") as stream:
         writer = csv.writer(stream)
-        writer.writerow(["Device_id", "stream_id", "task_id", "task_start(us)", "kernel_name"])
+        writer.writerow(
+            ["Device_id", "stream_id", "task_id", "task_start(us)", "kernel_name"]
+        )
         for row, symbol in zip(launches, ["unique", "shared", "shared"], strict=True):
-            writer.writerow([row["Device_id"], row["Stream ID"], row["Task ID"], row["Task Start Time(us)"], symbol])
+            writer.writerow(
+                [
+                    row["Device_id"],
+                    row["Stream ID"],
+                    row["Task ID"],
+                    row["Task Start Time(us)"],
+                    symbol,
+                ]
+            )
     # An optional export added after the original report cannot establish an alias.
     assert all("runtime_names" not in r for r in backend.overview(earlier)["kernels"])
     current = tools.build_report(network, "chain", scope)
     tools.write_report(current, tmp_path / "network-report")
     raw = tmp_path / "OpBasicInfo.csv"
-    raw.write_text("Op Name,Task Duration(us),Device Id,Pid\nunique,2,1,77\nshared,5,1,77\n")
+    raw.write_text(
+        "Op Name,Task Duration(us),Device Id,Pid\nunique,2,1,77\nshared,5,1,77\n"
+    )
     detail = report_contract.backend({"provider": "msopprof"}).tools.build_report(
-        raw, "chain", None, tmp_path / "detail-report")
-    assessment = {"kernel_alignment": {"case_id": "chain", "runtime": "msprof",
-                  "detail": "msopprof", "basis": "same isolated runner and input"}}
-    combined = profile_report.consolidate([current["report"], detail["report"]], tmp_path / "combined", assessment)
+        raw, "chain", None, tmp_path / "detail-report"
+    )
+    assessment = {
+        "kernel_alignment": {
+            "case_id": "chain",
+            "runtime": "msprof",
+            "detail": "msopprof",
+            "basis": "same isolated runner and input",
+        }
+    }
+    combined = profile_report.consolidate(
+        [current["report"], detail["report"]], tmp_path / "combined", assessment
+    )
     aligned = combined["kernel_alignment"]
     assert [r["names"]["msopprof"] for r in aligned] == ["unique", None, None]
     assert aligned[0]["via"] == {"path": str(timeline), "line": 2}
@@ -302,3 +387,46 @@ def test_report_aligns_only_receipted_unambiguous_runtime_names(tmp_path):
         stream.write("\n")
     with pytest.raises(ValueError, match="changed"):
         backend.overview(current)
+
+
+def test_initial_inventory_includes_cpu_and_repeated_launches(tmp_path):
+    summary = raw_fixture(tmp_path)
+    with summary.open() as stream:
+        ops = list(csv.DictReader(stream))
+    timeline = tools.task_table(summary)
+    with timeline.open("w") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(
+            [
+                "Device_id",
+                "stream_id",
+                "task_id",
+                "task_start(us)",
+                "kernel_name",
+                "kernel_type",
+                "task_time(us)",
+            ]
+        )
+        writer.writerow([1, 65535, 0, 10, "N/A", "PLACE_HOLDER_SQE", "0.007"])
+        writer.writerow([1, 65535, 1, 11, "N/A", "AICPU_D", "32"])
+        for op, name, kind in zip(
+            ops,
+            ["Cast", "Qr", "Cast"],
+            ["KERNEL_AIVEC", "KERNEL_AICPU", "KERNEL_AIVEC"],
+            strict=True,
+        ):
+            writer.writerow(
+                [
+                    1,
+                    op["Stream ID"],
+                    op["Task ID"],
+                    op["Task Start Time(us)"],
+                    name,
+                    kind,
+                    op["Task Duration(us)"],
+                ]
+            )
+    rows = tools.launch_inventory(tmp_path, 1)
+    assert [r["runtime"] for r in rows] == ["N/A", "Cast", "Qr", "Cast"]
+    assert [r["op"] for r in rows] == [None, *NAMES]
+    assert len({r["line"] for r in rows}) == 4

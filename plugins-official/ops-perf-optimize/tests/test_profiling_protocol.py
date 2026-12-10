@@ -30,7 +30,10 @@ def read(path: Path) -> str:
 
 
 def test_npu_profiling_protocol_is_single_source_and_identity_bound() -> None:
-    contract_path = ROOT / "skills/ops-perf-acceptance-criteria/references/performance-collection.md"
+    contract_path = (
+        ROOT
+        / "skills/ops-perf-acceptance-criteria/references/performance-collection.md"
+    )
     contract = read(contract_path)
     analysis = read(ANALYSIS)
     for token in (
@@ -44,7 +47,8 @@ def test_npu_profiling_protocol_is_single_source_and_identity_bound() -> None:
     assert "](profile-evidence.md)" in contract
     evidence = read(contract_path.with_name("profile-evidence.md"))
     confidence = next(
-        line for line in evidence.splitlines()
+        line
+        for line in evidence.splitlines()
         if line.startswith("- 显式 `confidence_effect_v1`")
     )
     assert "最终候选稳定后" in confidence
@@ -135,7 +139,7 @@ def test_workflow_trigger_requires_explicit_optimization_and_concrete_operator()
     assert "具体 AscendC 算子" in wrapper
     for token in ("安装或使用咨询", "分析已有报告或日志", "精度排障", "普通代码检视"):
         assert token in wrapper
-    for token in ("cases.csv", "msprof", "profiling", "加速比"):
+    for token in ("cases.csv", "profiling", "加速比"):
         assert token in skill
         assert token in wrapper
     assert "only when the user explicitly asks" in hook

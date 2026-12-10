@@ -85,6 +85,18 @@ def prepare(context=None):
         else (context or {})
     )
     selected = data.get("tools", list(_TOOLS))
+    if "measurement" in data:
+        if "tools" in data:
+            raise ValueError("select either a measurement or explicit tools")
+        selected = [
+            key
+            for key, entry in _TOOLS.items()
+            if entry.get("measurement") == data["measurement"]
+        ]
+        if not isinstance(data["measurement"], str) or len(selected) != 1:
+            raise ValueError(
+                f"expected one configured tool for measurement: {data['measurement']}"
+            )
     if (
         not isinstance(selected, list)
         or not selected
@@ -101,7 +113,9 @@ def prepare(context=None):
         child_context = data.get("per_tool", {}).get(name)
         if child_context is None:
             child_context = {
-                k: v for k, v in data.items() if k not in ("tools", "per_tool")
+                k: v
+                for k, v in data.items()
+                if k not in ("tools", "per_tool", "measurement")
             }
         binding = (
             backend({"provider": name}).prepare(child_context)
@@ -159,10 +173,18 @@ def validate_screening(report):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--prepare", action="store_true", required=True)
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--prepare", action="store_true")
+    action.add_argument("--initialize", action="store_true")
+    parser.add_argument(
+        "--analysis", type=Path, help="Reviewed launch assignments for initialization"
+    )
     parser.add_argument("--context", type=Path)
-    parser.add_argument("--application-device", type=int,
-                        help="Resolve this application-visible device in the inherited runtime environment")
+    parser.add_argument(
+        "--application-device",
+        type=int,
+        help="Resolve this application-visible device in the inherited runtime environment",
+    )
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     try:
@@ -171,6 +193,14 @@ def main():
             if "per_tool" in context:
                 raise ValueError("put application_device inside each per_tool context")
             context["application_device"] = args.application_device
+        if args.initialize:
+            from initial_capture import initialize
+
+            result = initialize(context, args.out.resolve(), backend, args.analysis)
+            print(json.dumps(result, ensure_ascii=False))
+            return 0 if result["status"] == "ready" else 2
+        if args.analysis:
+            raise ValueError("--analysis requires --initialize")
         result = prepare(context)
         args.out.parent.mkdir(parents=True, exist_ok=True)
         with args.out.open("x") as stream:

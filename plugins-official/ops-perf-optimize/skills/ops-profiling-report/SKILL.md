@@ -7,6 +7,20 @@ description: 编排一个或多个 profiling 子工具，统一测量方法、�
 
 接收程序或已有报告，按 `profilers.json` 选择子工具。已有原件可直接用 [msprof CLI](tools/tool-msprof/scripts/msprof_tools.py) 或 [msopprof CLI](tools/tool-msopprof/scripts/msopprof_tools.py) 离线执行 `inspect`、`report`。
 
+## 新任务首次采集
+
+首次实测程序时先初始化，即使源码看似只发起一个 kernel。context 包含 `runner`（绝对可执行文件及参数数组）、`cwd`、`case_id`、`application_device`；可传 `warmup`、构建及输入身份。同一任务复用初始化目录。
+
+```bash
+python "$REPORT_SKILL_DIR/scripts/report_contract.py" --initialize --context "$CONTEXT" --out "$INITIAL"
+```
+
+入口先用 msprof l0 发现调用链，再无名称过滤采集 msopprof BasicInfo，默认每个 launch 预热三次并按 kernel replay 清 L2。核对实际日志与首扫耗时量级。默认将 AI CPU 行保留为 excluded，只有用户明确要求关注 AI CPU 时才将相应行列为目标。
+
+检查 `profile-report.json` 中每一行的调用归属，复制其 `kernel_alignment` 到 analysis JSON，按 runner 标注 scope（target/setup/excluded）和 basis。可重配两侧 source、line，不得遗失原件。用原命令追加 `--analysis "$ANALYSIS"` 更新表，无须重新上板采集。逐 kernel 的首个基线值取目标行 msopprof 的 Task Duration；msprof 首扫耗时仅供量级核对。自然执行的整链耗时按正式协议另行评价。后续轮次只采本轮所需；目标实现变化时局部核对。首采值是逐 launch 基线，正式统计仍按原协议。
+
+命令异常、未覆盖或量级异常时，查看阶段目录的 command.json、run.log 和 raw。保留原件，优先重解析；必要时用对应子工具补失败的一步并核对实际 argv、设备、输入和目标。手动补采放在该阶段的 recovered/ 下：raw/、run.log 和 command.json（实际 argv、cwd、returncode、等价运行依据 basis）。保留原采集选项，仅将输出指向 recovered/raw，再运行原初始化命令导入。证据仍不足时说明缺口。
+
 ## 工具接入
 
 选卡与资源分配由调用方负责。准备前继承其指定的可见设备环境和应用设备号，采集器、工具和应用沿用同一环境；不要求使用 `npu-smi`。
@@ -21,7 +35,7 @@ python "$REPORT_SKILL_DIR/scripts/report_contract.py" --prepare --application-de
 
 ## 测量能力与建议
 
-程序组成未知时可先用 msprof 最小采集。所接工具的 `inspect --brief` 或 `report --brief` 返回原名、次数、设备耗时和首条原件位置。已知 runner 只执行一次目标调用时，msprof 可从这份采集直接交付全部目标 launch。按耗时和依赖选择精采对象。
+正式比较任一侧含多个相依 kernel 时，默认以 msprof 对两侧做自然调用计时；单 kernel 精确计时默认使用 msopprof 并核对预热与清 L2 条件。
 
 正式耗时是一次目标调用中各 kernel 设备耗时之和；保留重复 launch，排除 host 和间隙。单 kernel 测量尽可能预热并清 L2，多 kernel 默认无额外预热、自然缓存。工具默认配置和比较一致性见[采集口径](../ops-perf-acceptance-criteria/references/performance-collection.md)。专项诊断可另选工具，不将不同口径拼成一个正式值。
 

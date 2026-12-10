@@ -8,7 +8,7 @@
 
 - 非 git 目录：按 request 冻结的 `GIT_INIT` 处置——同意则 `git_workspace.py init --code-dir <dir> --out <json>` 原地初始化（只新增 `.git`、配置仓内局部身份、首 commit 作基线、比对 `git ls-files` 与磁盘差异并对被 `.gitignore` 排除的源码型文件列警告）；拒绝则终止并列出待办。
 - 脏改动：按 request 冻结的 `DIRTY_POLICY` 处置——**(b) 留在用户工作树（默认）**，报告"脏文件 ∩ 算子闭包"交集警告（`prepare-baseline --option b --closure-files <json>`）；**(d) 存 patch 丢弃**（审计 patch 存 run 目录，仅用户显式选择时执行）；**(c) 终止**。
-- 定稿结果返回主 Agent 后，主 Agent 机械调用 `git_workspace.py worktree-add --repo <repo> --branch perf-opt/<run-id>/work --from <baseline_commit> --path <run-dir>/worktree --out <json>` 建立 run worktree（登记进事件流与 `workspace-manifest.json`），再派发派发 2。优化任务的一切构建、采集与验证只在 worktree 内进行，绝不使用用户工作树。
+- 定稿结果返回主 Agent 后，主 Agent 机械调用 `python3 "$WORKFLOW_SCRIPTS/git_workspace.py" worktree-add --repo <repo> --branch perf-opt/<run-id>/work --from <baseline_commit> --path <run-dir>/worktree --out <json>` 建立 run worktree（登记进事件流与 `workspace-manifest.json`），再派发派发 2。优化任务的一切构建、采集与验证只在 worktree 内进行，绝不使用用户工作树。
 
 ## 工作区构建与功能基线（派发 2，AscendC）
 

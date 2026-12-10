@@ -24,6 +24,31 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 
+# Type columns only. Operator and runtime symbol names are not engine identifiers.
+# Weekly 1202: AIVEC/vector, AICORE/cube, MIX_AIC/mix, AICPU and AICPU_D.
+# MIX_AIV and SIMT also appear in the CANN profiler's RTS_TASK_TYPE_MAP.
+def kernel_family(raw_type):
+    token = "".join(ch for ch in (raw_type or "").upper() if ch.isalnum()).removeprefix(
+        "KERNEL"
+    )
+    if token in {"AICPU", "AICPUD"}:
+        return "AI_CPU"
+    if token in {
+        "AICORE",
+        "AICUBE",
+        "CUBE",
+        "AIVEC",
+        "AIVECTORCORE",
+        "VECTOR",
+        "MIX",
+        "MIXAIC",
+        "MIXAIV",
+        "SIMT",
+    }:
+        return "AI_CORE"
+    return "unknown"
+
+
 def _publish_file(source, target):
     """Install a complete file atomically without replacing an occupied name."""
     if os.name == "nt":
@@ -32,14 +57,23 @@ def _publish_file(source, target):
     try:
         os.link(source, target)
     except OSError as error:
-        if error.errno not in (errno.EPERM, errno.EACCES, errno.ENOSYS, errno.EOPNOTSUPP, errno.EMLINK):
+        if error.errno not in (
+            errno.EPERM,
+            errno.EACCES,
+            errno.ENOSYS,
+            errno.EOPNOTSUPP,
+            errno.EMLINK,
+        ):
             raise
         # A mount can allow exclusive renames while disallowing hard links.
         import ctypes
+
         libc = ctypes.CDLL(None, use_errno=True)
         src, dst = os.fsencode(source), os.fsencode(target)
         if hasattr(libc, "renameat2"):
-            result = libc.renameat2(-100, src, -100, dst, 1)  # AT_FDCWD, RENAME_NOREPLACE
+            result = libc.renameat2(
+                -100, src, -100, dst, 1
+            )  # AT_FDCWD, RENAME_NOREPLACE
         elif hasattr(libc, "renamex_np"):
             result = libc.renamex_np(src, dst, 4)  # RENAME_EXCL
         else:
@@ -53,7 +87,10 @@ def write_report_files(out, report, lines):
     """Publish complete files without overwriting, with JSON as the last step."""
     files = (
         (out / os.fsdecode("性能分析报告.md".encode("utf-8")), "\n".join(lines) + "\n"),
-        (out / "profile-report.json", json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False)),
+        (
+            out / "profile-report.json",
+            json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False),
+        ),
     )
     for path, _ in files:
         if os.path.lexists(path):
@@ -62,7 +99,9 @@ def write_report_files(out, report, lines):
     with TemporaryDirectory(dir=out, prefix=".profile-") as tmp:
         staging = Path(tmp)
         for path, content in files:
-            (staging / (path.name + ".tmp")).write_text(content, encoding="utf-8", errors="backslashreplace")
+            (staging / (path.name + ".tmp")).write_text(
+                content, encoding="utf-8", errors="backslashreplace"
+            )
         for path, _ in files:
             _publish_file(staging / (path.name + ".tmp"), path)
 
@@ -70,8 +109,10 @@ def write_report_files(out, report, lines):
 def check_report_output(report, out):
     root = report.get("collection_root")
     require(isinstance(root, str) and root, "report needs a capture path")
-    require(not out.is_relative_to(Path(root).resolve()),
-            "write reports outside immutable capture")
+    require(
+        not out.is_relative_to(Path(root).resolve()),
+        "write reports outside immutable capture",
+    )
 
 
 def _opened_path(stream):
@@ -94,7 +135,10 @@ def read_json_with_receipt(path):
     with Path(path).open("rb") as stream:
         resolved = _opened_path(stream)
         contents = stream.read()
-    return json.loads(contents), {"path": resolved, "sha256": hashlib.sha256(contents).hexdigest()}
+    return json.loads(contents), {
+        "path": resolved,
+        "sha256": hashlib.sha256(contents).hexdigest(),
+    }
 
 
 def positive(value):
@@ -109,10 +153,19 @@ def kernel_overview(data):
         key = (record["device_id"], record["pid"], record["op_name"])
         if key not in groups:
             source = Path(record["source"]["path"])
-            groups[key] = {"name": record["op_name"], "device": record["device_id"], "pid": record["pid"],
-                           "launches": 0, "duration_us": Decimal(0),
-                           "first": [str(source.relative_to(root)) if root in source.parents else str(source),
-                                     record["line"]]}
+            groups[key] = {
+                "name": record["op_name"],
+                "device": record["device_id"],
+                "pid": record["pid"],
+                "launches": 0,
+                "duration_us": Decimal(0),
+                "first": [
+                    str(source.relative_to(root))
+                    if root in source.parents
+                    else str(source),
+                    record["line"],
+                ],
+            }
         row = groups[key]
         row["launches"] += 1
         if row["duration_us"] is not None and positive(record["duration_us"]):
@@ -122,13 +175,24 @@ def kernel_overview(data):
     for row in groups.values():
         if row["duration_us"] is not None:
             row["duration_us"] = float(row["duration_us"])
-    result = {k: data[k] for k in ("provider", "status", "collection_root", "report") if k in data}
+    result = {
+        k: data[k]
+        for k in ("provider", "status", "collection_root", "report")
+        if k in data
+    }
     if data.get("missing_op_names"):
         result["missing_op_names"] = data["missing_op_names"]
     if data.get("invocation"):
         value = data["invocation"]
-        result["invocation"] = {"duration_us": value["duration_us"], "launches": len(value["records"])}
-    return {**result, "kernels": list(groups.values()), "launches": len(data["records"])}
+        result["invocation"] = {
+            "duration_us": value["duration_us"],
+            "launches": len(value["records"]),
+        }
+    return {
+        **result,
+        "kernels": list(groups.values()),
+        "launches": len(data["records"]),
+    }
 
 
 def roofline(duration_us, hbm_bytes=None, flops=None, peak_bw=None, peak_flops=None):
@@ -194,7 +258,8 @@ def check_receipt(item):
         path_bytes = item["path"].encode("utf-8", errors="surrogateescape")
     actual = receipt(os.fsdecode(path_bytes))
     require(
-        os.fsencode(actual["path"]) == path_bytes and actual["sha256"] == item["sha256"],
+        os.fsencode(actual["path"]) == path_bytes
+        and actual["sha256"] == item["sha256"],
         "profiling evidence changed",
     )
     return actual
@@ -202,6 +267,7 @@ def check_receipt(item):
 
 def check_command(actual, identity, plan):
     import report_contract
+
     adapter = report_contract.backend(plan)
     require(isinstance(actual, list), "retain actual profiler argv")
     outputs = [
@@ -229,7 +295,10 @@ def capture_manifest(attempt, root, directory):
     if attempt.get("archive"):
         check_receipt(attempt["archive"])
         return
-    require(not attempt.get("summary") and not attempt.get("import_log"), "capture manifest receipt missing")
+    require(
+        not attempt.get("summary") and not attempt.get("import_log"),
+        "capture manifest receipt missing",
+    )
     files = [receipt(path) for path in sorted(root.rglob("*")) if path.is_file()]
     require(files, "no captured artifacts")
     manifest = directory / "capture-manifest.json"
@@ -253,57 +322,109 @@ def comparison_identity(plan, attempt):
     variant = attempt.get("variant")
     if variant is None:
         identity = attempt.get("comparison_identity")
-        require(identity in plan["identities"].values(), "comparison identity not frozen")
+        require(
+            identity in plan["identities"].values(), "comparison identity not frozen"
+        )
     else:
         require(variant in plan["identities"], "capture variant not frozen")
         identity = plan["identities"][variant]
-    require(attempt.get("comparison_identity") == identity, "capture comparison identity changed")
+    require(
+        attempt.get("comparison_identity") == identity,
+        "capture comparison identity changed",
+    )
     return identity
 
 
-def publication_evidence(attempt, archive, summary, import_log, plan):
+def validate_device_evidence(attempt, plan):
     import device_context
+
+    keys = ("device_binding", "environment", "physical_device", "logical_device")
+    require(
+        all(attempt.get(k) == plan.get(k) for k in keys),
+        "attempt device binding differs from plan",
+    )
+    binding = device_context.check_receipt(attempt["device_binding_file"])
+    require(
+        json.loads(binding.read_text()) == device_context.for_plan(plan),
+        "capture device binding changed",
+    )
+
+
+def publication_evidence(attempt, archive, summary, import_log, plan):
     case = plan.get("effect_case_id")
-    require(isinstance(case, str) and case.strip() and attempt.get("effect_case_id") == case,
-            "capture case differs from plan")
+    require(
+        isinstance(case, str)
+        and case.strip()
+        and attempt.get("effect_case_id") == case,
+        "capture case differs from plan",
+    )
     identity = comparison_identity(plan, attempt)
     check_command(attempt["command"], identity, plan)
-    require(attempt.get("returncode") == 0 and attempt.get("protocol") == plan["protocol"],
-            "capture returncode/protocol differs from plan")
+    require(
+        attempt.get("returncode") == 0 and attempt.get("protocol") == plan["protocol"],
+        "capture returncode/protocol differs from plan",
+    )
     check_receipt(attempt["run_log"])
-    require(receipt(archive) == attempt["archive"] and receipt(summary) == attempt["summary"],
-            "capture manifest/selected summary receipt changed")
-    require(Path(attempt["import_log"]["path"]).read_text() == import_log,
-            "extraction text differs from its receipt")
-    require(all(attempt.get(key) == plan.get(key) for key in
-                ("device_binding", "environment", "physical_device", "logical_device")),
-            "attempt device binding differs from plan")
-    binding = device_context.check_receipt(attempt["device_binding_file"])
-    require(json.loads(binding.read_text()) == device_context.for_plan(plan), "capture device binding changed")
+    require(
+        receipt(archive) == attempt["archive"]
+        and receipt(summary) == attempt["summary"],
+        "capture manifest/selected summary receipt changed",
+    )
+    require(
+        Path(attempt["import_log"]["path"]).read_text() == import_log,
+        "extraction text differs from its receipt",
+    )
+    validate_device_evidence(attempt, plan)
     manifest = json.loads(Path(archive).read_text())
-    require(manifest["output"] == str(output_path(attempt)) and manifest["files"], "capture manifest mismatch")
+    require(
+        manifest["output"] == str(output_path(attempt)) and manifest["files"],
+        "capture manifest mismatch",
+    )
     for item in manifest["files"]:
         check_receipt(item)
     document = json.loads(Path(summary).read_text())
-    require(document.get("target_process") == attempt.get("target_process")
-            and document.get("capture_output") == manifest["output"]
-            and document.get("extraction") == attempt["import_log"], "selected capture identity changed")
+    require(
+        document.get("target_process") == attempt.get("target_process")
+        and document.get("capture_output") == manifest["output"]
+        and document.get("extraction") == attempt["import_log"],
+        "selected capture identity changed",
+    )
     return identity, document, manifest
 
 
 def bound_capture(evidence, validate_publication):
     import device_context
+
     plan = json.loads(device_context.check_receipt(evidence["plan"]).read_text())
     attempt = json.loads(device_context.check_receipt(evidence["attempt"]).read_text())
     require(attempt.get("status") == "valid", "report attempt is not validated")
-    data = validate_publication(attempt, Path(attempt["archive"]["path"]), Path(attempt["summary"]["path"]),
-                                "", Path(attempt["import_log"]["path"]).read_text(), plan)
+    data = validate_publication(
+        attempt,
+        Path(attempt["archive"]["path"]),
+        Path(attempt["summary"]["path"]),
+        "",
+        Path(attempt["import_log"]["path"]).read_text(),
+        plan,
+    )
     return plan, attempt, data
+
+
+def run_capture(argv, cwd, environment, log_path):
+    with log_path.open("w") as stream:
+        code = subprocess.run(
+            argv,
+            cwd=cwd,
+            env=environment,
+            stdout=stream,
+            stderr=subprocess.STDOUT,
+        ).returncode
+    return code
 
 
 def collect_attempt(plan, identity, slot, attempt_dir, context=None):
     import device_context
     import report_contract
+
     adapter = report_contract.backend(plan)
     adapter.validate_measurement(plan)
     comparison_identity(plan, {**slot, "comparison_identity": identity})
@@ -317,10 +438,7 @@ def collect_attempt(plan, identity, slot, attempt_dir, context=None):
     log_path = attempt_dir / "run.log"
     started = now()
     timer = time.monotonic()
-    with log_path.open("w") as stream:
-        code = subprocess.run(
-            argv, cwd=identity["cwd"], env=environment, stdout=stream, stderr=subprocess.STDOUT
-        ).returncode
+    code = run_capture(argv, identity["cwd"], environment, log_path)
     attempt = {
         "schema_version": 1,
         **slot,
@@ -357,19 +475,24 @@ def collect_attempt(plan, identity, slot, attempt_dir, context=None):
 
 def recover_attempt(plan, identity, attempt, directory):
     import report_contract
+
     adapter = report_contract.backend(plan)
     attempt = dict(attempt)
     if attempt.get("status") != "valid":
         attempt.pop("tool_elapsed_seconds", None)
     attempt["status"] = "needs_review"
     try:
-        require(attempt.get("device_binding") == plan.get("device_binding")
-                and attempt.get("device_binding") is not None,
-                "device binding missing/changed; old captures remain diagnostic-only")
-        require(attempt.get("environment") == plan.get("environment")
-                and attempt.get("physical_device") == plan.get("physical_device")
-                and attempt.get("logical_device") == plan.get("logical_device"),
-                "attempt device identity differs from plan")
+        require(
+            attempt.get("device_binding") == plan.get("device_binding")
+            and attempt.get("device_binding") is not None,
+            "device binding missing/changed; old captures remain diagnostic-only",
+        )
+        require(
+            attempt.get("environment") == plan.get("environment")
+            and attempt.get("physical_device") == plan.get("physical_device")
+            and attempt.get("logical_device") == plan.get("logical_device"),
+            "attempt device identity differs from plan",
+        )
         check_command(attempt["command"], identity, plan)
         check_receipt(attempt["run_log"])
         if not attempt.get("archive") and not has_capture_files(output_path(attempt)):
@@ -382,3 +505,40 @@ def recover_attempt(plan, identity, attempt, directory):
     except (OSError, ValueError, KeyError) as error:
         attempt["error"] = str(error)
     return attempt
+
+
+def measurements(records, binding=None, *, task_ids=False):
+    return [
+        {
+            "kernel": r["op_name"],
+            "device": r["device_id"],
+            "pid": r["pid"],
+            **(
+                {"stream_id": r["stream_id"], "task_id": r["task_id"]}
+                if task_ids
+                else {}
+            ),
+            "duration_us": r["duration_us"],
+            "evidence": r["source"],
+            "line": r["line"],
+            **(
+                {
+                    "application_device": binding["application_device"],
+                    "physical_device": binding["physical_device"],
+                    "device_namespace": "physical",
+                }
+                if binding
+                else {}
+            ),
+        }
+        for r in records
+    ]
+
+
+def add_brief_option(inspect, report):
+    for action in (inspect, report):
+        action.add_argument(
+            "--brief",
+            action="store_true",
+            help="show names, counts and device time on stdout",
+        )

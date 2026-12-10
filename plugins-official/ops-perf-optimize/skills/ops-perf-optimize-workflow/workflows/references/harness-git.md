@@ -23,7 +23,7 @@
 
 ## 2. run worktree（主 Agent 机械调用）
 
-- 全 run **仅一个 worktree**（`<run-dir>/worktree/`），跨轮复用，后处理合并交付后清理：`git_workspace.py worktree-add --repo <repo> --branch perf-opt/<run-id>/work --from <baseline_commit> --path <run-dir>/worktree --out <json>`。
+- 全 run **仅一个 worktree**（`<run-dir>/worktree/`），跨轮复用，后处理合并交付后清理：`python3 "$WORKFLOW_SCRIPTS/git_workspace.py" worktree-add --repo <repo> --branch perf-opt/<run-id>/work --from <baseline_commit> --path <run-dir>/worktree --out <json>`。
 - **调用时机**：基线评估定稿步骤返回基线 commit 后、原实现构建/采集派发前，由**主 Agent 机械调用**（与调用 `workflow_state.py` 同类，不算替代阶段执行），调用结果登记进状态事件流与 `workspace-manifest.json`。
 - 创建后必须核验 `verified_tree_sha` == 基线树哈希。
 - **恢复**：从中断保存点恢复时先核对 worktree HEAD 树哈希与保存点登记一致；不一致时按第 4 节丢弃协议处理预期外改动，或把该保存点转 `invalid`。
