@@ -19,29 +19,30 @@
 - 当前 DSL 开发与性能流程采用任务声明的 `impl/`、`test/` 和 `perf-optimize/` 布局；仅显式启用受管协议的任务按 `CODE_DIR` 执行。已有运行不原地迁移，Git `rollback` 与 harness 返回节点返工分别处理。
 - 受管协议的交付附 Git bundle 和版本清单，调用与恢复方法见 [代码版本协议](docs/code-versions.md)。当前 DSL 工作流的交接使用 [交付契约](docs/delivery-modes.md)。
 
-### 【2026-10-28】
-
-- 新增 **Kirin 平台 Ascend C 直调算子开发支持**：`ops-direct-invoke` 工作流覆盖 Kirin9030、KirinX90 直调算子的需求对齐、方案设计、实现、功能验收与交付。对齐 [cannbot-skills PR1518](https://gitcode.com/cann/cannbot-skills/pull/1518)：`npu-arch` 新增 Vector 编程模式（MemBase/RegBase/SIMT）与架构支持矩阵，修正 Kirin 端侧平台硬件参数；新增 `ops-kirin-simulator` Skill 提供 Kirin 仿真指南。所选 skills 版本需包含该 PR；统一 init 默认自动更新，指定 SHA 或本地 skills 仓时由调用方选择兼容版本。
-- Kirin 工程与测试能力位于 [ops-direct-invoke-engineering](skills/custom-skills/engineering/kirin-common/SKILL.md) Skill：面向 Kirin 直调工程的测试方法论与框架。Kirin 直调工程使用该能力。
-- Kirin 环境能力位于 [ops-direct-invoke-env-check](skills/custom-skills/env-check/kirin/ascendc/SKILL.md) Skill：面向 Kirin 平台的启动前环境检查，提供 conda/Python 与 mobile-station CANN 候选，检查 Simulator 支持并记录授权与证据。
-- 安装、启动与恢复命令不变，安装与使用统一见 [QUICKSTART.md](QUICKSTART.md)。
-
-### 【2026-10-13】
-
-- 对齐 [cannbot-skills PR1360](https://gitcode.com/cann/cannbot-skills/merge_requests/1360)：六个 `cannbot-dsl-*` Skill 从公共仓的 `ops/` 安装，名称与工作流入口不变；`ops-design-paradigms` 已由 [PR1359](https://gitcode.com/cann/cannbot-skills/merge_requests/1359) 迁入同一正式目录。
-- 方案设计节点显式向设计 Skill 提供规格文件路径、调用与导出契约及范式资料。所选 skills 版本需包含上述迁移；统一 init 默认自动更新，指定 SHA 或本地 skills 仓时由调用方选择兼容版本。
-
-### 【2026-09-30】
-
-- 新增 **CANNBot-DSL 算子开发支持**：按开发语言选择 DSL 工作流，支持设计、动态实现子图生成、开发与验收。
-- DSL 的环境节点记录环境证据，在本轮 `cannbot-dsl/docs/` 根目录内定位开发指南与 API 正文，记录实际入口供后续节点使用，不限定语言目录或子目录布局；性能优化与回集成完成后再生成最终版本的文档。
-- 提供 `ops-direct-invoke-maintain`，按模块记录工作流设计与维护约定。
-- 回归测试随插件分发，修改工作流后运行完整测试；检查自身脚本和 harness 调用衔接，不重复验证框架内部调度。
-- 安装与使用统一见 [QUICKSTART.md](QUICKSTART.md)。
-
 ## 功能概览
 
 `ops-direct-invoke` 提供直调算子的需求对齐、方案设计、实现、功能验收、代码检视和交付文档流程。插件名称、安装 ID 与入口 Skill 名称均为 `ops-direct-invoke`。
+
+可选开发平台：
+
+| 平台 | 简介 |
+|---|---|
+| Ascend（昇腾） | 面向昇腾设备的算子开发，支持验证、交付与性能优化。 |
+| Kirin（麒麟） | 面向 KirinX90 / Kirin9030 的算子开发，包含验证、交付、性能分析与门禁迭代。 |
+
+可选开发语言：
+
+| 开发语言 | 简介 |
+|---|---|
+| AscendC | 支持直调算子的开发、功能验证与交付，并按适配平台提供性能能力。 |
+| CANNBot-DSL | 支持算子快速开发或完整交付，按需接入性能优化、代码检视和文档生成。 |
+
+当前工作流的平台与语言适配关系：
+
+| 平台 | AscendC | CANNBot-DSL |
+|---|---|---|
+| Ascend（昇腾） | 支持 | 支持 |
+| Kirin（麒麟） | 支持 | 不支持 |
 
 Ascend C 直调支持独立 Tensor API 路线：用户明确要求 Tensor API 时，需求清单记录该路线约束，后续节点加载 ascendc-tensor-api-best-practice；若该路线无法闭合关键约束，输出 unsupported 和证据，交用户决定是否调整路线。用户未指定路线且无其他支持的合适路线时，以 Tensor API 为兜底开发路线。
 
@@ -250,9 +251,5 @@ ops-direct-invoke/
 ├── tools/                          # 初始化、组装、启动、版本与阶段工作区工具
 └── tests/                          # 维护回归，共享测试脚本放 helpers/
 ```
-
-### DSL 性能扩展
-
-用户确认接入后，按选中模板挂接 DSL 性能子图，保留寻优基线、联合迭代、检视修复与最终回归；完整独立性能流程由专用任务通过原公开接口接入，并保留独立验收。优化能力及依赖随本插件安装；不另做摸底，也不复制内部优化策略。功能库存沿用生成测试，候选隔离执行，最终回集成版本通过后再生成文档与交付。详细交接契约由性能任务维护。
 
 知识库增强沿原性能 Skill 的可选契约：已有 cannbot-knowledge 时复用，不可用记录原因，以无知识增强模式继续。既有 AscendC 工作流保持原范围。
