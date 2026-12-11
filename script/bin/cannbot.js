@@ -25,6 +25,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { findPluginDirectory, pluginSourceDefinition } from "../lib/plugin-bundle.js";
 import { isInside, prepareSharedSkills, resolveSkillSource, sourceRevisions } from "../lib/skills-source.js";
 import { installWorkspace, hasWorkspace, preflightWorkspaceFiles } from "../lib/workspace-install.js";
+import { formatInstallPlan, planInstall } from "../lib/install-plan.js";
 
 const installerPackage = readJson(new URL("../package.json", import.meta.url));
 const OPENCODE_PLUGIN_SPEC = `${installerPackage.name}@${installerPackage.version}`;
@@ -107,12 +108,20 @@ function tryRun(command, args, cwd) {
 function parseArgs(argv) {
   const [command, pluginId, ...rest] = argv;
   if (command !== "install" || !pluginId) {
-    fail(`usage: cannbot install <plugin> --tool <${TOOL_NAMES.join("|")}> [--target <dir>] [--source <repository>] [--plugin-dir <dir>] [--override-skills <dir>] [--skills <SHA|path>]`);
+    fail(`usage: cannbot install <plugin> --tool <${TOOL_NAMES.join("|")}> [--target <dir>] [--source <repository>] [--plugin-dir <dir>] [--override-skills <dir>] [--skills <SHA|path>] [--dry-run] [--json]`);
   }
   validateInstallName(pluginId, "plugin id");
-  const options = { command, pluginId, target: process.cwd() };
+  const options = { command, pluginId, target: process.cwd(), dryRun: false, json: false };
   for (let index = 0; index < rest.length; index += 1) {
     const key = rest[index];
+    if (key === "--dry-run") {
+      options.dryRun = true;
+      continue;
+    }
+    if (key === "--json") {
+      options.json = true;
+      continue;
+    }
     const value = rest[index + 1];
     if (key === "--plugin-enable") {
       if (!value || !rest[index + 2] || !["on", "off"].includes(rest[index + 2])) {
@@ -135,6 +144,9 @@ function parseArgs(argv) {
       options.skills = value;
     } else fail(`unknown option: ${key}`);
     index += 1;
+  }
+  if (options.json && !options.dryRun) {
+    fail("--json is only supported with --dry-run");
   }
   if (!TOOL_DIRECTORIES[options.tool]) {
     fail(`--tool must be one of: ${TOOL_NAMES.join(", ")}`);
@@ -1412,6 +1424,24 @@ function installKnowledgeConsumer(provisioned, target, tool) {
 }
 
 async function install(options, initializing = [], skipInitializer = false) {
+  if (options.dryRun) {
+    const sourceRoot = options.source ?? process.env.CANNBOT_SOURCE_ROOT ?? process.env.CANNBOT_SKILLS_PATH ?? null;
+    const plan = planInstall({
+      pluginId: options.pluginId,
+      tool: options.tool,
+      target: options.target,
+      sourceRoot,
+      pluginDir: options.pluginDir ?? null,
+      bundledRepository: BUNDLED_REPOSITORY,
+      skillsOption: options.skills,
+      registerNative: options.registerNative !== false,
+      toolDirectories: TOOL_DIRECTORIES,
+      initializing,
+    });
+    console.log(options.json ? JSON.stringify(plan, null, 2) : formatInstallPlan(plan));
+    if (!plan.ok) process.exitCode = 1;
+    return plan;
+  }
   if (initializing.includes(options.pluginId)) {
     fail(`plugin initialization cycle: ${[...initializing, options.pluginId].join(" -> ")}`);
   }

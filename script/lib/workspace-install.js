@@ -27,7 +27,7 @@ function checkedPath(root, path) {
 
 function existing(path) {
   try { return lstatSync(path); } catch (error) {
-    if (error.code === "ENOENT") return null;
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
     throw error;
   }
 }
@@ -60,7 +60,7 @@ function backup(path) {
   renameSync(path, destination);
 }
 
-export function installWorkspace(pluginDir, target, tool) {
+function loadWorkspaceContext(pluginDir, target, tool) {
   const definition = JSON.parse(readFileSync(join(pluginDir, "plugin-install.json"), "utf8")).workspace;
   if (!definition || !Array.isArray(definition.tools) || !definition.tools.includes(tool)) {
     throw new Error(`workspace supports only: ${(definition?.tools ?? []).join(", ")}`);
@@ -76,6 +76,117 @@ export function installWorkspace(pluginDir, target, tool) {
   if (inside(pluginDir, canonicalTarget) || inside(canonicalTarget, pluginDir)) {
     throw new Error("workspace source and target must not overlap");
   }
+  return { definition, pluginDir, target };
+}
+
+function mergeClaudeSettings(source, settingsPath) {
+  const settings = existsSync(settingsPath) ? JSON.parse(readFileSync(settingsPath, "utf8")) : {};
+  if (!settings || typeof settings !== "object" || Array.isArray(settings)) throw new Error("Claude settings must be an object");
+  const hooks = JSON.parse(readFileSync(source, "utf8")).hooks ?? {};
+  settings.hooks ??= {};
+  if (!settings.hooks || typeof settings.hooks !== "object" || Array.isArray(settings.hooks)) throw new Error("Claude hooks must be an object");
+  let added = 0;
+  for (const [event, entries] of Object.entries(hooks)) {
+    const current = settings.hooks[event] ?? [];
+    if (!Array.isArray(current) || !Array.isArray(entries)) throw new Error(`invalid Claude hook event: ${event}`);
+    const known = new Set(current.map((entry) => JSON.stringify(entry)));
+    for (const entry of entries) {
+      const serialized = JSON.stringify(entry);
+      if (!known.has(serialized)) { current.push(entry); added += 1; }
+      known.add(serialized);
+    }
+    settings.hooks[event] = current;
+  }
+  return { settings, added };
+}
+
+export function planWorkspaceInstall(pluginDir, target, tool) {
+  const operations = [];
+  const diagnostics = [];
+  const fail = (code, message, path = null) => diagnostics.push({ severity: "error", code, message, ...(path ? { path } : {}) });
+  const conflict = (kind, path, code, message, source) => {
+    operations.push({ kind, action: "conflict", path, ...(source ? { source } : {}), reason: message });
+    fail(code, message, path);
+  };
+  const checkErr = (root, dest, dir = false) => { try { checkDestination(root, dest, dir); return null; } catch (e) { return e.message; } };
+
+  let ctx;
+  try { ctx = loadWorkspaceContext(pluginDir, target, tool); } catch (error) {
+    fail("INVALID_WORKSPACE_DEFINITION", error.message);
+    return { operations, diagnostics };
+  }
+  const { definition, pluginDir: srcRoot, target: dstRoot } = ctx;
+  const seen = new Map();
+  const rel = (p) => relative(dstRoot, p) || ".";
+  const collect = (source, dest, preserve) => {
+    const r = rel(dest);
+    const stat = existing(source);
+    if (!stat) return conflict("workspace-file", r, "MISSING_WORKSPACE_SOURCE", `missing source: ${source}`, source);
+    if (stat.isSymbolicLink()) return conflict("workspace-file", r, "WORKSPACE_SYMLINK_SOURCE", `symlink source: ${source}`, source);
+    if (stat.isDirectory()) {
+      const err = checkErr(dstRoot, dest, true);
+      if (err) return conflict("workspace-dir", r, "WORKSPACE_PATH_CONFLICT", err, source);
+      for (const entry of readdirSync(source).sort()) {
+        if (entry !== "__pycache__" && !entry.endsWith(".pyc") && !entry.endsWith(".egg-info")) {
+          collect(join(source, entry), join(dest, entry), preserve);
+        }
+      }
+      return;
+    }
+    if (!stat.isFile()) return conflict("workspace-file", r, "UNSUPPORTED_WORKSPACE_SOURCE", `unsupported source: ${source}`, source);
+    if (seen.has(r)) return conflict("workspace-file", r, "DUPLICATE_WORKSPACE_TARGET", `duplicate target: ${r}`, source);
+    seen.set(r, source);
+    const err = checkErr(dstRoot, dest);
+    if (err) return conflict("workspace-file", r, "WORKSPACE_PATH_CONFLICT", err, source);
+    if (!existing(dest)) operations.push({ kind: "workspace-file", action: "create", path: r, source });
+    else if (preserve || readFileSync(source).equals(readFileSync(dest))) {
+      operations.push({ kind: "workspace-file", action: "skip", path: r, source, reason: preserve ? "preserved" : "up to date" });
+    } else {
+      operations.push({ kind: "workspace-file", action: "update", path: r, source, reason: "backup and overwrite" });
+    }
+  };
+
+  for (const [key, preserve] of [["files", false], ["preserve", true]]) {
+    for (const entry of definition[key]) {
+      let source; let dest;
+      try {
+        source = checkedPath(srcRoot, typeof entry === "string" ? entry : entry?.source);
+        dest = checkedPath(dstRoot, typeof entry === "string" ? entry : entry?.target);
+      } catch (e) { fail("INVALID_WORKSPACE_PATH", e.message, String(entry?.target ?? entry ?? "")); continue; }
+      const stat = existing(source);
+      if (!stat) { conflict("workspace-file", rel(dest), "MISSING_WORKSPACE_SOURCE", `missing source: ${source}`, source); continue; }
+      const err = checkErr(srcRoot, source, stat.isDirectory());
+      if (err) { fail("WORKSPACE_SOURCE_CONFLICT", err, rel(dest)); continue; }
+      collect(source, dest, preserve);
+    }
+  }
+  for (const dirEntry of definition.directories) {
+    let dir;
+    try { dir = checkedPath(dstRoot, dirEntry); } catch (e) { fail("INVALID_WORKSPACE_PATH", e.message, String(dirEntry)); continue; }
+    const err = checkErr(dstRoot, dir, true);
+    if (err) conflict("workspace-dir", rel(dir), "WORKSPACE_PATH_CONFLICT", err);
+    else operations.push({ kind: "workspace-dir", action: existing(dir) ? "skip" : "create", path: rel(dir) });
+  }
+  if (definition.claudeSettings) {
+    try {
+      const source = checkedPath(srcRoot, definition.claudeSettings);
+      const settingsPath = checkedPath(dstRoot, definition.claudeSettings);
+      const r = rel(settingsPath);
+      const err = checkErr(srcRoot, source) || checkErr(dstRoot, settingsPath);
+      if (err) conflict("hook", r, "WORKSPACE_PATH_CONFLICT", err);
+      else if (!existing(source)) conflict("hook", r, "MISSING_WORKSPACE_SOURCE", `missing claudeSettings: ${source}`, source);
+      else {
+        const { added } = mergeClaudeSettings(source, settingsPath);
+        operations.push({ kind: "hook", action: !existing(settingsPath) ? "create" : added > 0 ? "update" : "skip", path: r, source });
+      }
+    } catch (e) { conflict("hook", definition.claudeSettings, "INVALID_HOOK_SETTINGS", e.message); }
+  }
+  return { operations, diagnostics };
+}
+
+export function installWorkspace(pluginDir, target, tool) {
+  let definition;
+  ({ definition, pluginDir, target } = loadWorkspaceContext(pluginDir, target, tool));
   const files = [];
   const collect = (source, destination, preserve) => {
     const stat = lstatSync(source);
@@ -111,22 +222,7 @@ export function installWorkspace(pluginDir, target, tool) {
     checkDestination(pluginDir, source);
     settingsPath = checkedPath(target, definition.claudeSettings);
     checkDestination(target, settingsPath);
-    settings = existsSync(settingsPath) ? JSON.parse(readFileSync(settingsPath, "utf8")) : {};
-    if (!settings || typeof settings !== "object" || Array.isArray(settings)) throw new Error("Claude settings must be an object");
-    const hooks = JSON.parse(readFileSync(source, "utf8")).hooks ?? {};
-    settings.hooks ??= {};
-    if (!settings.hooks || typeof settings.hooks !== "object" || Array.isArray(settings.hooks)) throw new Error("Claude hooks must be an object");
-    for (const [event, entries] of Object.entries(hooks)) {
-      const current = settings.hooks[event] ?? [];
-      if (!Array.isArray(current) || !Array.isArray(entries)) throw new Error(`invalid Claude hook event: ${event}`);
-      const known = new Set(current.map((entry) => JSON.stringify(entry)));
-      for (const entry of entries) {
-        const serialized = JSON.stringify(entry);
-        if (!known.has(serialized)) current.push(entry);
-        known.add(serialized);
-      }
-      settings.hooks[event] = current;
-    }
+    ({ settings } = mergeClaudeSettings(source, settingsPath));
   }
   // Preflight the complete copy and settings before changing the project.
   for (const { source, destination, preserve } of files) {

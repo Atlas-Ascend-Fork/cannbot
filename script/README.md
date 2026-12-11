@@ -53,6 +53,8 @@ Updating the submodule may mark its Gitlink as changed in the CANNBot worktree. 
 
 `--plugin-dir` selects a specific plugin directory when its folder name differs from its manifest name. Relative paths resolve from `--source` for source installs, or the installer package root for packaged installs. The requested install ID must match the manifest; installed assets and registry records always use that ID.
 
+`--dry-run` computes the installation plan and runs preflight checks (target validity/writeability, missing sources, duplicate targets, path/symlink conflicts, dependencies, and Codex marketplace validation) without modifying the filesystem; add `--json` for machine-readable CI output. Blocking preflight errors or conflicts exit with a non-zero status.
+
 Reinstalling a native permission guard fills in all tool names declared by the
 installer, while retaining existing matcher alternatives, hooks, and settings.
 An empty matcher or `*` retains its existing match-all scope. Run the isolated
