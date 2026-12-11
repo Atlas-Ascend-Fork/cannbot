@@ -1,7 +1,7 @@
 {
   "version": 1,
   "plugin": "ops-registry-invoke",
-  "description": "ops-registry-invoke 的 skill 依赖清单，单一事实源。native 随 cannbot 仓分发（含 harness 的 workflow-orchestrator）；external 不入本仓，由入口 skill 预检后经 npx skills add 从 cannbot-skills 主线装配，不 pin，永远 HEAD。修改依赖时同步更新本文件、入口 SKILL.md 的预检说明与 .gitignore。",
+  "description": "ops-registry-invoke 的依赖清单，单一事实源。skills.native 随 cannbot 仓分发（含 harness 的 workflow-orchestrator）；skills.external 不入本仓，由入口 skill 预检后经 npx skills add 从 cannbot-skills 主线装配，不 pin，永远 HEAD；plugins 为完整插件依赖（如 ops-direct-invoke），不得放入 skills.native，按平台条件由入口 skill（及 workflow-dispatch 兜底）通过其官方安装器联动补装。修改依赖时同步更新本文件、相关 SKILL.md 与 .gitignore。",
   "sources": {
     "native": "https://gitcode.com/cann/cannbot.git",
     "external": "https://gitcode.com/cann/cannbot-skills.git"
@@ -38,5 +38,35 @@
       "tool-atc",
       "tool-hdc"
     ]
-  }
+  },
+  "plugins": [
+    {
+      "name": "ops-direct-invoke",
+      "when": "kirin",
+      "installer": {
+        "npmPackage": "@cannbot-plugin/cannbot@latest",
+        "pluginId": "ops-direct-invoke",
+        "configEnv": "CANNBOT_DIRECT_INVOKE_CONFIG"
+      },
+      "agentToTool": {
+        "claude-code": "claude",
+        "codex": "codex",
+        "opencode": "opencode"
+      },
+      "verify": {
+        "configFile": ".cannbot/ops-direct-invoke.json",
+        "assetMarker": ".cannbot/plugins/ops-direct-invoke/skills/orchestrator/SKILL.md",
+        "entrySkill": "ops-direct-invoke"
+      },
+      "defaultInitConfig": {
+        "platform": "kirin",
+        "chip": "unknown",
+        "repo": "common",
+        "language": "ascendc",
+        "preferences": {
+          "interaction": "autonomous"
+        }
+      }
+    }
+  ]
 }

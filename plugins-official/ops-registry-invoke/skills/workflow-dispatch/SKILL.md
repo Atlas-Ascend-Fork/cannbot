@@ -47,7 +47,10 @@ ops-incremental skill 的 `SKILL.md` 并原样交接：
    完成判据：能按路由表确定平台与判定值；否则报告已收集的证据并请用户澄清，
    然后停止。
 2. **选定工作流 YAML。** 按路由规则选定后，对所选 YAML 运行 `realpath -m`
-   并确认文件存在。派发前向用户报告检测到的架构号与所选路线。
+   并确认文件存在。若选定 `kirin-op-develop.yaml`，运行
+   `node "$SKILL_ROOT/../ops-registry-invoke/scripts/bootstrap_plugins.mjs" check --agent <agent-id> --scope kirin`
+   预检关联插件；缺失则将 `check` 换为 `install` 补装，冲突或失败则如实报告并停止。
+   派发前向用户报告检测到的架构号与所选路线。
 3. **派发至 workflow-orchestrator。** 加载 workflow-orchestrator skill 并
    交接其四个入参：
    - `workflow.yaml` — 步骤 2 选定的 realpath；同时说明检测结果（架构号与

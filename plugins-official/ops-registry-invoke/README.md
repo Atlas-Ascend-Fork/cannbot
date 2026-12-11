@@ -21,7 +21,7 @@ CANNBot 的算子开发插件。你给出一条算子需求，它自动完成需
 
 前置条件：
 
-- Node.js 18 及以上（需要 npx 命令）
+- Node.js 22.20 及以上（`skills` CLI 要求，需要 npx 命令）
 - Git
 - 已安装 CANN 环境（昇腾平台需要 `asys` 命令可用；麒麟平台需要具备
   atc→omc 与 camodel sim 直调能力的 CANN 包，以及经 hdc 连接的鸿蒙设备）
@@ -33,11 +33,22 @@ CANNBot 的算子开发插件。你给出一条算子需求，它自动完成需
 npx skills add https://gitcode.com/cann/cannbot.git --skill ops-registry-invoke
 ```
 
-这条命令只安装本插件本身；其余组件会在第一次使用时自动下载（需要联网，执行前
-会征求你的同意），无需手动操作。之后随时可以更新到最新版本：
+这条命令只安装本插件入口；首次使用时会自动检测并补齐 `skills.json` 中声明的依赖
+Skills（需要联网，执行前会征求你的同意）。若开发麒麟（Kirin）平台算子，首次使用
+或进入麒麟工作流时还会按需联动安装 `ops-direct-invoke` 插件（支持 Claude Code、
+Codex、OpenCode，暂不支持 Pi；项目中已独立安装时自动复用不覆写）。之后随时可以
+更新到最新版本：
 
 ```bash
 npx skills update
+```
+
+若项目已安装联动插件（`ops-direct-invoke`），可在对话中要求刷新依赖，或在项目
+根目录执行下方命令（未安装过会自动跳过；Claude Code 若按复制模式安装，请将
+`.agents/skills` 替换为 `.claude/skills`）：
+
+```bash
+node .agents/skills/ops-registry-invoke/scripts/bootstrap_plugins.mjs update --agent <agent-id>
 ```
 
 ## 使用
