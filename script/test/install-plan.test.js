@@ -18,6 +18,8 @@ const cli = resolve(import.meta.dirname, "../bin/cannbot.js");
 const TOOLS = {
   claude: { configDirs: [".claude"], defaultConfigDir: ".claude" },
   codex: { configDirs: [".codex"], defaultConfigDir: ".codex", skillsDir: [".agents", "skills"] },
+  trae: { configDirs: [".traecli", ".marscode", ".trae", ".trae-cn"], defaultConfigDir: ".trae" },
+  opencode: { configDirs: [".opencode"], defaultConfigDir: ".opencode", skillsDir: [".agents", "skills"] },
 };
 
 function makeSandbox(t) {
@@ -64,6 +66,7 @@ function createPlugin(root, name = "demo-plugin", opts = {}) {
   if (opts.agentsMd) putFile(join(dir, "AGENTS.md"), "# Instructions\n");
   if (opts.installDef) putFile(join(dir, "plugin-install.json"), opts.installDef);
   if (opts.sourcesDef) putFile(join(dir, "plugin-sources.json"), opts.sourcesDef);
+  for (const [relPath, content] of Object.entries(opts.extraFiles ?? {})) putFile(join(dir, relPath), content);
   return dir;
 }
 
@@ -285,4 +288,243 @@ test("CLI --dry-run and --dry-run --json end-to-end exit codes, schema, and zero
   const invalidFlag = runCli(["install", "cli-plugin", "--tool", "claude", "--target", target, "--plugin-dir", pluginDir, "--json"]);
   assert.equal(invalidFlag.status, 1);
   assert.match(invalidFlag.stderr, /--json is only supported with --dry-run/);
+});
+
+test("hook settings preflight catches EISDIR, symlink, ancestor, malformed JSON, and unreadable targets for claude and codex", (t) => {
+  const sb = makeSandbox(t);
+  const hookDef = {
+    hooks: {
+      SessionStart: [{ hooks: [{ type: "command", command: "${CLAUDE_PLUGIN_ROOT}/hooks/start.sh" }] }],
+    },
+  };
+  const pluginDir = createPlugin(sb, "hook-plugin", {
+    skills: [{ dir: "skills/s1", name: "s1" }],
+    extraFiles: {
+      "hooks/hooks.json": hookDef,
+      "hooks/codex-hooks.json": hookDef,
+      "hooks/start.sh": "#!/usr/bin/env bash\nexit 0\n",
+    },
+  });
+
+  // 1. EISDIR on .claude/settings.json matches real install failure without mutating target
+  const claudeDirTarget = join(sb, "claude-eisdir");
+  mkdirSync(join(claudeDirTarget, ".claude", "settings.json"), { recursive: true });
+  const beforeClaude = snapshotTree(claudeDirTarget);
+  const claudeDry = runCli(["install", "hook-plugin", "--tool", "claude", "--target", claudeDirTarget, "--plugin-dir", pluginDir, "--dry-run", "--json"]);
+  assert.equal(claudeDry.status, 1);
+  const claudePlan = JSON.parse(claudeDry.stdout);
+  assert.equal(claudePlan.ok, false);
+  assert.ok(claudePlan.diagnostics.some((d) => d.code === "HOOK_SETTINGS_PATH_CONFLICT" && d.path === ".claude/settings.json"));
+  assert.ok(claudePlan.operations.some((op) => op.kind === "hook" && op.action === "conflict" && op.path === ".claude/settings.json"));
+  assert.deepEqual(snapshotTree(claudeDirTarget), beforeClaude);
+  const claudeReal = runCli(["install", "hook-plugin", "--tool", "claude", "--target", claudeDirTarget, "--plugin-dir", pluginDir]);
+  assert.notEqual(claudeReal.status, 0);
+
+  // 2. EISDIR on .codex/hooks.json
+  const codexDirTarget = join(sb, "codex-eisdir");
+  mkdirSync(join(codexDirTarget, ".codex", "hooks.json"), { recursive: true });
+  const fakeHome = join(sb, "home");
+  const codexDry = runCli(["install", "hook-plugin", "--tool", "codex", "--target", codexDirTarget, "--plugin-dir", pluginDir, "--dry-run", "--json"], { HOME: fakeHome });
+  assert.equal(codexDry.status, 1);
+  const codexPlan = JSON.parse(codexDry.stdout);
+  assert.equal(codexPlan.ok, false);
+  assert.ok(codexPlan.diagnostics.some((d) => d.code === "HOOK_SETTINGS_PATH_CONFLICT" && d.path === ".codex/hooks.json"));
+
+  // 3. Symlink and non-directory ancestor
+  const symTarget = join(sb, "sym-target");
+  const realFile = join(sb, "outside-settings.json");
+  putFile(realFile, {});
+  mkdirSync(join(symTarget, ".claude"), { recursive: true });
+  symlinkSync(realFile, join(symTarget, ".claude", "settings.json"));
+  const symPlan = planInstall({ pluginId: "hook-plugin", tool: "claude", target: symTarget, pluginDir, toolDirectories: TOOLS });
+  assert.equal(symPlan.ok, false);
+  assert.ok(symPlan.diagnostics.some((d) => d.code === "HOOK_SETTINGS_PATH_CONFLICT" && d.path === ".claude/settings.json"));
+
+  const ancTarget = join(sb, "anc-target");
+  putFile(join(ancTarget, ".codex"), "blocking file\n");
+  const ancPlan = planInstall({ pluginId: "hook-plugin", tool: "codex", target: ancTarget, pluginDir, registerNative: false, toolDirectories: TOOLS });
+  assert.equal(ancPlan.ok, false);
+  assert.ok(ancPlan.diagnostics.some((d) => d.code === "PATH_ANCESTOR_CONFLICT" && d.path === ".codex/hooks.json"));
+
+  // 4. Malformed JSON, non-object root, invalid hooks shape, and unreadable file
+  for (const [label, body] of [
+    ["malformed", "{bad-json"],
+    ["array-root", "[]"],
+    ["non-object-hooks", JSON.stringify({ hooks: [] })],
+    ["non-array-event", JSON.stringify({ hooks: { SessionStart: "invalid" } })],
+  ]) {
+    const tDir = join(sb, `bad-${label}`);
+    putFile(join(tDir, ".claude", "settings.json"), body);
+    const badPlan = planInstall({ pluginId: "hook-plugin", tool: "claude", target: tDir, pluginDir, toolDirectories: TOOLS });
+    assert.equal(badPlan.ok, false, `expected failure for ${label}`);
+    assert.ok(badPlan.diagnostics.some((d) => d.code === "INVALID_HOOK_SETTINGS" && d.path === ".claude/settings.json"), `missing INVALID_HOOK_SETTINGS for ${label}`);
+  }
+
+  if (process.platform !== "win32" && process.getuid?.() !== 0) {
+    const unreadableTarget = join(sb, "unreadable-settings");
+    const unreadableFile = join(unreadableTarget, ".claude", "settings.json");
+    putFile(unreadableFile, {});
+    chmodSync(unreadableFile, 0o000);
+    try {
+      const plan = planInstall({ pluginId: "hook-plugin", tool: "claude", target: unreadableTarget, pluginDir, toolDirectories: TOOLS });
+      assert.equal(plan.ok, false);
+      assert.ok(plan.diagnostics.some((d) => d.code === "INVALID_HOOK_SETTINGS" && d.path === ".claude/settings.json"));
+    } finally {
+      chmodSync(unreadableFile, 0o644);
+    }
+  }
+
+  // 5. Malformed plugin hook definition fails preflight cleanly
+  const badDefPlugin = createPlugin(sb, "bad-hook-def", {
+    skills: [{ dir: "skills/s1", name: "s1" }],
+    extraFiles: { "hooks/hooks.json": "{broken" },
+  });
+  const badDefPlan = planInstall({ pluginId: "bad-hook-def", tool: "claude", target: join(sb, "clean-for-bad-def"), pluginDir: badDefPlugin, toolDirectories: TOOLS });
+  assert.equal(badDefPlan.ok, false);
+  assert.ok(badDefPlan.diagnostics.some((d) => d.code === "INVALID_HOOK_DEFINITION"));
+});
+
+test("hook settings preflight classifies create, update, skip, native hooks, workflow runtime, and dependency hooks", (t) => {
+  const sb = makeSandbox(t);
+  const hookDef = {
+    hooks: {
+      SessionStart: [{ hooks: [{ type: "command", command: "${CLAUDE_PLUGIN_ROOT}/hooks/start.sh" }] }],
+    },
+  };
+  const pluginDir = createPlugin(sb, "full-hooks", {
+    skills: [
+      { dir: "skills/s1", name: "s1" },
+      { dir: "skills/plugin-demo", name: "plugin-demo" },
+    ],
+    extraFiles: {
+      "hooks/hooks.json": hookDef,
+      "hooks/codex-hooks.json": hookDef,
+      "hooks/claude/permission-guard.js": "// guard\n",
+      "hooks/trae/permission-guard.js": "// guard\n",
+      "hooks/opencode/permission-guard.js": "// guard\n",
+      "skills/workflow-agent-permissions/hooks/rule.js": "// perm\n",
+    },
+  });
+
+  // Fresh target: creates hook settings, native guard, permissions, and runtime settings without duplicate settings ops
+  const freshTarget = join(sb, "fresh-hooks");
+  const createPlan = planInstall({ pluginId: "full-hooks", tool: "claude", target: freshTarget, pluginDir, toolDirectories: TOOLS });
+  assert.equal(createPlan.ok, true);
+  const settingsOps = createPlan.operations.filter((op) => op.path === ".claude/settings.json");
+  assert.equal(settingsOps.length, 1);
+  assert.equal(settingsOps[0].action, "create");
+  assert.ok(createPlan.operations.some((op) => op.kind === "hook" && op.action === "create" && op.path === ".claude/hooks/permission-guard.js"));
+  assert.ok(createPlan.operations.some((op) => op.kind === "permissions" && op.action === "create" && op.path === ".cannbot/permissions"));
+  assert.ok(createPlan.operations.some((op) => op.kind === "settings" && op.action === "create" && op.path === ".cannbot/settings.json"));
+
+  // Existing valid settings: update when hooks missing, skip when already registered
+  const updateTarget = join(sb, "update-hooks");
+  putFile(join(updateTarget, ".claude", "settings.json"), { permissions: { allow: [] } });
+  const updatePlan = planInstall({ pluginId: "full-hooks", tool: "claude", target: updateTarget, pluginDir, toolDirectories: TOOLS });
+  assert.equal(updatePlan.ok, true);
+  assert.equal(updatePlan.operations.find((op) => op.path === ".claude/settings.json")?.action, "update");
+
+  const skipTarget = join(sb, "skip-hooks");
+  const assetRoot = resolve(skipTarget, ".cannbot", "plugins", "full-hooks");
+  putFile(join(skipTarget, ".claude", "settings.json"), {
+    hooks: {
+      PreToolUse: [{ matcher: "Write|Edit|MultiEdit|NotebookEdit|Question", hooks: [{ type: "command", command: "node", args: ["${CLAUDE_PROJECT_DIR}/.claude/hooks/permission-guard.js"] }] }],
+      SessionStart: [{ hooks: [{ type: "command", command: `${assetRoot}/hooks/start.sh` }] }],
+    },
+  });
+  const skipPlan = planInstall({ pluginId: "full-hooks", tool: "claude", target: skipTarget, pluginDir, toolDirectories: TOOLS });
+  assert.equal(skipPlan.ok, true);
+  assert.equal(skipPlan.operations.find((op) => op.path === ".claude/settings.json")?.action, "skip");
+
+  // Trae EISDIR on .trae/hooks.json & OpenCode native plugin script planning
+  const traeTarget = join(sb, "trae-eisdir");
+  mkdirSync(join(traeTarget, ".trae", "hooks.json"), { recursive: true });
+  const traePlan = planInstall({ pluginId: "full-hooks", tool: "trae", target: traeTarget, pluginDir, toolDirectories: TOOLS });
+  assert.equal(traePlan.ok, false);
+  assert.ok(traePlan.diagnostics.some((d) => d.code === "HOOK_SETTINGS_PATH_CONFLICT" && d.path === ".trae/hooks.json"));
+
+  const ocPlan = planInstall({ pluginId: "full-hooks", tool: "opencode", target: join(sb, "oc-target"), pluginDir, toolDirectories: TOOLS });
+  assert.equal(ocPlan.ok, true);
+  assert.ok(ocPlan.operations.some((op) => op.kind === "hook" && op.action === "create" && op.path === ".opencode/plugin/permission-guard.js"));
+
+  // Workflow runtime conflicts & invalid runtime settings warning
+  const rtTarget = join(sb, "rt-conflict");
+  putFile(join(rtTarget, ".cannbot", "permissions"), "not a dir\n");
+  putFile(join(rtTarget, ".cannbot", "settings.json"), "{bad-json");
+  const rtPlan = planInstall({ pluginId: "full-hooks", tool: "claude", target: rtTarget, pluginDir, toolDirectories: TOOLS });
+  assert.equal(rtPlan.ok, false);
+  assert.ok(rtPlan.diagnostics.some((d) => d.code === "PERMISSIONS_PATH_CONFLICT" && d.path === ".cannbot/permissions"));
+  assert.ok(rtPlan.diagnostics.some((d) => d.severity === "warning" && d.code === "INVALID_RUNTIME_SETTINGS"));
+
+  // Dependency-provided hooks preflight
+  const depHookPlugin = createPlugin(sb, "dep-hooks-plugin", {
+    skills: [{ dir: "skills/s1", name: "s1" }],
+    installDef: {
+      dependencies: [
+        { name: "hook-dep", repository: "https://example.invalid/hook-dep.git", assets: { plugin: ".", hooks: { dir: "hooks" } } },
+      ],
+    },
+  });
+  const depTarget = join(sb, "dep-hook-target");
+  const depCheckout = join(depTarget, ".cannbot", "dependencies", "dep-hooks-plugin", "hook-dep");
+  mkdirSync(join(depCheckout, ".git"), { recursive: true });
+  putFile(join(depCheckout, "hooks", "hooks.json"), hookDef);
+  mkdirSync(join(depTarget, ".claude", "settings.json"), { recursive: true });
+  const prevSkip = process.env.CANNBOT_SKIP_DEPENDENCY_REPOS;
+  delete process.env.CANNBOT_SKIP_DEPENDENCY_REPOS;
+  t.after(() => { if (prevSkip !== undefined) process.env.CANNBOT_SKIP_DEPENDENCY_REPOS = prevSkip; });
+  const depPlan = planInstall({ pluginId: "dep-hooks-plugin", tool: "claude", target: depTarget, pluginDir: depHookPlugin, toolDirectories: TOOLS });
+  assert.equal(depPlan.ok, false);
+  assert.ok(depPlan.diagnostics.some((d) => d.code === "HOOK_SETTINGS_PATH_CONFLICT" && d.path === ".claude/settings.json"));
+});
+
+test("dry-run surfaces custom definition.initializer in text and JSON without executing it and validates invalid entries", (t) => {
+  const sb = makeSandbox(t);
+  const marker = join(sb, "initializer-executed.txt");
+  const pluginDir = createPlugin(sb, "custom-init-plugin", {
+    skills: [{ dir: "skills/s1", name: "s1" }],
+    installDef: { initializer: "tools/init.mjs" },
+    extraFiles: {
+      "tools/init.mjs": `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(marker)}, "ran");\nexport async function initialize() { throw new Error("must not run in dry-run"); }\n`,
+    },
+  });
+  const target = join(sb, "init-target");
+
+  const textRes = runCli(["install", "custom-init-plugin", "--tool", "claude", "--target", target, "--plugin-dir", pluginDir, "--dry-run"]);
+  assert.equal(textRes.status, 0, textRes.stderr);
+  assert.match(textRes.stdout, /initializer: tools\/init\.mjs \(custom initializer runs on real install; skipped in dry-run\)/);
+  assert.match(textRes.stdout, /WARNING \[CUSTOM_INITIALIZER_SKIPPED\]/);
+  assert.equal(existsSync(marker), false);
+  assert.equal(existsSync(target), false);
+
+  const jsonRes = runCli(["install", "custom-init-plugin", "--tool", "claude", "--target", target, "--plugin-dir", pluginDir, "--dry-run", "--json"]);
+  assert.equal(jsonRes.status, 0, jsonRes.stderr);
+  const parsed = JSON.parse(jsonRes.stdout);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.initializer?.entry, "tools/init.mjs");
+  assert.equal(parsed.initializer?.valid, true);
+  assert.equal(parsed.initializer?.executed, false);
+  assert.ok(parsed.diagnostics.some((d) => d.severity === "warning" && d.code === "CUSTOM_INITIALIZER_SKIPPED"));
+  assert.equal(existsSync(marker), false);
+
+  // Invalid initializers fail dry-run just like real install
+  const outside = join(sb, "outside-init.mjs");
+  putFile(outside, "export async function initialize() {}\n");
+  for (const [label, setup] of [
+    ["missing", () => ({ installDef: { initializer: "tools/missing.mjs" } })],
+    ["relative-escape", () => ({ installDef: { initializer: "../outside-init.mjs" } })],
+    ["absolute", () => ({ installDef: { initializer: outside } })],
+    ["directory", () => ({ installDef: { initializer: "skills" } })],
+    ["symlink-escape", (dir) => { symlinkSync(outside, join(dir, "escape.mjs")); return { installDef: { initializer: "escape.mjs" } }; }],
+  ]) {
+    const pDir = createPlugin(sb, `bad-init-${label}`, { skills: [{ dir: "skills/s1", name: "s1" }] });
+    const extra = setup(pDir);
+    putFile(join(pDir, "plugin-install.json"), extra.installDef);
+    const res = runCli(["install", `bad-init-${label}`, "--tool", "claude", "--target", target, "--plugin-dir", pDir, "--dry-run", "--json"]);
+    assert.equal(res.status, 1, `expected failure for ${label}`);
+    const badPlan = JSON.parse(res.stdout);
+    assert.equal(badPlan.ok, false);
+    assert.equal(badPlan.initializer?.valid, false);
+    assert.ok(badPlan.diagnostics.some((d) => d.severity === "error" && d.code === "INVALID_INITIALIZER"), `missing INVALID_INITIALIZER for ${label}`);
+  }
 });

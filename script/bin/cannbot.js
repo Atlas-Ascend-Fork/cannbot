@@ -1437,6 +1437,7 @@ async function install(options, initializing = [], skipInitializer = false) {
       registerNative: options.registerNative !== false,
       toolDirectories: TOOL_DIRECTORIES,
       initializing,
+      skipInitializer,
     });
     console.log(options.json ? JSON.stringify(plan, null, 2) : formatInstallPlan(plan));
     if (!plan.ok) process.exitCode = 1;
