@@ -119,21 +119,22 @@ nodes:
     title: Verify TTK works in the current environment
     goal:
       - "Determine whether TTK works in the current environment, for later operator functional and performance verification."
-      - "Faithfully run the environment check and the three shipped sample test commands (kernel, geir, aclnn; the e2e path is excluded), save each command's output to disk, and report the results exactly as produced (PASS or FAIL, as-is)."
+      - "Faithfully run the environment check and the four shipped sample test commands (kernel, geir, aclnn, e2e/ONNX), save each command's output to disk, and report the results exactly as produced (PASS or FAIL, as-is)."
     approach:
       - "Change into the cloned repo: `cd $WORK_DIR/ops-test-kit` (TTK commands must run from the ops-test-kit directory)."
       - "Run every command below in a login-environment shell (e.g. `bash -lc '<cmd>'`, or source /etc/profile in the current shell first). Agent shells are often non-login and can miss environment entries (PATH, LD_LIBRARY_PATH) that the python3 interpreter and native libraries need to load; an interpreter-level ImportError from a bare `python3 -m ttk` in such a shell is an environment issue, not a TTK result."
       - "Create the output directory: `mkdir -p $WORK_DIR/ops-test-kit/ttk-verify`."
       - "Record each environment-check or sample command and its exit code in `$WORK_DIR/ops-test-kit/ttk-verify/exit-codes.txt` immediately after execution. Preserve each command's original output in its log."
       - "Run the environment check and save its output: `python3 -m ttk info > $WORK_DIR/ops-test-kit/ttk-verify/env-info.txt 2>&1`."
-      - "Pick the input files at runtime instead of hardcoding them: for kernel and geir pick any one file from `$WORK_DIR/ops-test-kit/examples/case_store/kernel/*.csv`, for aclnn pick any one from `$WORK_DIR/ops-test-kit/examples/case_store/aclnn/*.csv` (for example, the first CSV in that directory). Record which file each command used."
-      - "Run the three runnable sample test paths in order with the picked files, each saving its full output to a log file under `$WORK_DIR/ops-test-kit/ttk-verify/` (skip the e2e path entirely — it is out of scope for this verification). For each path, append `--ti=0` to run only the first case in the picked CSV; do not run the full CSV:"
+      - "Pick the input files at runtime instead of hardcoding them: for kernel and geir pick any one file from `$WORK_DIR/ops-test-kit/examples/case_store/kernel/*.csv`, for aclnn pick any one from `$WORK_DIR/ops-test-kit/examples/case_store/aclnn/*.csv` (e.g. the first match of listing that directory and taking its first CSV), and for e2e use `$WORK_DIR/ops-test-kit/examples/case_store/e2e/onnx_cases.csv` (that file is <picked-e2e.csv>) and select the TTK-provided explicit-opset sample `onnx_add_v13`. Record which file each command used and which e2e testcase was picked."
+      - "Run the four sample test paths in order with the picked files, each saving its full output to a log file under `$WORK_DIR/ops-test-kit/ttk-verify/`. For the kernel, geir and aclnn paths, append `--ti=0` to run only the first case in the picked CSV; do not run the full CSV. For the e2e path, select the case by name with `-t onnx_add_v13` and do not use `--ti`:"
       - "`python3 -m ttk kernel -i <picked-kernel.csv> --ti=0 > $WORK_DIR/ops-test-kit/ttk-verify/kernel.log 2>&1`"
       - "`python3 -m ttk geir -i <picked-kernel.csv> --ti=0 > $WORK_DIR/ops-test-kit/ttk-verify/geir.log 2>&1`"
       - "`python3 -m ttk aclnn -i <picked-aclnn.csv> --ti=0 > $WORK_DIR/ops-test-kit/ttk-verify/aclnn.log 2>&1`"
+      - "`python3 -m ttk e2e -i <picked-e2e.csv> -t onnx_add_v13 > $WORK_DIR/ops-test-kit/ttk-verify/e2e.log 2>&1`"
     acceptance:
-      - "Every command was actually executed and its output saved: $WORK_DIR/ops-test-kit/ttk-verify/ contains env-info.txt (non-empty, with a `Found N device(s)` block), the three non-empty logs kernel.log, geir.log, aclnn.log (each containing a final testcase summary), and exit-codes.txt covering all four commands. e2e.log is not required."
-      - "The environment check and all three sample commands exited with code 0. Each sample's final summary reports Total > 0, PASS = Total, FAIL = 0, SKIP/NA = 0, and PassRate = 100%. Read these values from either the current table or a legacy key-value summary; accept formatting differences such as `100.00% (1/1)` and ignore decorative titles and spacing."
+      - "Every command was actually executed and its output saved: $WORK_DIR/ops-test-kit/ttk-verify/ contains env-info.txt (non-empty, with a `Found N device(s)` block), the four non-empty logs kernel.log, geir.log, aclnn.log, e2e.log (each containing a final testcase summary), and exit-codes.txt covering all five commands."
+      - "The environment check and all four sample commands exited with code 0. Each sample's final summary reports Total > 0, PASS = Total, FAIL = 0, SKIP/NA = 0, and PassRate = 100%. Read these values from either the current table or a legacy key-value summary; accept formatting differences such as `100.00% (1/1)` and ignore decorative titles and spacing."
       - "A nonzero exit code, failed or skipped case, missing command result or summary, or inconsistent counters makes verification fail. Keep the original logs and report the observed result; subsequent workflow handling follows this node's on_exhaust setting."
     out_of_scope:
       - "Do not fix or work around any failure: do not edit example CSVs, docs, or source, do not modify or reinstall anything, and do not retry or patch commands to force a pass; report results exactly as produced."
@@ -141,7 +142,7 @@ nodes:
     depends_on:
       - setup-ops-test-kit
     max_retries: 0
-    on_exhaust: continue
+    on_exhaust: exit
   - id: setup-xpu-server
     task_type: normal
     executor: general-executor

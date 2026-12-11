@@ -119,20 +119,21 @@ nodes:
     title: Verify TTK works in the current environment
     goal:
       - "Determine whether TTK works in the current environment, for later operator functional and performance verification."
-      - "Faithfully run the environment check and the three shipped sample test commands (kernel, geir, aclnn; the e2e path is excluded), save each command's output to disk, and report the results exactly as produced (PASS or FAIL, as-is)."
+      - "Faithfully run the environment check and the four shipped sample test commands (kernel, geir, aclnn, e2e/ONNX), save each command's output to disk, and report the results exactly as produced (PASS or FAIL, as-is)."
     approach:
       - "Change into the cloned repo: `cd $WORK_DIR/ops-test-kit` (TTK commands must run from the ops-test-kit directory)."
       - "Create the output directory: `mkdir -p $WORK_DIR/ops-test-kit/ttk-verify`."
       - "Record each environment-check or sample command and its exit code in `$WORK_DIR/ops-test-kit/ttk-verify/exit-codes.txt` immediately after execution. Preserve each command's original output in its log."
       - "Run the environment check and save its output: `python3 -m ttk info > $WORK_DIR/ops-test-kit/ttk-verify/env-info.txt 2>&1`."
-      - "Pick the input files at runtime instead of hardcoding them: for kernel and geir pick any one file from `$WORK_DIR/ops-test-kit/examples/case_store/kernel/*.csv`, for aclnn pick any one from `$WORK_DIR/ops-test-kit/examples/case_store/aclnn/*.csv` (e.g. the first match of listing that directory and taking its first CSV). Record which file each command used."
-      - "Run the three runnable sample test paths in order with the picked files, each saving its full output to a log file under `$WORK_DIR/ops-test-kit/ttk-verify/` (skip the e2e path entirely — it is out of scope for this verification). For each path, append `--ti=0` to run only the first case in the picked CSV; do not run the full CSV:"
+      - "Pick the input files at runtime instead of hardcoding them: for kernel and geir pick any one file from `$WORK_DIR/ops-test-kit/examples/case_store/kernel/*.csv`, for aclnn pick any one from `$WORK_DIR/ops-test-kit/examples/case_store/aclnn/*.csv` (e.g. the first match of listing that directory and taking its first CSV), and for e2e use `$WORK_DIR/ops-test-kit/examples/case_store/e2e/onnx_cases.csv` (that file is <picked-e2e.csv>) and select the TTK-provided explicit-opset sample `onnx_add_v13`. Record which file each command used and which e2e testcase was picked."
+      - "Run the four sample test paths in order with the picked files, each saving its full output to a log file under `$WORK_DIR/ops-test-kit/ttk-verify/`. For the kernel, geir and aclnn paths, append `--ti=0` to run only the first case in the picked CSV; do not run the full CSV. For the e2e path, select the case by name with `-t onnx_add_v13` and do not use `--ti`:"
       - "`python3 -m ttk kernel -i <picked-kernel.csv> --ti=0 > $WORK_DIR/ops-test-kit/ttk-verify/kernel.log 2>&1`"
       - "`python3 -m ttk geir -i <picked-kernel.csv> --ti=0 > $WORK_DIR/ops-test-kit/ttk-verify/geir.log 2>&1`"
       - "`python3 -m ttk aclnn -i <picked-aclnn.csv> --ti=0 > $WORK_DIR/ops-test-kit/ttk-verify/aclnn.log 2>&1`"
+      - "`python3 -m ttk e2e -i <picked-e2e.csv> -t onnx_add_v13 > $WORK_DIR/ops-test-kit/ttk-verify/e2e.log 2>&1`"
     acceptance:
-      - "Every command was actually executed and its output saved: $WORK_DIR/ops-test-kit/ttk-verify/ contains env-info.txt (non-empty, with a `Found N device(s)` block), the three non-empty logs kernel.log, geir.log, aclnn.log (each containing a final testcase summary), and exit-codes.txt covering all four commands. e2e.log is not required."
-      - "The environment check and all three sample commands exited with code 0. Each sample's final summary reports Total > 0, PASS = Total, FAIL = 0, SKIP/NA = 0, and PassRate = 100%. Read these values from either the current table or a legacy key-value summary; accept formatting differences such as `100.00% (1/1)` and ignore decorative titles and spacing."
+      - "Every command was actually executed and its output saved: $WORK_DIR/ops-test-kit/ttk-verify/ contains env-info.txt (non-empty, with a `Found N device(s)` block), the four non-empty logs kernel.log, geir.log, aclnn.log, e2e.log (each containing a final testcase summary), and exit-codes.txt covering all five commands."
+      - "The environment check and all four sample commands exited with code 0. Each sample's final summary reports Total > 0, PASS = Total, FAIL = 0, SKIP/NA = 0, and PassRate = 100%. Read these values from either the current table or a legacy key-value summary; accept formatting differences such as `100.00% (1/1)` and ignore decorative titles and spacing."
       - "A nonzero exit code, failed or skipped case, missing command result or summary, or inconsistent counters makes verification fail. Keep the original logs and report the observed result; subsequent workflow handling follows this node's on_exhaust setting."
     out_of_scope:
       - "Do not fix or work around any failure: do not edit example CSVs, docs, or source, do not modify or reinstall anything, and do not retry or patch commands to force a pass; report results exactly as produced."
@@ -1068,6 +1069,33 @@ nodes:
       - gen-golden
     max_retries: 2
     on_exhaust: exit
+  - id: onnx-impl-smoke
+    task_type: normal
+    title: "ONNX route smoke - validate the operator package's ONNX plugin with TTK"
+    executor: general-executor
+    verifier: general-verifier
+    depends_on:
+      - blackbox-run-l0-100pct
+      - aclnn-impl-smoke
+    goal:
+      - "If the operator package at $WORK_DIR/op has a framework/onnx/*_onnx_plugin.cpp, prove its TTK ONNX route on the final package; otherwise record N/A with exact evidence and do not invent a mapping. This task generates no plugin."
+    approach:
+      - "Read op.name from $WORK_DIR/spec/spec.yaml and look for $WORK_DIR/op/framework/onnx/*_onnx_plugin.cpp. If none exists, write $WORK_DIR/op/tests/onnx/onnx-route.RECORD.md with status N/A, the exact lookup command and its output, then stop."
+      - "Parse the first plugin's REGISTER_CUSTOM_OP(<CANN OpType>) and OriginOpType({\"ai.onnx::<opset>::<OpType>\"}); require a standard ai.onnx OpType and opset <= 18. If the mapping is missing or fails either check, write the N/A RECORD with the parsed values and stop. Never infer the mapping from the operator name."
+      - "Generate $WORK_DIR/op/tests/onnx/ttk_cases.csv from $WORK_DIR/op/tests/blackbox/ttk/blackbox_l0.csv: one data row per dtype declared in spec.yaml, api_name onnx.<opset>.<OpType>, and shapes/dtypes/attributes copied from a source row; record every row-to-source mapping."
+      - "Source $WORK_DIR/dev-package/vendors/<OpPascal>/bin/set_env.bash, then from $WORK_DIR/ops-test-kit clear the onnx_om/ and onnx_cache/ directories with a bounded find ... -delete (no recursive forced deletion) and run python3 -m ttk e2e -i $WORK_DIR/op/tests/onnx/ttk_cases.csv --pc=1 --device-whitelist 0 --run 1 --compare mixed -o $WORK_DIR/op/tests/onnx/result.csv > $WORK_DIR/op/tests/onnx/ttk_onnx.log 2>&1, keeping TTK profiling enabled (do not pass --task-prof false)."
+      - "Require every result row precision_status=PASS, then run the workflow's task-local ONNX source checker: python3 <ops-registry-invoke skill>/scripts/check_onnx_source.py --result <result.csv> --log <ttk_onnx.log> --vendor $WORK_DIR/dev-package/vendors/<OpPascal> --optype <CANN OpType> [--unique-optype]: exit 0 = custom-source proven PASS, exit 2 = built-in/unproven N/A, exit 1 = evidence/environment FAIL."
+      - "Write $WORK_DIR/op/tests/onnx/onnx-route.RECORD.md with the parsed mapping, generated cases, executed commands, per-case result cells and the checker's source-proof line; record status PASS, N/A or FAIL."
+    acceptance:
+      - "On success, $WORK_DIR/op/tests/onnx/onnx-route.RECORD.md exists, its status is PASS or N/A, and it matches the recorded evidence; a FAIL status is written with its reason before the task fails."
+      - "N/A branch: the RECORD carries the exact evidence for no plugin, no standard ai.onnx mapping, or an unproven built-in hit; no custom-route PASS is claimed."
+      - "PASS branch: ttk_cases.csv is non-empty, every result row has precision_status=PASS, and check_onnx_source.py exits 0 with the source-proof line quoted in the RECORD."
+      - "Frozen assets: the package sources, $WORK_DIR/golden.py, $WORK_DIR/spec/spec.yaml, the TTK checkout and the blackbox/GEIR suites are unchanged."
+    out_of_scope:
+      - "Write only $WORK_DIR/op/tests/onnx/; never generate or edit an ONNX plugin, CMake or op_host source in this task, and never modify TTK or any operator source."
+      - "Do not invent an ONNX mapping or substitute a built-in operator for the package OpType."
+    max_retries: 2
+    on_exhaust: exit
   - id: doc-gen
     task_type: normal
     title: Generate the operator docs under $WORK_DIR/docs/ (aclnn API doc + linked README) and pass the paired-docs validator
@@ -1093,6 +1121,7 @@ nodes:
     depends_on:
       - blackbox-determinism-l0
       - torch-impl-smoke
+      - onnx-impl-smoke
       - blackbox-run-l0-100pct
       - blackbox-run-l1-100pct
       - blackbox-run-l2-100pct
