@@ -160,12 +160,16 @@ def log_event(work_dir, **kv):
         kv,
         timestamp=datetime.now(timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M:%S"),
     )
-    with open(os.path.join(work_dir, ".workflow", "log.jsonl"), "a", encoding="utf-8") as f:
+    with open(
+        os.path.join(work_dir, ".workflow", "log.jsonl"), "a", encoding="utf-8"
+    ) as f:
         f.write(json.dumps(kv, ensure_ascii=False) + "\n")
 
 
 def load_status(work_dir):
-    with open(os.path.join(work_dir, ".workflow", "status.json"), encoding="utf-8") as f:
+    with open(
+        os.path.join(work_dir, ".workflow", "status.json"), encoding="utf-8"
+    ) as f:
         return json.load(f)
 
 
@@ -217,7 +221,9 @@ def acquire_lock(work_dir):
 def reset_transient(work_dir):
     """瞬态重置（崩溃恢复 / [] 空轮自愈）：running→pending、verifying→executed。"""
     status = load_status(work_dir)
-    hits = [t for t in status["tasks"].values() if t["status"] in ("running", "verifying")]
+    hits = [
+        t for t in status["tasks"].values() if t["status"] in ("running", "verifying")
+    ]
     if not hits:
         return 0
     for t in hits:
@@ -237,16 +243,30 @@ def session_path(work_dir, task_id, phase):
 
 
 WORKFLOW_DIR_NAME = ".workflow"  # 快照/恢复都要跳过的账本目录
-CP = shutil.which("cp") or "cp"  # 绝对路径（G.EDV.05）；--reflink=auto 依赖 GNU cp
+CP = shutil.which("cp") or "cp"  # 绝对路径（G.EDV.05）；GNU cp 优先启用 --reflink=auto
+_CP_REFLINK_SUPPORTED = None
+
+
+def _cp_flags():
+    """返回归档拷贝参数；GNU cp 支持 --reflink=auto 时启用 CoW，否则退化为 -a。"""
+    global _CP_REFLINK_SUPPORTED
+    if _CP_REFLINK_SUPPORTED is None:
+        try:
+            proc = subprocess.run([CP, "--help"], capture_output=True, text=True)
+            _CP_REFLINK_SUPPORTED = "--reflink" in (proc.stdout + proc.stderr)
+        except OSError:
+            _CP_REFLINK_SUPPORTED = False
+    return ["-a", "--reflink=auto"] if _CP_REFLINK_SUPPORTED else ["-a"]
 
 
 def copy_tree(src, dst):
-    """把 src 下除 .workflow 外的顶层条目逐一 cp 到 dst（reflink=auto：CoW 零拷贝，不支持则退化）。"""
+    """把 src 下除 .workflow 外的顶层条目逐一 cp 到 dst（支持 reflink 则 CoW，否则常规归档拷贝）。"""
     os.makedirs(dst, exist_ok=True)
+    flags = _cp_flags()
     for name in os.listdir(src):
         if name == WORKFLOW_DIR_NAME:
             continue
-        subprocess.run([CP, "-a", "--reflink=auto", os.path.join(src, name), dst + "/"], check=True)
+        subprocess.run([CP, *flags, os.path.join(src, name), dst + "/"], check=True)
 
 
 def clear_tree(path):
@@ -294,7 +314,18 @@ def update(work_dir, task_id, reply):
 def report(work_dir):
     status = load_status(work_dir)
     for tid, t in sorted(status["tasks"].items()):
-        print("[orchestrator]   %s: %s (retries=%d)" % (tid, t["status"], t.get("retries", 0)))
+        print(
+            "[orchestrator]   %s: %s (retries=%d)"
+            % (tid, t["status"], t.get("retries", 0))
+        )
+    try:
+        import metrics
+
+        summary = metrics.collect_metrics(work_dir)
+        for line in metrics.format_metrics(summary).splitlines():
+            print("[orchestrator]   %s" % line)
+    except (OSError, ValueError, KeyError):
+        pass
 
 
 def run_agent(entry, provider, work_dir, dry_map, task_executor=None):
@@ -314,7 +345,9 @@ def run_agent(entry, provider, work_dir, dry_map, task_executor=None):
             # "|文本" 可显式覆盖（如 "$VERDICT:fail:原因|pass" 模拟裁决文件与文本矛盾）
             body, _, text = reply[len(VERDICT_PREFIX) :].partition("|")
             verdict, _, reason = body.partition(":")
-            write_verdict_file(work_dir, entry["task_id"], verdict.strip(), reason.strip() or None)
+            write_verdict_file(
+                work_dir, entry["task_id"], verdict.strip(), reason.strip() or None
+            )
             reply = text or ("通过" if verdict.strip() == "pass" else "失败")
         return reply, reply == CRASH
     path = session_path(work_dir, entry["task_id"], entry["_phase"])
@@ -454,7 +487,10 @@ def harvest_done(work_dir, inflight):
         if rc != 0:
             # 单任务更新失败不停机：可能因 agent 越权直改 status.json 等。
             # 记录后继续回收其余任务，交由下一轮调度重试/告警。
-            err("状态更新失败: %s (reply=%r)，跳过并继续" % (entry["task_id"], reply[:200]))
+            err(
+                "状态更新失败: %s (reply=%r)，跳过并继续"
+                % (entry["task_id"], reply[:200])
+            )
 
 
 def terminal_exit(work_dir, verdict):
@@ -510,9 +546,12 @@ def ask_get_task(work_dir):
     try:
         out = json.loads(proc.stdout)
     except json.JSONDecodeError:
-        return None, err("get_task 输出无法解析: %r stderr=%r" % (proc.stdout, proc.stderr))
+        return None, err(
+            "get_task 输出无法解析: %r stderr=%r" % (proc.stdout, proc.stderr)
+        )
     if not (
-        isinstance(out, list) or (isinstance(out, dict) and out.get("result") in TERMINAL_RESULTS)
+        isinstance(out, list)
+        or (isinstance(out, dict) and out.get("result") in TERMINAL_RESULTS)
     ):
         return None, err("get_task 输出无法解析: %r" % proc.stdout)
     return out, None
@@ -547,7 +586,14 @@ def dispatch_batch(ctx, batch):
             return err("任务状态预占失败: %s" % entry["task_id"])
     for entry in batch:
         ctx.inflight[
-            ctx.executor.submit(run_agent, entry, ctx.provider, ctx.work_dir, ctx.dry_map, ctx.task_executor)
+            ctx.executor.submit(
+                run_agent,
+                entry,
+                ctx.provider,
+                ctx.work_dir,
+                ctx.dry_map,
+                ctx.task_executor,
+            )
         ] = entry
     return None
 
@@ -608,11 +654,21 @@ def loop_step(ctx):
 
 def loop(work_dir, provider, dry_map, task_executor=None):
     max_parallel = read_max_parallel(work_dir)
-    if not isinstance(max_parallel, int) or isinstance(max_parallel, bool) or max_parallel < 1:
+    if (
+        not isinstance(max_parallel, int)
+        or isinstance(max_parallel, bool)
+        or max_parallel < 1
+    ):
         return err("无法从 workflow yaml 读取合法的 max_parallel")
 
     # 常驻共享池 + 全部轮间状态聚合进 ctx（仅主线程读写）
-    ctx = LoopContext(work_dir, provider, dry_map, ThreadPoolExecutor(max_workers=max_parallel), task_executor)
+    ctx = LoopContext(
+        work_dir,
+        provider,
+        dry_map,
+        ThreadPoolExecutor(max_workers=max_parallel),
+        task_executor,
+    )
     try:
         while True:
             exit_code = loop_step(ctx)
@@ -624,7 +680,9 @@ def loop(work_dir, provider, dry_map, task_executor=None):
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Workflow orchestrator")
-    parser.add_argument("--yaml", required=True, help="path to the workflow definition file")
+    parser.add_argument(
+        "--yaml", required=True, help="path to the workflow definition file"
+    )
     parser.add_argument(
         "--work-dir", required=True, help="working directory for all workflow artifacts"
     )
@@ -634,7 +692,9 @@ def parse_args():
         default=None,
         help="Coding Agent CLI used to execute the workflow's tasks",
     )
-    parser.add_argument("--prompt", default=None, help="development task prompt (first run only)")
+    parser.add_argument(
+        "--prompt", default=None, help="development task prompt (first run only)"
+    )
     parser.add_argument(
         "--dry-run",
         action="store_true",
@@ -713,7 +773,9 @@ def main(task_executor=None, args=None):
     if task_executor is None and not args.dry_run and not args.provider:
         return err("必须提供 --provider（或用 --dry-run 模拟）")
     if acquire_lock(args.work_dir) is None:
-        return err("另一个 orchestrator 实例正在运行（.workflow/orchestrator.lock），拒绝双跑")
+        return err(
+            "另一个 orchestrator 实例正在运行（.workflow/orchestrator.lock），拒绝双跑"
+        )
     rc = prepare_workflow(args)
     if rc != 0:
         return rc
@@ -727,7 +789,12 @@ def main(task_executor=None, args=None):
         except (OSError, json.JSONDecodeError):
             dry_map = {}
     try:
-        return loop(args.work_dir, PROVIDERS.get(getattr(args, "provider", None)), dry_map, task_executor)
+        return loop(
+            args.work_dir,
+            PROVIDERS.get(getattr(args, "provider", None)),
+            dry_map,
+            task_executor,
+        )
     except (OSError, KeyError, ValueError, subprocess.CalledProcessError) as e:
         # JSONDecodeError ⊂ ValueError，不重复捕获；CalledProcessError = copy_tree 的 cp 失败
         return err("主循环异常: %s" % e)

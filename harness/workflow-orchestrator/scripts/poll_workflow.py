@@ -53,6 +53,7 @@ import yaml
 
 import approve_task  # 复用审批文件路径的百分号编码
 import get_task  # 复用 yaml 契约校验与子图加载
+import metrics  # 执行指标与关键路径分析
 
 STATE_NAME = "skill_poll.state"
 WINDOW = 5  # 任务窗口行数
@@ -360,25 +361,64 @@ def status_sections(wf_dir, fallback_work_dir):
     return sections, None
 
 
+def _build_json_payload(wf_dir, work_dir_arg, event_lines):
+    """构建 --json 模式的结构化输出（含事件、进展计数、待审批与执行指标）。"""
+    status_path = os.path.join(wf_dir, "status.json")
+    progress, pending = {"done": 0, "total": 0, "percent": 0}, []
+    if os.path.isfile(status_path):
+        try:
+            with open(status_path, encoding="utf-8") as f:
+                status = json.load(f)
+        except (OSError, json.JSONDecodeError) as e:
+            return None, "status.json 读取失败: %s" % e
+        tasks = status.get("tasks")
+        if not isinstance(tasks, dict):
+            return None, "status.json 的 tasks 必须是 mapping"
+        entries = [e for e in tasks.values() if isinstance(e, dict)]
+        total = len(entries)
+        done = sum(1 for e in entries if e.get("status") == "pass")
+        pct = round(100 * done / total) if total else 0
+        progress = {"done": done, "total": total, "percent": pct}
+        work_dir = status.get("work_dir") or os.path.abspath(work_dir_arg)
+        pending = pending_approval_ids(tasks, work_dir)
+    return {
+        "events": event_lines,
+        "progress": progress,
+        "pending_approvals": pending,
+        "metrics": metrics.collect_metrics(work_dir_arg),
+    }, None
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(
         description="轮询工作流状态（stdout 即待展示文本：事件/进展/待审批），只读"
     )
     p.add_argument("--work-dir", required=True)
+    p.add_argument("--metrics", action="store_true", help="附加执行指标与关键路径分析")
+    p.add_argument("--json", action="store_true", help="输出结构化 JSON 与执行指标")
     args = p.parse_args(argv)
     wf_dir = os.path.join(args.work_dir, ".workflow")
     state = read_state(wf_dir)
     event_lines, offset, err = read_events(wf_dir, state)
     if err:
         return fail(err)
-    sections, err = status_sections(wf_dir, args.work_dir)
-    if err:
-        return fail(err)
-    if event_lines:
-        sections.insert(0, "\n".join(event_lines))
-    # stdout 是展示接口；先输出并刷新，再落状态，崩溃时宁可重播也不丢事件。
-    if sections:
-        _write_output("\n\n".join(sections))
+    if args.json:
+        payload, err = _build_json_payload(wf_dir, args.work_dir, event_lines)
+        if err:
+            return fail(err)
+        _write_output(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        sections, err = status_sections(wf_dir, args.work_dir)
+        if err:
+            return fail(err)
+        if args.metrics and os.path.isfile(os.path.join(wf_dir, "status.json")):
+            rep = metrics.collect_metrics(args.work_dir)
+            sections.append(metrics.format_metrics(rep))
+        if event_lines:
+            sections.insert(0, "\n".join(event_lines))
+        # stdout 是展示接口；先输出并刷新，再落状态，崩溃时宁可重播也不丢事件。
+        if sections:
+            _write_output("\n\n".join(sections))
     new_state = {"events_offset": offset}
     if new_state != state:
         try:

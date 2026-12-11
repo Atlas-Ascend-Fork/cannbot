@@ -45,6 +45,18 @@ prompt：实现指定功能，运行测试，并生成结果报告。
 
 开始一次独立运行时，使用新的 `work_dir`。
 
+### 执行指标与关键路径分析
+
+工作流运行过程中或结束后，编排器会在终态摘要中展示执行指标与 DAG 关键路径瓶颈分析；也可以随时只读查询：
+
+```bash
+python3 scripts/poll_workflow.py --work-dir <work_dir> --metrics
+python3 scripts/poll_workflow.py --work-dir <work_dir> --json
+python3 scripts/metrics.py --work-dir <work_dir> [--json]
+```
+
+分析结果基于 `.workflow/status.json`、`.workflow/log.jsonl` 与工作流（含已展开子图）YAML 计算单任务执行/验证耗时、排队与审批等待时间、重试与回滚开销、整体并行度及最长依赖关键路径。
+
 ## YAML 配置
 
 工作流文件包含顶层配置和 `nodes` 任务列表：

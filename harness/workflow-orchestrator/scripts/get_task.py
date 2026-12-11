@@ -398,30 +398,81 @@ def _node_of(tid, node_by_id, subs):
     return node
 
 
-def _graph(stream, node_by_id, tasks):
-    """正向(children)/反向(parents)邻接：stream 边 + 子图节点依赖边(dep→子图节点) + 子图节点成员边(子图节点→子任务)。
+def _collect_subgraph_members(sub_ids, all_ids, deps_of):
+    """Map each subgraph id to its members and inherited entry dependencies."""
+    members_of, entry_deps = {}, {}
+    for sg in sub_ids:
+        direct = sorted(t for t in all_ids if t.rpartition("/")[0] == sg)
+        members_of[sg] = direct or sorted(t for t in all_ids if t.startswith(sg + "/"))
+        deps = list(deps_of.get(sg, []))
+        entry_deps[sg] = deps or list(entry_deps.get(sg.rpartition("/")[0], []))
+    return members_of, entry_deps
 
-    subgraph 节点不在 stream 里；不补这两类边，_descendants/_ancestors 就穿不过子图节点
-    （经子图节点才是下游的节点会漏判，经子图节点才是上游的节点 advice range 会漏收）。
+
+def _collect_inner_deps(mems, deps_of):
+    """Collect intra-subgraph dependency targets among ``mems``."""
+    mem_set = set(mems)
+    inner = set()
+    for m in mems:
+        inner.update(mem_set.intersection(deps_of.get(m, ())))
+    return inner
+
+
+def _link_many(sources, target, link):
+    for src in sources:
+        link(src, target)
+
+
+def _link_subgraph_entry(mems, sg_entry_deps, deps_of, skip_entry, link):
+    """Connect subgraph entry dependencies to root members not already in stream."""
+    for m in mems:
+        if m not in skip_entry and not deps_of.get(m):
+            _link_many(sg_entry_deps, m, link)
+
+
+def _graph(stream, node_by_id, tasks):
+    """正向(children)/反向(parents)邻接：含 stream 边及子图入口/成员/出口边。
+
+    subgraph 节点作为完成汇聚点：上游连向子图入口成员，末端成员连向 subgraph，下游从
+    subgraph 接出；无已物化成员时上游直连 subgraph，保证跨子图遍历准确且无环。
     """
-    children, parents = {}, {}
+    children, parents, seen = {}, {}, set()
 
     def link(parent, child):
-        children.setdefault(parent, []).append(child)
-        parents.setdefault(child, []).append(parent)
+        if parent != child and (parent, child) not in seen:
+            seen.add((parent, child))
+            children.setdefault(parent, []).append(child)
+            parents.setdefault(child, []).append(parent)
 
+    deps_of = {tid: list(n.get("depends_on", [])) for tid, n in node_by_id.items()}
+    deps_of.update({tid: list(deps) for _, tid, deps in stream})
+    all_ids = set(deps_of) | set(tasks)
+    sub_ids = sorted(
+        (sg for sg, n in node_by_id.items() if n.get("task_type") == "subgraph"),
+        key=lambda s: (s.count("/"), s),
+    )
+    members_of, entry_deps = _collect_subgraph_members(sub_ids, all_ids, deps_of)
+
+    stream_ids = set()
     for _, tid, deps in stream:
-        for d in deps:
-            link(d, tid)
-    for sg, node in node_by_id.items():
-        if node.get("task_type") != "subgraph":
+        stream_ids.add(tid)
+        _link_many(deps or entry_deps.get(tid.rpartition("/")[0], []), tid, link)
+    skip_entry = stream_ids | set(members_of)
+    for sg in sub_ids:
+        mems = members_of[sg]
+        if not mems:
+            _link_many(entry_deps[sg], sg, link)
             continue
-        for d in node["depends_on"]:
-            link(d, sg)  # 子图节点依赖边：dep → 子图节点
-        for tid in set(tasks) | set(node_by_id):
-            if tid.rpartition("/")[0] == sg:
-                link(sg, tid)  # 子图节点成员边：子图节点 → 已物化子任务
+        inner = _collect_inner_deps(mems, deps_of)
+        _link_subgraph_entry(mems, entry_deps[sg], deps_of, skip_entry, link)
+        leaves = [m for m in mems if m not in inner] or mems
+        _link_many(leaves, sg, link)
     return children, parents
+
+
+def build_dependency_graph(stream, node_by_id, tasks):
+    """Build (children, parents) adjacency maps across tasks and subgraphs."""
+    return _graph(stream, node_by_id, tasks)
 
 
 def _descendants(children, root):
@@ -435,6 +486,11 @@ def _descendants(children, root):
     return out
 
 
+def descendants(children, root):
+    """Return transitive downstream task ids of ``root`` (excluding ``root``)."""
+    return _descendants(children, root)
+
+
 def _ancestors(parents, root):
     """root 的传递上游集合（含自身）；parents 为 _graph 的反向邻接。"""
     out, stack = set(), [root]
@@ -445,6 +501,11 @@ def _ancestors(parents, root):
         out.add(cur)
         stack.extend(parents.get(cur, []))
     return out
+
+
+def ancestors(parents, root):
+    """Return transitive upstream task ids of ``root`` (including ``root``)."""
+    return _ancestors(parents, root)
 
 
 def _save_status(status_path, status):
