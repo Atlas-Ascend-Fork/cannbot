@@ -98,7 +98,7 @@ import sys
 
 def main(argv):
     action = argv[0] if argv else ""
-    if action == "audit-partial":
+    if action in ("audit-partial", "audit-subagent"):
         message = os.environ.get("FAKE_AUDIT_OUT", "")
         if message:
             sys.stderr.write(message + "\\n")
