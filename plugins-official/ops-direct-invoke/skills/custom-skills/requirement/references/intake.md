@@ -1,6 +1,6 @@
 # 需求对齐与交接
 
-在当前用户会话中完成，不作为 harness 节点执行。交付 `work_dir/需求分析.md`；work_dir 沿用调用方分配的 `.cannbot/<任务名>/workflow<序号>/`。内容按 [需求 checklist](requirement-checklist.md) 填写，任务是明确用户意图与开发边界，不替开发阶段完成技术方案或设备验证。
+在当前用户会话中完成，不作为 harness 节点执行。交付 `$DELIVERABLES_DIR/需求分析.md`；`$DELIVERABLES_DIR` 与 work_dir（调用方分配的 `.cannbot/sessions/session-<算子>/workflow<序号>/`）同属一个 session，本轮写入独立交付目录，下一轮复用副本并重新核对。内容按 [需求 checklist](requirement-checklist.md) 填写，任务是明确用户意图与开发边界，不替开发阶段完成技术方案或设备验证。
 
 沿用 init 已确定的仓库、平台、开发语言及交互偏好；已有明确授权的选择范围不重复确认。项目配置中的 `language` 为 `ascendc` 或 `dsl` 时沿用；缺失或为 `unspecified` 时在当前任务中按下文规则确定。当前任务明确指定的语言优先，并核对平台支持范围。
 

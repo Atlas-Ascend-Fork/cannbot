@@ -17,7 +17,7 @@ approach:
 - |
   4. 执行规格校验与问题处置
 
-    按 `cannbot-dsl-spec-gen` 的校验与判定规范对 `$WORK_DIR/req-specs/spec.yaml` 完成校验，并将校验结果保存至 `$WORK_DIR/.workflow/reports/spec-validation.json`。真实规格错误或来源冲突直接修正；确属校验工具能力缺口时，按规范在 `$WORK_DIR/.workflow/reports/spec-validation-exceptions.yaml` 登记原因与下游义务，禁止篡改业务字段造假通过或反复盲目重试。运行过程中缺 Python 包时，可在当前确认环境用 `"$PYTHON" -m pip install <包>`（优先考虑国内源）补装后重跑，包名、版本与退出码记入报告；不更换环境、不改系统 Python 与 CANN 包，装不上按缺口结束。
+    按 `cannbot-dsl-spec-gen` 的校验与判定规范对 `$WORK_DIR/req-specs/spec.yaml` 完成校验。在当前阶段目录直接运行 `"$PYTHON" "$EXTERNAL_SKILLS_DIR/cannbot-dsl-spec-gen/scripts/validate_spec.py" "$WORK_DIR/req-specs/spec.yaml" --json > "$WORK_DIR/.workflow/reports/spec-validation.json"`，检查退出码。每次改动规格后重新执行这条命令，使记录中的 `spec_sha256` 对应最终文件。真实规格错误或来源冲突直接修正；确属校验工具能力缺口时，按规范在 `$WORK_DIR/.workflow/reports/spec-validation-exceptions.yaml` 登记原因与下游义务，禁止篡改业务字段造假通过或反复盲目重试。运行过程中缺 Python 包时，可在当前确认环境用 `"$PYTHON" -m pip install <包>`（优先考虑国内源）补装后重跑，包名、版本与退出码记入报告；不更换环境、不改系统 Python 与 CANN 包，装不上按缺口结束。
 - |
   5. 写执行报告
 
@@ -30,7 +30,7 @@ procedure:
 - |
   2. 核对校验结果与证据一致性
 
-    按 `cannbot-dsl-spec-gen` 验收规范核对 `spec-validation.json` 对应当前 `spec.yaml` 且无未豁免的阻断性错误；若存在 `spec-validation-exceptions.yaml`，核对工具缺口依据与下游义务合理完整。不追加独立评审表或额外对拍门槛。
+    按 `cannbot-dsl-spec-gen` 验收规范核对 `spec-validation.json` 的 `spec_sha256` 与 `sha256sum "$WORK_DIR/req-specs/spec.yaml"` 一致，且无未豁免的阻断性错误。若需重跑，使用执行阶段的同一校验命令，将输出重定向至验收阶段当前目录的 `./spec-review.json`。若存在 `spec-validation-exceptions.yaml`，核对工具缺口依据与下游义务合理完整。不追加独立评审表或额外对拍门槛。
 - |
   3. 按失败口径裁决
 

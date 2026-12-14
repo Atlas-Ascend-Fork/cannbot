@@ -17,7 +17,7 @@ approach:
 - |
   4. 保存用例与覆盖结果
 
-    用例和覆盖结果写入 "$WORK_DIR/test/"，现有执行记录写入 "$WORK_DIR/.workflow/reports/blackbox-design.md"；使用本轮测试 skill 的分组更新入口维护其中 testcase.csv 的 blackbox 组，用原覆盖工具输出 coverage.json：执行 `"$PYTHON" "$WORK_DIR/.context/external-skills/cannbot-dsl-test-generator/scripts/build_blackbox_cases.py" --spec "$WORK_DIR/req-specs/spec.yaml" --test-dir "$WORK_DIR/test" --coverage > "$WORK_DIR/test/coverage.json"`，检查命令退出码；失败时修复对应问题，不能把失败输出当作覆盖报告。黑盒工具的 --spec 指向 req-specs/spec.yaml，--test-dir 指向 test/；只更新 blackbox 分组，保留 performance 等已有分组；过程文件使用本节点名称，避免与其他节点同名覆盖，不另造格式或逐例分析文档。
+    用例和覆盖结果写入 "$WORK_DIR/test/"，现有执行记录写入 "$WORK_DIR/.workflow/reports/blackbox-design.md"；使用本轮测试 skill 的分组更新入口维护其中 testcase.csv 的 blackbox 组，用原覆盖工具输出 coverage.json：执行 `"$PYTHON" "$EXTERNAL_SKILLS_DIR/cannbot-dsl-test-generator/scripts/build_blackbox_cases.py" --spec "$WORK_DIR/req-specs/spec.yaml" --test-dir "$WORK_DIR/test" --coverage > "$WORK_DIR/test/coverage.json"`，检查命令退出码；失败时修复对应问题，不能把失败输出当作覆盖报告。黑盒工具的 --spec 指向 req-specs/spec.yaml，--test-dir 指向 test/；只更新 blackbox 分组，保留 performance 等已有分组；过程文件使用本节点名称，避免与其他节点同名覆盖，不另造格式或逐例分析文档。
 - |
   5. 执行本组自检
 

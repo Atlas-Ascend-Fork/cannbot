@@ -3,9 +3,8 @@
 import { execFile } from 'node:child_process'
 import { cp, readFile, readdir, realpath, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
 
-/** Keep this adapter with the run snapshot; the host continues to own native children. */
+/** Keep this adapter with the run assets; the host continues to own native children. */
 export async function prepareRun(options) {
   const work = await realpath(options.cwd)
   const context = await readFile(join(work, 'context.json'), 'utf8').then(JSON.parse).catch(error => {
@@ -13,12 +12,7 @@ export async function prepareRun(options) {
     throw error
   })
   if (context.plugin !== 'ops-direct-invoke' || options.workflow !== context.plugin) throw new Error('Workflow directory belongs to another plugin')
-  const root = await realpath(context.plugin_root)
-  if (root !== join(work, '.context/plugin')) throw new Error('Frozen plugin root must stay inside this workflow')
-  const adapter = join(root, 'tools/dsh-native.mjs')
-  if (await realpath(fileURLToPath(import.meta.url)) !== adapter) {
-    return (await import(pathToFileURL(adapter).href)).prepareRun(options)
-  }
+  const root = options.resources
   const invoke = (args, request, signal) => new Promise((accept, reject) => {
     const child = execFile('python3', ['-B', join(root, 'tools/dsh_context.py'), '--work-dir', work, ...args],
       { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, signal }, (error, stdout, stderr) => {
@@ -28,7 +22,8 @@ export async function prepareRun(options) {
     child.stdin.on('error', () => {})
     child.stdin.end(request ? JSON.stringify(request) : '')
   })
-  const { runner } = await invoke(['--yaml', options.yaml], null, options.signal)
+  await invoke(['--yaml', options.yaml], null, options.signal)
+  const runner = await realpath(join(root, 'skills/workflow-orchestrator/scripts/orchestrator.py'))
   return { runner, prepareNode: (request, signal) => invoke([], request, signal) }
 }
 

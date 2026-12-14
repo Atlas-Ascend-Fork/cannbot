@@ -47,7 +47,7 @@ class WorkflowGuideTests(unittest.TestCase):
             "missing or obsolete guide entry",
         )
 
-    def generate_guide(self, root, output):
+    def generate_guide(self, root, output, *filters):
         return subprocess.run(
             [
                 sys.executable,
@@ -56,6 +56,7 @@ class WorkflowGuideTests(unittest.TestCase):
                 str(root),
                 "--output",
                 str(output),
+                *filters,
             ],
             cwd="/",
             capture_output=True,
@@ -66,6 +67,15 @@ class WorkflowGuideTests(unittest.TestCase):
     def read_guide(self, path):
         with path.open(encoding="utf-8", newline="") as stream:
             return list(csv.DictReader(stream))
+
+    def test_dsl_filter_lists_the_shipped_operator_development_template(self):
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "guide.csv"
+            result = self.generate_guide(WORKFLOWS, output, "--platform", "ascend", "--language", "dsl")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            files = [entry["file"] for entry in self.read_guide(output)]
+            self.assertIn("ascend/cannbot-dsl/op-dev.yaml", files)
+            self.assertTrue(all(name.startswith("ascend/cannbot-dsl/") for name in files))
 
     def test_guide_regenerates_from_nested_templates_and_preserves_source(self):
         with tempfile.TemporaryDirectory() as temp:

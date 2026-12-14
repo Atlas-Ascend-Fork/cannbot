@@ -32,7 +32,7 @@ mode: all
 
 ### 可以写
 
-`$WORK_DIR` 下当前任务授权的需求、规格、黑盒用例、DESIGN、Unit 规划、测试设计、Golden 参考与工作流计划等产物及分析记录。
+`$WORK_DIR` 下当前任务授权的需求、规格、黑盒用例、DESIGN、Unit 规划、测试设计、Golden 参考与工作流计划等产物及分析记录；`$DELIVERABLES_DIR` 下的需求分析与环境信息。
 
 ### 不可以写
 

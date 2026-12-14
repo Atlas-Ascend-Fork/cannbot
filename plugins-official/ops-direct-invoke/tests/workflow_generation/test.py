@@ -11,6 +11,7 @@
 
 """Regression tests for our task assembly, references and input validation."""
 
+from itertools import chain
 import json
 import shutil
 import subprocess
@@ -759,6 +760,22 @@ class StaticSubgraphTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(contexts.read_bytes(), frozen)
         self.assertFalse(self.output.exists())
+
+
+class DeliverablePathTests(unittest.TestCase):
+    """Deliverables live in deliverables/, never flat in the run directory."""
+
+    def test_no_source_reads_a_flat_deliverable(self):
+        root = SCRIPTS.parent
+        paths = chain(root.glob("orchestrations/**/*.yaml"), root.glob("orchestrations/**/*.yml"),
+                      root.glob("skills/**/*.md"))
+        offenders = []
+        for path in paths:
+            text = path.read_text(encoding="utf-8")
+            for name in ("需求分析.md", "环境信息.md"):
+                if f"$WORK_DIR/{name}" in text or f"work_dir/{name}" in text:
+                    offenders.append(f"{path.relative_to(root)}: {name}")
+        self.assertEqual(offenders, [], "deliverables must be read from $DELIVERABLES_DIR")
 
 
 if __name__ == "__main__":

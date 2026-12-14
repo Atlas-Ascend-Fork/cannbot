@@ -95,7 +95,7 @@ node script/bin/cannbot.js install ops-direct-invoke \
 
 ### 工作区资产与定制
 
-PM 入口随 `ops-direct-invoke` Skill 安装，角色与 Skill 路径见安装记录。主工作区保留维护、编排及已选需求和仓库能力；本轮固定所用资源，各 execute/verifier 在独立阶段目录加载原有身份及所需 Skill。源码 Skill 的修改会通过软链接影响后续新运行；已有运行沿用原快照。
+PM 入口随 `ops-direct-invoke` Skill 安装，角色与 Skill 路径见安装记录。主工作区保留维护、编排及已选需求和仓库能力；本轮固定所用资源，各 execute/verifier 在独立阶段目录加载原有身份及所需 Skill。运行时校验安装资产及链接目标的内容。内容变化时已有 session 会停止派发，请另建 session。DSH 需要配套更新宿主与工作流包。
 
 子仓可在统一 CLI 命令后添加 `--override-skills /absolute/overrides`，用该目录下的同名实现替换 `ops-direct-invoke-requirement`、`ops-direct-invoke-repo-guide`。入口及调度 Skill 不允许覆盖。此参数用于替换仓库知识，`--skills` 用于选择公共 cannbot-skills 仓，两者用途不同。
 
@@ -103,7 +103,7 @@ PM 入口随 `ops-direct-invoke` Skill 安装，角色与 Skill 路径见安装�
 
 性能插件的外部依赖（`cannbot-knowledge`、`asc-devkit`、`cann-samples`）在 `plugin-install.json` 中声明为 `shared`：安装器在 `.cannbot/dependencies/<插件>/.shared/<依赖>/rev-<提交>/` 保留每份不可变检出，依赖路径是指向具体修订的软链；仓库有新提交时新增修订并原子切换软链，旧修订保持不变。正在运行或挂起的任务继续使用准备时钉住的修订。已有真实检出在下次安装时原地迁移为修订，不重新下载。
 
-`workspace.py prepare` 只复制性能插件本体（约 30M），依赖目录以软链进入 `.context`；Skill 与外部链接仍会在冻结副本内实体化，因此验收与身份校验不受影响。修订目录不自动清理，需要回收磁盘时删除 `.shared/<依赖>/` 下不再使用的 `rev-*`。
+插件资产直接从 `asset_root` 使用，运行期不再复制冻结快照；session 创建时记录资产摘要，运行期间重装插件会使本轮报「资产已更新，请新建 session」。性能插件保持独立安装，不再复制成本轮副本。修订目录不自动清理，需要回收磁盘时删除 `.shared/<依赖>/` 下不再使用的 `rev-*`。
 
 直调任务准备时会解析已安装的 `asc-devkit` 检出路径，向使用 `ascendc-docs-search` 的阶段提供 `ASC_DEVKIT_DIR`。跳过依赖仓安装时，可在准备任务前将该变量设为包含 `docs/zh/api/` 的本地仓库根目录。
 
@@ -111,7 +111,7 @@ PM 入口随 `ops-direct-invoke` Skill 安装，角色与 Skill 路径见安装�
 
 任务请求提供已确认的开发语言、目标平台和相关资料。PM 先生成并读取 workflow 引导，再按模板的 `use_when` 选择流程并准备输入；具体方法见 [流程编排入口](skills/orchestrator/SKILL.md#从生成的引导选择模板)。
 
-每轮 YAML、日志和交付记录位于 `.cannbot/<任务名>/workflow<序号>/`。恢复同一轮时沿用原 YAML 和工作目录，通过 harness 公开恢复接口执行；新一轮修复使用新目录，不删除或复制旧调度状态。手动组装与启动参数见 [算子流程入口](skills/orchestrator/SKILL.md)。
+每轮 YAML、日志和运行记录位于 `.cannbot/sessions/session-<算子>/workflow<序号>/`，交付件位于同 session 的 `deliverables/`。恢复同一轮时沿用原 YAML 和工作目录，通过 harness 公开恢复接口执行；新一轮修复使用新目录，不删除或复制旧调度状态。手动组装与启动参数见 [算子流程入口](skills/orchestrator/SKILL.md)。
 
 ## 设计思想与入口
 
@@ -119,21 +119,26 @@ PM 入口随 `ops-direct-invoke` Skill 安装，角色与 Skill 路径见安装�
 
 主会话从用户的原始算子需求进入该 Skill，完成需求与环境对齐后编排工作流。子 Agent 在 Workflow YAML 落盘后由 harness 拉起，按自身角色和节点任务执行，按需读取模板或脚本资源。`agents/` 定义 `ops-direct-invoke-architect`、`ops-direct-invoke-developer`、`ops-direct-invoke-verifier` 角色，在阶段目录按客户端要求加载原有角色配置；原有性能编排身份 `ops-direct-invoke-perf-coordinator` 继续用于其专用任务。CANNBot-DSL 的“环境检查”“需求分析”“黑盒设计”“代码检视”等节点按工作性质分配给这些角色。
 
-每个任务、每轮 Workflow 独立存放 YAML 和运行记录：
+一个算子一个 session，session 内每轮 Workflow 独立存放 YAML 和运行记录：
 
 ```text
-.cannbot/任务1/
+.cannbot/sessions/session-<算子>/
+├── session.json                 # 算子、轮次清单与资产摘要
+├── deliverables/                # 需求分析、环境信息、交付说明（跨轮复用）
+│   ├── workflow1/               # 本轮文档
+│   └── latest -> workflow1
 ├── workflow1/
 │   ├── workflow1.yaml
-│   ├── 需求与交付件
+│   ├── 本轮产物
 │   └── .workflow/
+│       ├── sandbox/             # 每个节点、阶段独占一个软链接视图
+│       └── sandbox.verify/
 └── workflow2/
     ├── workflow2.yaml
-    ├── 本轮输入与交付件
     └── .workflow/
 ```
 
-仓库首次环境检查结果存放在 `.cannbot/环境信息.md`，检查日志存放在 `.cannbot/环境检查/`。后续算子开发直接复用已有通过记录，不重复探测环境；每轮复制为 `work_dir/环境信息.md`，运行中只读。
+每轮使用自己的 `deliverables/workflow<N>/`，`latest` 指向最新轮次。启动时将两份已确认文档固定到 `$ROUND_INPUTS_DIR`，恢复旧轮次继续使用原输入。DSL 源码与测试位于本轮目录，回滚前的版本可在 `.workflow/history/` 对应事件下找回。仓库首次环境检查结果存放在 `.cannbot/环境信息.md`，检查日志存放在 `.cannbot/环境检查/`。后续算子开发直接复用已有通过记录，不重复探测环境；每轮复制为 `$DELIVERABLES_DIR/环境信息.md`，运行中只读。
 
 当前 Workflow 目录的绝对路径即 `work_dir`。首轮未满足交付要求时，PM 根据缺口规划下一轮，保留旧 YAML、状态及验收证据。下一轮明确引用或复制有效输入，并重新验收受影响交付件；同一轮中断恢复则沿用原目录和原 YAML。
 

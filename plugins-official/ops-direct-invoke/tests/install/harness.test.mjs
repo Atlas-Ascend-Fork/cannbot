@@ -50,6 +50,43 @@ function configuration(box) {
 }
 
 for (const source of ['repository', 'package']) {
+  test(`${source}: installed DSH runner prepares normal and delegated nodes`, async (t) => {
+    const box = sandbox(t);
+    box.env.CANNBOT_INSTALL_DSH_PLUGIN = '0';
+    install(box, 'dsh', source);
+    const assets = configuration(box).asset_root;
+    const cwd = join(box.target, '.cannbot/sessions/session-Add/workflow1');
+    const prepared = spawnSync('python3', ['-B', join(assets, 'tools/workspace.py'),
+      '--config', join(box.target, '.cannbot/ops-direct-invoke.json'), '--work-dir', cwd,
+      '--op', 'Add', '--task', 'development', '--language', 'ascendc',
+      '--engineering', 'common', '--code-dir', box.target], { env: box.env, encoding: 'utf8' });
+    assert.equal(prepared.status, 0, prepared.stderr);
+    const yaml = join(cwd, 'workflow.yaml');
+    const verifier = 'ops-direct-invoke-verifier';
+    writeFileSync(yaml, JSON.stringify({ nodes: [
+      { id: 'normal', task_type: 'normal', executor: 'ops-direct-invoke-developer', verifier },
+      { id: 'perf', task_type: 'normal', executor: 'perf-optimize', verifier },
+    ] }));
+    writeFileSync(yaml + '.contexts.yaml', JSON.stringify({
+      normal: { execute: { skills: ['ops-direct-invoke-repo-guide'] }, verify: { skills: [] } },
+      perf: { execute: { skills: ['ops-perf-optimize-workflow'] }, verify: { skills: [] } },
+    }));
+    const { prepareWorkflow } = await import('../../../../dsh/src/native-workflow.mjs');
+    const output = join(box.root, 'dsh-workflows');
+    const selection = join(box.root, 'dsh-selection.json');
+    writeFileSync(selection, JSON.stringify({ workflows: [{ id: plugin }] }));
+    const built = spawnSync(process.execPath, [join(repository, 'dsh/tools/materialize-workflows.mjs'),
+      repository, output, selection], { encoding: 'utf8' });
+    assert.equal(built.status, 0, built.stdout + built.stderr);
+    const resources = join(output, plugin);
+    const run = await prepareWorkflow(resources, { cwd, yaml, workflow: plugin });
+    assert.equal(run.runner, realpathSync(join(resources, 'skills/workflow-orchestrator/scripts/orchestrator.py')));
+    for (const [taskId, role] of [['normal', 'ops-direct-invoke-developer'], ['perf', 'perf-optimize']]) {
+      const node = await run.prepareNode({ workDir: cwd, taskId, role, phase: 'execute', prompt: 'check' });
+      assert.equal(node.cwd, join(cwd, 'agents', taskId, 'execute'));
+    }
+  });
+
   test(`${source}: PM environment Skill follows language changes and is removed when deferred`, (t) => {
     const box = sandbox(t);
     const name = 'ops-direct-invoke-env-check';

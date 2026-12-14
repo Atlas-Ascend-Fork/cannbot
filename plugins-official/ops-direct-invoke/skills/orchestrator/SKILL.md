@@ -23,7 +23,7 @@ description: 主会话承接用户的直调算子开发、修复、已有算子�
 
 启动前按 `ops-direct-invoke-requirement` 的现有 R8 核对是否接入性能优化及确认依据；意愿未明确时先询问，确认需要后再补齐目标、适用 case 和预算，已有有效答复与输入直接沿用。未答或必要输入未决时不启动，不以“用户未提出”替代已确认不接入，也不增加一次总启动批准。需求记录和启动 prompt 按该 Skill 的边界区分初始生成与后续多轮实测调优，设计期离线建模搜索保持独立。
 
-将已确认需求写入本轮 `需求分析.md`，环境组合、激活方式、权限与确认依据写入 `环境信息.md`。仓库级环境记录和检查日志沿用环境 Skill 的约定；只复用适用且仍有效的记录，缓存不授予新权限。
+分配轮次后，将已确认需求写入本轮交付目录的 `需求分析.md`，将环境组合、激活方式、权限与确认依据写入同目录的 `环境信息.md`。仓库级环境记录和检查日志沿用环境 Skill 的约定；只复用适用且仍有效的记录，缓存不授予新权限。
 
 所选模板的必要输入、能力与权限缺口在启动前处理；已获授权的准备工作按模板契约编排为前置任务。未解决的缺口如实记录，自主选择须有授权依据，不把默认值写成用户选择，也不宣称环境已通过。需求、环境和授权已对齐后，简要说明目标与交付标准，通知用户开始执行。
 
@@ -31,19 +31,23 @@ description: 主会话承接用户的直调算子开发、修复、已有算子�
 
 工作区是本次任务开始时的项目目录，记录其绝对路径，不随切换目录改变。读取项目 `.cannbot/ops-direct-invoke.json`，由 `asset_root` 定位插件资源。配置缺失时按项目安装说明初始化。向 harness 提供的 `START_DIR` / `--start-dir` 使用项目工作区，不使用单轮 `work_dir`；各节点的实际 cwd 由阶段工作区准备接口设置。
 
-每个任务在工作区 `.cannbot/` 下建立独立目录，每轮追加未使用的 `workflow1/`、`workflow2/` 等目录。规划、需求、输入快照、YAML、日志及汇总放在本轮目录，harness 管理的 `.workflow/` 状态只读。节点交付位置与业务产物布局由 task 及已确认需求规定。
+一个算子一个 session：`.cannbot/sessions/session-<算子名>/`，目录名由 PM 按算子命名，不加序号前缀。session 内 `deliverables/` 放需求分析、环境信息与交付说明等交付件，跨轮复用；每轮在其下追加未使用的 `workflow1/`、`workflow2/` 等目录。规划、输入、YAML、日志及本轮汇总放在轮次目录，harness 管理的 `.workflow/` 状态只读。同一算子的后续任务沿用原 session（追加新轮次）；算子不同则新建 session，不允许两种算子混用一个目录。节点交付位置与业务产物布局由 task 及已确认需求规定。
 
-语言、任务与工程确定后，用初始化配置准备本轮固定的能力与身份：
+语言、任务与工程确定后，用初始化配置准备本轮能力与身份：
 
 ```bash
 python3 "$ASSET_ROOT/tools/workspace.py" \
   --config "$PROJECT/.cannbot/ops-direct-invoke.json" \
-  --work-dir "$WORK_DIR" --language '<已确认语言>' \
-  --task '<已确认任务类型>' --engineering '<已确认工程>' \
+  --session-dir "$PROJECT/.cannbot/sessions/session-<算子名>" --language '<已确认语言>' \
+  --op '<算子名>' --task '<已确认任务类型>' --engineering '<已确认工程>' \
   --code-dir '<实际代码目录绝对路径>' --provider '<当前客户端>'
 ```
 
-`ASSET_ROOT` 取初始化配置的 `asset_root`，`PROJECT` 为项目工作区。读取生成的 `context.json`，将其 `plugin_root` 用作 `OPS_DIRECT_INVOKE_ROOT`，后续使用该快照中的工具；本轮组合固定，变更组合新建运行，不覆盖已有清单或修改共享 Skill。
+脚本在 session 锁内分配轮次，输出 JSON 中的 `work_dir` 是本轮 `WORK_DIR`，`deliverables_dir` 是 PM 写入已确认需求与环境的目录。指定现有轮次路径可使用 `--work-dir`；恢复已创建的轮次直接读取其 `context.json`。DSL 可省略 `--code-dir`，由脚本绑定新轮次目录。算子名归入 session，任务描述归入本轮记录。
+
+每轮在 `deliverables/workflow<N>/` 保留文档，`deliverables/latest` 指向编号最大的已创建轮次。新轮以既有需求与环境为草稿，PM 应核对并更新。首次校验任务图时发布本轮确认的输入到 `$ROUND_INPUTS_DIR`，节点执行、验收和恢复都读取该版本，新增交付件写入 `$DELIVERABLES_DIR`。需求或环境实质变更时开启新一轮。
+
+`context.json` 的 `plugin_root` 为 `OPS_DIRECT_INVOKE_ROOT`。派发前核对安装资产及链接内容的摘要，版本变化后保留原 session，另选新的 session 目录。DSH 宿主与工作流适配器需配套更新。每个节点、阶段有独立的只读 `$SANDBOX_DIR`，视图里的临时文件会在本节点下次派发时清理。
 
 任务 prompt 包含原始请求、本轮目标、需求与环境记录的绝对路径、所需资产及版本、有效确认、修改授权和本轮交互偏好。按选中模板的 `use_when` 与 task 契约准备输入；外部资产与独立流程续写目录须明确路径和权限。复用有效产物时保留原路径、版本与适用范围。
 
@@ -60,7 +64,7 @@ PM 按已确认环境生成 `$WORK_DIR/运行环境.sh`，只包含获准的激�
 
 代答不扩展需求或权限，也不替代节点审批。确实无法确定的启动输入纳入首次集中问卷。将用户明确要求的人工检视点落实为 `require_approval`，在提示列表中保留对应偏好原文；偏好直接指定完整节点 ID 时也可设为 true，启动前核对覆盖。
 
-本文插件资源均按本轮冻结的 `$OPS_DIRECT_INVOKE_ROOT` 绝对目录读取。DSL 的能力依据与版本规则按本轮固定插件的 $OPS_DIRECT_INVOKE_ROOT/skills/custom-skills/doc-templates/ascend/dsl/templates/运行工具.md 定位；当前 DSL 流程准备上下文时，将本轮 WORK_DIR 作为 --code-dir 的上下文根，源码和测试分别使用任务声明的 impl/、test/ 路径；只有显式启用受管协议的任务才采用其 CODE_DIR。
+本文插件资源均按本轮校验过的 `$OPS_DIRECT_INVOKE_ROOT` 绝对目录读取。DSL 的能力依据与版本规则按本轮固定插件的 $OPS_DIRECT_INVOKE_ROOT/skills/custom-skills/doc-templates/ascend/dsl/templates/运行工具.md 定位；当前 DSL 流程准备上下文时，将本轮 WORK_DIR 作为 --code-dir 的上下文根，源码和测试分别使用任务声明的 impl/、test/ 路径；只有显式启用受管协议的任务才采用其 CODE_DIR。
 
 ## 从生成的引导选择模板
 
@@ -68,7 +72,7 @@ PM 按已确认环境生成 `$WORK_DIR/运行环境.sh`，只包含获准的激�
 
 ```bash
 python3 "$OPS_DIRECT_INVOKE_ROOT/tools/generate_workflow_guide.py" \
-  --output /absolute/workspace/.cannbot/task/workflow1/workflow-guide.csv
+  --output "$WORK_DIR/workflow-guide.csv"
 ```
 
 脚本递归扫描插件的 `orchestrations/workflows/`（先按平台、再按语言组织），CSV 中 `file` 相对该目录，`use_when` 来自模板。已确认开发平台和语言时可用 `--platform` 与 `--language` 一起收窄扫描范围；不根据模板文件名推断适用性。
@@ -97,7 +101,7 @@ DSL 新轮按所选模板的 `use_when` 与已确认交付模式准备本轮引�
 
 启动前在既有编排说明中简记所选源模板并发值、本轮完整 YAML 的顶层值、调整理由及原始授权/资源依据，核对实际依赖和允许写集。用户选择仍有效时沿用；确需改变而授权不明确时按现有启动输入确认规则处理，不追加总启动审批。会话库、CPU 内存和设备使用分别判断，不因 NPU 阶段需串行就限制无冲突的资料准备和只读审查；正式 CSV 仍单一写入，CPU 大用例不增加内部并行，单节点 TDD 的组织方式不变。启动器仅展示最终配置，不代替 PM 判断或自动改值。
 
-需定制本轮参数时，先将引用图保存为本轮 `workflow1.template.yaml`，保持 task 与子图引用能解析到原资源，再绑定声明变量。`variables` 仅作用于所属节点；普通变量使用默认值或填写所需字符串，不添加未知字段。补充 Skill 变量须同时声明提示文本与阶段所需能力，按平台限定适用项；组装时生成提示词与能力绑定，启动前核对实际可用性。共同需求、授权和复用资产放在任务输入中。
+需定制本轮参数时，先将引用图保存为本轮模板，保持 task 与子图引用能解析到原资源，再绑定声明变量。`variables` 仅作用于所属节点；普通变量使用默认值或填写所需字符串，不添加未知字段。补充 Skill 变量须同时声明提示文本与阶段所需能力，按平台限定适用项；组装时生成提示词与能力绑定，启动前核对实际可用性。共同需求、授权和复用资产放在任务输入中。
 
 组装脚本按引用模板的位置解析 task，展开变量、报告编号和固定子图，输出 harness 标准 YAML。报告路径、变量含义及业务交付要求以 task 为准。组装有错误时先修复输入，不手工修补生成结果；已开始运行的 YAML 保持冻结。
 
@@ -106,10 +110,10 @@ DSL 新轮按所选模板的 `use_when` 与已确认交付模式准备本轮引�
 ```bash
 python3 "$OPS_DIRECT_INVOKE_ROOT/tools/run_workflow.py" \
   --template '<workflow-guide.csv 中选中的 file>' \
-  --work-dir /absolute/workspace/.cannbot/task/workflow1 \
+  --work-dir "$WORK_DIR" \
   --provider '<当前 provider>' \
-  --env-script /absolute/workspace/.cannbot/task/workflow1/运行环境.sh \
-  --prompt-file /absolute/workspace/.cannbot/task/workflow1/original-task.txt
+  --env-script "$WORK_DIR/运行环境.sh" \
+  --prompt-file "$WORK_DIR/original-task.txt"
 ```
 
 `--template` 相对插件的 `orchestrations/workflows/`，与当前 shell 目录无关。脚本先在 work_dir 中生成完整 YAML，再调用 harness；输出已存在时拒绝覆盖。
@@ -118,14 +122,14 @@ python3 "$OPS_DIRECT_INVOKE_ROOT/tools/run_workflow.py" \
 
 ```bash
 python3 "$OPS_DIRECT_INVOKE_ROOT/tools/assemble_workflow.py" \
-  --template /absolute/workspace/.cannbot/task/workflow1/workflow1.template.yaml \
-  --output /absolute/workspace/.cannbot/task/workflow1/workflow1.yaml
+  --template "$WORK_DIR/${WORK_DIR##*/}.template.yaml" \
+  --output "$WORK_DIR/${WORK_DIR##*/}.yaml"
 python3 "$OPS_DIRECT_INVOKE_ROOT/tools/run_workflow.py" \
-  --yaml /absolute/workspace/.cannbot/task/workflow1/workflow1.yaml \
-  --work-dir /absolute/workspace/.cannbot/task/workflow1 \
+  --yaml "$WORK_DIR/${WORK_DIR##*/}.yaml" \
+  --work-dir "$WORK_DIR" \
   --provider '<当前 provider>' \
-  --env-script /absolute/workspace/.cannbot/task/workflow1/运行环境.sh \
-  --prompt-file /absolute/workspace/.cannbot/task/workflow1/original-task.txt
+  --env-script "$WORK_DIR/运行环境.sh" \
+  --prompt-file "$WORK_DIR/original-task.txt"
 ```
 
 `--yaml` 与 `--template` 互斥。`--yaml` 只接受完整 harness YAML，不重新展开引用；恢复时使用它指向原文件，不重做组装，可省略 `--prompt-file` 复用已保存输入。首次运行必须提供原始任务；`--prompt-file` 与 `--prompt` 互斥，省略 prompt 不清除耗尽状态。

@@ -38,6 +38,17 @@ def main():
     if provider is None:
         raise ValueError(f"unsupported CLI provider: {args.provider}")
 
+    status_path = Path(args.work_dir) / ".workflow/status.json"
+    if args.provider == "opencode" and not args.dry_run and not status_path.exists():
+        # OpenCode initializes its shared SQLite store on first use. Do that
+        # before dispatching concurrent agents so migration cannot consume a task retry.
+        result = subprocess.run(
+            ["opencode", "session", "list", "--max-count", "1", "--format", "json"],
+            cwd=args.work_dir, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+        )
+        if result.returncode:
+            raise ValueError(f"OpenCode session initialization failed: {result.stderr.strip()}")
+
     def execute(entry, work_dir, session_path):
         prepared = prepare_phase(entry, work_dir, context)
         with open(session_path, "wb") as output:

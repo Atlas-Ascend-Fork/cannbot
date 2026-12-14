@@ -28,6 +28,7 @@ sys.dont_write_bytecode = True
 PLUGIN = Path(__file__).resolve().parents[2]
 REPO = PLUGIN.parents[1]
 sys.path.insert(0, str(PLUGIN / "tools"))
+sys.path.insert(0, str(REPO / "harness/workflow-orchestrator/scripts"))
 from workspace import (
     prepare,
     prepare_phase,
@@ -77,6 +78,7 @@ def _run_flash_front_tasks_bind_skills(testcase):
     context = testcase.freeze(language="dsl", engineering="cannbot-dsl")
     workflow = testcase.work / "workflow.yaml"
     graph = write_template(template, workflow)
+    (Path(context["deliverables_dir"]) / "环境信息.md").write_text("confirmed environment")
     bindings = validate_graph_context(workflow, testcase.work, context)
     _bind_flash_graph(testcase, graph, front_ids, bindings, context)
 
@@ -146,8 +148,11 @@ class WorkspaceTests(unittest.TestCase):
         self.work = self.root / "project with spaces" / "workflow1"
 
     def freeze(self, **kwargs):
-        return prepare(self.config, self.work, kwargs.get("language", "ascendc"), "operator-development",
-                       kwargs.get("engineering", "common"), self.root / "operator source", kwargs.get("provider"))
+        engineering = kwargs.get("engineering", "common")
+        default_code = self.work if engineering == "cannbot-dsl" else self.root / "operator source"
+        return prepare(self.config, self.work, kwargs.get("language", "ascendc"),
+                       kwargs.get("op", "operator-development"), engineering,
+                       kwargs.get("code", default_code), kwargs.get("provider"))
 
     def entry(self, phase="execute", task="example"):
         return {"task_id": task, "_phase": phase,
@@ -243,6 +248,8 @@ class WorkspaceTests(unittest.TestCase):
                 graph = assemble([task], [], [0])
                 workflow = self.work / "workflow.yaml"
                 publish_workflow(graph, workflow)
+                for name in ["需求分析.md", "环境信息.md"]:
+                    (Path(context["deliverables_dir"]) / name).write_text("confirmed")
                 validate_graph_context(workflow, self.work, context)
                 node = graph["nodes"][0]
                 for phase, role in [("execute", "executor"), ("verify", "verifier")]:
@@ -356,21 +363,176 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(result["env"]["PROJECT_ROOT"], str(self.root))
             self.assertEqual({p.name for p in (cwd / ".agents/skills").iterdir()}, {expected})
             self.assertTrue((cwd / "AGENTS.md").is_symlink())
-            self.assertTrue((cwd / "AGENTS.md").resolve().is_relative_to(self.work / ".context"))
+            self.assertEqual((cwd / "AGENTS.md").resolve(),
+                             self.source / "agents" / Path(result["identity"]).name)
         advice_entry = self.entry("advice")
         advice_entry["agent"] = "general"
         advice = prepare_phase(advice_entry, self.work)
         self.assertEqual(advice["role"], "ops-direct-invoke-architect")
         self.assertEqual(Path(advice["identity"]).read_bytes(),
                          (self.source / "agents/ops-direct-invoke-architect.md").read_bytes())
-        (self.source / "agents/ops-direct-invoke-developer.md").write_text("source updated")
         self.assertEqual(load_context(self.work), context)
         self.assertEqual(prepare_phase(self.entry(), self.work), execution)
         with self.assertRaisesRegex(ValueError, "already exists"):
             self.freeze()
-        (Path(context["plugin_root"]) / "agents/ops-direct-invoke-developer.md").write_text("tampered snapshot")
-        with self.assertRaisesRegex(ValueError, "frozen resources changed"):
+        # Editing the installed assets is exactly the "assets changed" case: the
+        # run refuses to keep dispatching with a different asset version.
+        (Path(context["plugin_root"]) / "agents/ops-direct-invoke-developer.md").write_text("tampered assets")
+        with self.assertRaisesRegex(ValueError, "assets changed"):
             load_context(self.work)
+        with self.assertRaisesRegex(ValueError, "assets changed"):
+            prepare_phase(self.entry(), self.work)
+
+    def test_sandbox_is_a_derived_view_outside_rollback(self):
+        """The working view is rebuilt on every dispatch and never holds user files."""
+        context = self.freeze()
+        self.bind()
+        execution = prepare_phase(self.entry(), self.work)
+        sandbox = Path(execution["env"]["SANDBOX_DIR"])
+        self.assertEqual(sandbox, self.work / ".workflow/sandbox/example.execute")
+        self.assertEqual(execution["sandbox"], str(sandbox))
+        # The view links the code root and exactly this phase's Skills.
+        self.assertEqual((sandbox / "code").resolve(), Path(context["code_dir"]))
+        linked = {p.name for p in (sandbox / ".agents/skills").iterdir()}
+        self.assertEqual(linked, {"fixture-executor"})
+        # Writing into a derived view does not survive the next dispatch.
+        (sandbox / "scratch.txt").write_text("agent draft")
+        prepare_phase(self.entry(), self.work)
+        self.assertFalse((sandbox / "scratch.txt").exists())
+        # verify uses its own view so concurrent phases never share one.
+        verifier = prepare_phase(self.entry("verify"), self.work)
+        self.assertEqual(Path(verifier["env"]["SANDBOX_DIR"]), self.work / ".workflow/sandbox.verify/example.verify")
+        self.assertNotEqual(execution["env"]["SANDBOX_DIR"], verifier["env"]["SANDBOX_DIR"])
+        # Neither view is part of the harness snapshot/rollback surface.
+        import orchestrator as harness
+        checkpoint = self.work / ".workflow/checkpoints/example"
+        harness.copy_tree(str(self.work), str(checkpoint))
+        self.assertFalse((checkpoint / ".workflow").exists())
+        harness.clear_tree(str(self.work))
+        self.assertTrue((sandbox / "code").is_symlink())
+        self.assertTrue((Path(verifier["sandbox"]) / "code").is_symlink())
+        harness.copy_tree(str(checkpoint), str(self.work))
+        self.assertEqual(prepare_phase(self.entry(), self.work)["sandbox"], str(sandbox))
+
+    def test_deliverables_are_per_session_and_survive_rounds(self):
+        """One operator keeps one session directory; later rounds append to it."""
+        session = self.work.parent
+        context = self.freeze()
+        self.assertEqual(Path(context["deliverables_dir"]), session / "deliverables/workflow1")
+        self.assertTrue(Path(context["deliverables_dir"]).is_dir())
+        self.bind()
+        bound = prepare_phase(self.entry(), self.work)
+        self.assertEqual(bound["env"]["DELIVERABLES_DIR"], str(Path(context["deliverables_dir"])))
+        self.assertEqual(bound["env"]["SESSION_DIR"], str(session))
+        record = json.loads((session / "session.json").read_text())
+        self.assertEqual(record["op"], "operator-development")
+        self.assertEqual(len(record["workflows"]), 1)
+        # A second round of the same operator appends instead of replacing.
+        self.work = session / "workflow2"
+        self.freeze()
+        record = json.loads((session / "session.json").read_text())
+        self.assertEqual([w["number"] for w in record["workflows"]], [1, 2])
+        # A different operator must not silently take over the session.
+        self.work = session / "workflow3"
+        with self.assertRaisesRegex(ValueError, "already belongs to operator"):
+            self.freeze(op="another-op")
+
+    def test_parallel_round_allocation_and_confirmed_inputs(self):
+        from concurrent.futures import ThreadPoolExecutor
+        session = self.work.parent
+        cli = [sys.executable, "-B", str(PLUGIN / "tools/workspace.py"), "--config", str(self.config),
+               "--session-dir", str(session), "--op", "Add", "--language", "ascendc",
+               "--engineering", "common", "--code-dir", str(self.root / "code")]
+
+        def create(task):
+            output = subprocess.check_output(cli + ["--task", task], text=True)
+            return load_context(Path(json.loads(output)["work_dir"]))
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            contexts = list(pool.map(create, ["development", "repair"]))
+        record = json.loads((session / "session.json").read_text())
+        self.assertEqual(record["op"], "Add")
+        self.assertEqual({r["number"] for r in record["workflows"]}, {1, 2})
+        self.assertEqual({r["task"] for r in record["workflows"]}, {"development", "repair"})
+        self.work = Path(contexts[0]["work_dir"])
+        first = Path(contexts[0]["deliverables_dir"]) / "需求分析.md"
+        first.write_text("confirmed")
+        self.bind()
+        first.write_text("edited after launch")
+        (Path(contexts[1]["deliverables_dir"]) / first.name).write_text("other round")
+        restored = prepare_phase(self.entry(), self.work)
+        self.assertEqual((Path(restored["env"]["ROUND_INPUTS_DIR"]) / first.name).read_text(), "confirmed")
+
+    def test_missing_required_document_can_be_supplied_before_launch(self):
+        context = self.freeze()
+        workflow = self.work / "workflow.yaml"
+        graph, bindings = split_context({"nodes": [{"id": "example", "task_type": "normal",
+            "goal": ["read $ROUND_INPUTS_DIR/需求分析.md"], "executor": "ops-direct-invoke-developer",
+            "verifier": "ops-direct-invoke-verifier",
+            "context": {"execute": {"skills": []}, "verify": {"skills": []}}}]})
+        workflow.write_text(yaml.safe_dump(graph, allow_unicode=True))
+        context_path(workflow).write_text(yaml.safe_dump(bindings))
+        with self.assertRaisesRegex(ValueError, "missing confirmed"):
+            validate_graph_context(workflow, self.work, context)
+        (Path(context["deliverables_dir"]) / "需求分析.md").write_text("confirmed")
+        validate_graph_context(workflow, self.work, context)
+        pinned = self.work / ".workflow/confirmed-inputs/需求分析.md"
+        self.assertEqual(pinned.read_text(), "confirmed")
+        pinned.write_text("modified")
+        with self.assertRaisesRegex(ValueError, "confirmed round inputs changed"):
+            prepare_phase(self.entry(), self.work)
+
+    def test_interrupted_round_publication_is_completed_before_the_next_round(self):
+        first = self.work
+
+        def fail_before_manifest(path, value):
+            if Path(path) == first / "context.json":
+                raise OSError("interrupted")
+            write_json(path, value)
+
+        with patch("workspace.write_json", side_effect=fail_before_manifest):
+            with self.assertRaisesRegex(OSError, "interrupted"):
+                self.freeze()
+        self.work = first.parent / "workflow2"
+        self.freeze()
+        self.assertEqual(load_context(first)["work_dir"], str(first))
+        record = json.loads((first.parent / "session.json").read_text())
+        self.assertEqual([r["number"] for r in record["workflows"]], [1, 2])
+        self.assertFalse((first.parent / ".pending-round.json").exists())
+
+    def test_linked_skill_change_blocks_dispatch_and_later_rounds(self):
+        installed = self.root / "external/fixture-executor"
+        checkout = self.root / "checkout"
+        installed.rename(checkout)
+        installed.symlink_to(checkout, target_is_directory=True)
+        self.freeze()
+        self.bind()
+        with (checkout / "SKILL.md").open("a") as output:
+            output.write("updated body")
+        with self.assertRaisesRegex(ValueError, "assets changed"):
+            prepare_phase(self.entry(), self.work)
+        self.work = self.work.parent / "workflow2"
+        with self.assertRaisesRegex(ValueError, "assets changed"):
+            self.freeze()
+        self.assertEqual(len(json.loads((self.work.parent / "session.json").read_text())["workflows"]), 1)
+
+    def test_parallel_nodes_keep_their_skill_views(self):
+        from concurrent.futures import ThreadPoolExecutor
+        self.freeze()
+        graph, bindings = split_context({"nodes": [
+            {"id": name, "task_type": "normal", "executor": "ops-direct-invoke-developer",
+             "verifier": "ops-direct-invoke-verifier",
+             "context": {"execute": {"skills": [name]}, "verify": {"skills": []}}}
+            for name in ["fixture-executor", "fixture-verifier"]]})
+        workflow = self.work / "workflow.yaml"
+        workflow.write_text(yaml.safe_dump(graph))
+        context_path(workflow).write_text(yaml.safe_dump(bindings))
+        validate_graph_context(workflow, self.work, load_context(self.work))
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda name: prepare_phase(self.entry(task=name), self.work), bindings))
+        for result in results:
+            links = Path(result["sandbox"]) / ".agents/skills"
+            self.assertEqual([link.name for link in links.iterdir()], [result["task_id"]])
 
     def test_combinations_dependencies_and_overrides(self):
         with self.assertRaisesRegex(ValueError, "run init with the target client"):
@@ -399,9 +561,12 @@ class WorkspaceTests(unittest.TestCase):
                          "ops-direct-invoke-repo-guide"])
         bound = prepare_phase(self.entry(), self.work)
         self.assertIn("ops-kirin-simulator", bound["skills"])
-        self.assertIn("overrides", bound["skills"]["ops-direct-invoke-repo-guide"])
+        # The override resolves to its installed source; the run no longer freezes
+        # a private copy, so the recorded path is the installed one.
+        self.assertEqual(Path(bound["skills"]["ops-direct-invoke-repo-guide"]), override)
         (override / "SKILL.md").write_text("updated after freeze")
-        self.assertEqual(load_context(self.work), context)
+        with self.assertRaisesRegex(ValueError, "assets changed"):
+            load_context(self.work)
         self.assertEqual(phase_skills({"skills": [], "skills_by_platform": {"kirin": ["ops-kirin-simulator"]}},
                                      context["selection"]), ["ops-kirin-simulator"])
         with self.assertRaisesRegex(ValueError, "does not support platform"):
@@ -419,8 +584,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertNotIn("performance_root", context)
         self.assertNotIn("performance_skills", context)
         self.assertNotIn("performance", context["sources"])
-        self.assertNotIn("performance", context["digests"])
-        self.assertFalse((Path(context["plugin_root"]).parent / "performance").exists())
+        self.assertIn("digest", context["assets"])
         self.assertNotIn("ops-perf-optimize-workflow", context["skills"])
         self.bind(names=["ops-kirin-simulator"], verify=["fixture-verifier"])
         result = prepare_phase(self.entry(), self.work)
@@ -442,7 +606,8 @@ class WorkspaceTests(unittest.TestCase):
         for name in ["ops-perf-optimize-workflow", "perf-stage", "knowledge-query"]:
             path = cwd / ".agents/skills" / name
             self.assertTrue(path.is_symlink(), name)
-            self.assertTrue(path.resolve().is_relative_to(self.work / ".context/performance"))
+            # The performance plugin keeps its own installation; phases mount it in place.
+            self.assertTrue(path.resolve().is_relative_to(context["performance_root"]))
             self.assertEqual(metadata(path)["name"], name)
         self.assertIn(str(cwd), (cwd / ".cannbot/knowledge.env").read_text())
         runtime = cwd / ".cannbot/workspaces/tool"
@@ -453,7 +618,8 @@ class WorkspaceTests(unittest.TestCase):
         verifier = prepare_phase(self.entry("verify"), self.work)
         self.assertNotIn("ops-perf-optimize-workflow", verifier["skills"])
 
-    def test_shared_dependency_revisions_are_linked_not_copied(self):
+    def test_performance_plugin_is_used_in_place(self):
+        """The performance plugin keeps its own installation; phases mount it wherever it is."""
         performance = self.root / "performance"
         dependency = performance / ".cannbot/dependencies/ops-perf-optimize/cannbot-knowledge"
         revision = performance / ".cannbot/dependencies/ops-perf-optimize/.shared/cannbot-knowledge/rev-abc123"
@@ -466,36 +632,18 @@ class WorkspaceTests(unittest.TestCase):
         shutil.rmtree(visible)
         visible.symlink_to(revision / ".agents/skills/knowledge-query", target_is_directory=True)
         (performance / ".cannbot/knowledge.env").write_text(f"CANNBOT_KNOWLEDGE_ROOT={revision}\n")
-        legacy = performance / "legacy-docs"
-        (performance / ".cannbot/legacy").mkdir(parents=True)
-        (performance / ".cannbot/legacy/file.md").write_text("legacy\n")
-        legacy.symlink_to(".cannbot/legacy", target_is_directory=True)
         context = self.freeze()
-        frozen = self.work / ".context/performance/.cannbot/dependencies/ops-perf-optimize/cannbot-knowledge"
-        self.assertTrue(frozen.is_symlink())
-        self.assertEqual(frozen.resolve(), revision.resolve())
-        self.assertFalse(
-            (self.work / ".context/performance/.cannbot/dependencies/ops-perf-optimize/.shared").exists())
-        frozen_skill = self.work / ".context/performance/.agents/skills/knowledge-query"
-        self.assertFalse(frozen_skill.is_symlink())
-        self.assertTrue((frozen_skill / "SKILL.md").is_file())
-        frozen_legacy = self.work / ".context/performance/legacy-docs"
-        self.assertFalse(frozen_legacy.is_symlink())
-        self.assertEqual((frozen_legacy / "file.md").read_text(), "legacy\n")
-        frozen_env = (self.work / ".context/performance/.cannbot/knowledge.env").read_text()
-        self.assertIn(str(self.work / ".context/performance/.cannbot/dependencies/ops-perf-optimize/cannbot-knowledge"),
-                      frozen_env)
-        self.assertNotIn(".shared", frozen_env)
+        # No frozen copy exists anymore: the run records the installed root itself.
+        self.assertFalse((self.work / ".context").exists())
+        self.assertEqual(Path(context["performance_root"]), performance.resolve())
         self.assertEqual(load_context(self.work), context)
-        frozen.unlink()
-        frozen.symlink_to(self.root / "elsewhere", target_is_directory=True)
-        with self.assertRaisesRegex(ValueError, "frozen resources changed"):
-            load_context(self.work)
+        # A dangling dependency link in the installed root is tolerated at run time;
+        # the phase mounts the Skill paths the registry recorded, not the link chain.
         dependency.unlink()
         dependency.symlink_to(".shared/cannbot-knowledge/rev-missing", target_is_directory=True)
-        self.work = self.root / "dangling" / "workflow1"
-        with self.assertRaisesRegex(ValueError, "frozen resource link is missing"):
-            self.freeze()
+        self.work = self.root / "second" / "workflow1"
+        first = self.freeze()
+        self.assertEqual(Path(first["performance_root"]), performance.resolve())
 
     def test_refuse_unknown_skills_role_traversal_and_user_file_overwrite(self):
         self.freeze()
@@ -600,6 +748,26 @@ if phase['phase'] == 'verify':
         cli.chmod(0o755)
         return binary
 
+    def test_opencode_storage_failure_precedes_task_dispatch(self):
+        config = json.loads(self.config.read_text())
+        write_json(self.config, {**config, "tool": "opencode"})
+        self.freeze()
+        graph = self.write_harness_graph()
+        binary = self.root / "bin"
+        binary.mkdir()
+        cli = binary / "opencode"
+        cli.write_text('#!/bin/sh\n[ "$1 $2" = "session list" ] || exit 3\necho "database is locked" >&2\nexit 1\n')
+        cli.chmod(0o755)
+        result = subprocess.run(
+            [sys.executable, str(PLUGIN / "tools/run_workflow.py"), "--yaml", str(graph),
+             "--work-dir", str(self.work), "--provider", "opencode", "--prompt", "fixture", "--foreground"],
+            env={**os.environ, "PATH": str(binary) + os.pathsep + os.environ["PATH"]},
+            capture_output=True, text=True, timeout=60,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("OpenCode session initialization failed: database is locked", result.stderr)
+        self.assertFalse((self.work / ".workflow/status.json").exists())
+
     def test_public_harness_static_and_dynamic_nodes_get_distinct_contexts(self):
         context = self.freeze()
         workflow = self.write_harness_graph()
@@ -669,13 +837,19 @@ if phase['phase'] == 'verify':
         write_json(self.config, config)
 
         context = self.freeze()
-        env_text = (self.work / ".context/performance/.cannbot/knowledge.env").read_text()
-        self.assertEqual(env_text, f"KB_ROOT={self.work.resolve()}/.context/performance/knowledge\n")
+        self.bind(names=["ops-perf-optimize-workflow"], verify=[], role="perf-optimize")
+        entry = {**self.entry(), "agent": "perf-optimize"}
+        cwd = Path(prepare_phase(entry, self.work)["cwd"])
+        env_text = (cwd / ".cannbot/knowledge.env").read_text()
+        self.assertEqual(env_text, f"KB_ROOT={cwd}/knowledge\n")
+        self.assertEqual((real_perf / ".cannbot/knowledge.env").read_text(), f"KB_ROOT={symlink_perf}/knowledge\n")
         self.assertIn("ops-perf-optimize-workflow", context["performance_skills"])
 
 
 class TaskDirectoryNameTests(unittest.TestCase):
     def test_task_id_with_slash_is_one_path_safe_directory(self):
+        self.assertNotEqual(task_directory_name("a/b"), task_directory_name("a__b"))
+        self.assertNotEqual(task_directory_name("a_/b"), task_directory_name("a/_b"))
         self.assertEqual(task_directory_name("solution-design/design"), "solution-design__design")
         for task_id in ("solution-design/design", "a/b/c", "节点/子节点"):
             name = task_directory_name(task_id)

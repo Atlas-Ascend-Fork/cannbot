@@ -67,7 +67,7 @@ def main():
         "--language",
         choices=("ascendc", "dsl"),
         help="development language; requires --platform and scans only "
-        "workflows/<platform>/<language>",
+        "the selected platform and language templates",
     )
     parser.add_argument(
         "--output",
@@ -86,6 +86,8 @@ def main():
         if (args.platform is None) != (args.language is None):
             raise ValueError("--platform and --language must be specified together")
         scope = root / args.platform / args.language if args.platform else root
+        if args.language == "dsl" and not scope.is_dir():
+            scope = scope.with_name("cannbot-dsl")
         entries = workflow_entries(scope, labels=root)
         output.parent.mkdir(parents=True, exist_ok=True)
         with output.open("w", encoding="utf-8", newline="") as stream:

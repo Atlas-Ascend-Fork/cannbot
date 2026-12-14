@@ -7,7 +7,7 @@ title: 知识搜集
 goal:
 - 形成可溯源的算子知识资料、初版实现草稿与实现路线推荐依据。
 approach:
-- 读取 $USER_PROMPT、$WORK_DIR/需求分析.md 和 $WORK_DIR/环境信息.md；必要输入缺失、失效或冲突时，停止依赖该输入的操作，在本阶段报告中记录阻塞证据，按 harness 原生协议结束执行。
+- 读取 $USER_PROMPT、$ROUND_INPUTS_DIR/需求分析.md 和 $ROUND_INPUTS_DIR/环境信息.md；必要输入缺失、失效或冲突时，停止依赖该输入的操作，在本阶段报告中记录阻塞证据，按 harness 原生协议结束执行。
 - 必须加载 `ops-direct-invoke-repo-guide` 及本阶段已绑定的平台知识与工程资料 Skill，按其中的要求执行；实现路线判据不限于已绑定 Skill，引用 Skill 内容时以正文记载为准，不以名称、目录条目或摘要推断代替，其他可靠来源的信息注明出处即可。
 - '{{var:executor_skills}}'
 - 按 {{var:research_focus}} 检索目标仓、Skill 库和可用资料库，仅记录与本轮重点相关的关键资料、路径、版本和适用范围；不遍历无关资料，不给所有读过的文件逐一计算哈希；新增 Skill 建议注明适用任务、执行/验收阶段及依据，仅供整轮结束后的编排参考，不改变本轮 Skill
@@ -16,7 +16,7 @@ approach:
 - 归纳算法路线、API 签名与组合、数据流及平台约束；按需求中的代表性 shape 分组给出多核、块大小、Buffer 和尾块处理草稿，区分证据、推导和待验证项；非关键资料未命中或无法复核时，删去无依据断言并标注未知。
 - 按已安装的 $DOC_TEMPLATES_DIR/templates/知识搜集.md 写入 $WORK_DIR/{{id}}-知识搜集.md；草稿供实现尝试，不作为必须照搬的方案。
 procedure:
-- 读取 $USER_PROMPT、$WORK_DIR/需求分析.md 和 $WORK_DIR/环境信息.md；必要输入缺失、失效或冲突时，记录阻塞证据并判定验收失败。
+- 读取 $USER_PROMPT、$ROUND_INPUTS_DIR/需求分析.md 和 $ROUND_INPUTS_DIR/环境信息.md；必要输入缺失、失效或冲突时，记录阻塞证据并判定验收失败。
 - 必须加载 本阶段已绑定的平台知识与工程资料 Skill，按其中的要求执行。
 - '{{var:verifier_skills}}'
 - 读取 $WORK_DIR/{{id}}-知识搜集.md，按 {{var:research_focus}} 核对决定路线和 API 使用的关键引用、芯片/版本/dtype 适用范围；不重新执行全库检索，不扩展本轮搜集范围。

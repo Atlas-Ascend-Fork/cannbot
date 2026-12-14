@@ -8,7 +8,7 @@ goal:
 - 完成下发范围内的代码修复并通过回归与检视。
 approach:
 - 算子范围内的计算全部用 AscendC kernel 实现，含边界输入和回退分支；禁止在生产路径直接或间接调用 PyTorch、torch_npu 或 ATen 代算。框架可按仓库约定用于注册、张量接入和启动自定义 kernel，测试可用 Torch 计算 golden。
-- 读取 $USER_PROMPT、$WORK_DIR/需求分析.md 和 $WORK_DIR/环境信息.md；必要输入缺失、失效或冲突时，停止依赖该输入的操作，在本阶段报告中记录阻塞证据，按 harness 原生协议结束执行。
+- 读取 $USER_PROMPT、$ROUND_INPUTS_DIR/需求分析.md 和 $ROUND_INPUTS_DIR/环境信息.md；必要输入缺失、失效或冲突时，停止依赖该输入的操作，在本阶段报告中记录阻塞证据，按 harness 原生协议结束执行。
 - 必须加载 `ops-direct-invoke-repo-guide`、`ops-direct-invoke-engineering` Skill，按其中的要求执行。
 - '{{var:executor_skills}}'
 - 补充 Skill 中的必需项直接加载，候选项仅在实际证据满足所列条件时加载；未命中不加载。所需能力超出清单或需改变已确认约束、任务范围时，记录阻塞，不自行扩展。
@@ -17,7 +17,7 @@ approach:
 - 将修复目标、改动摘要、测试证据路径及补充 Skill 使用依据写入 $WORK_DIR/{{id}}-修复记录.md；将授权对象的实际绝对路径赋给 repair_file，多文件逐一检查。
 procedure:
 - 从实际注册入口沿封装、辅助函数和条件分支逐项追到 AscendC kernel，将计算步骤与对应源码位置记入检视结论。发现 Torch 代算或无法定位实现时判定不通过；加载了自定义库、执行过一个 kernel 或精度通过均不足以放行。
-- 读取 $USER_PROMPT、$WORK_DIR/需求分析.md 和 $WORK_DIR/环境信息.md；必要输入缺失、失效或冲突时，记录阻塞证据并判定验收失败。
+- 读取 $USER_PROMPT、$ROUND_INPUTS_DIR/需求分析.md 和 $ROUND_INPUTS_DIR/环境信息.md；必要输入缺失、失效或冲突时，记录阻塞证据并判定验收失败。
 - 必须加载 `ops-direct-invoke-repo-guide`、`ops-direct-invoke-engineering` Skill，按其中的要求执行。
 - '{{var:verifier_skills}}'
 - 补充 Skill 中的必需项直接加载，候选项仅在实际证据满足所列条件时加载；未命中不加载。所需能力超出清单或需改变已确认约束、任务范围时，记录阻塞，不自行扩展。诊断仅限已有证据分析与判定，不修改被验收对象。

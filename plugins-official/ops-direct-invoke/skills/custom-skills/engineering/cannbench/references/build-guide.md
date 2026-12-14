@@ -5,7 +5,7 @@
 采用 Tensor API 路线时:
 
 1. 适用前提：目标芯片须在 Ascend 950PR / 950DT（dav-3510）支持范围内；芯片不在该范围时不应选择该路线，此判定在路线选择阶段完成。
-2. bisheng 参数包含 --npu-arch=dav-3510 和 -xasc;direct launch kernel 使用 .cpp。
+2. 在支持原生 ASC 语言的 CANN 工具链中，使用 `find_package(ASC REQUIRED)`、`project(... LANGUAGES ASC CXX)` 与 `.asc` 源文件，设置 `CMAKE_ASC_ARCHITECTURES=dav-3510`。沿用 `.cpp` 的项目须确认由 bisheng 以 `-xasc --npu-arch=dav-3510` 编译；从生成的编译命令核对实际编译器。
 3. CMake >=3.31 设置 CMAKE_LINK_DEPENDS_USE_LINKER=FALSE。
 4. 本地无 NPU / torch_npu 时使用 sim 全量编译与 DEMO_ONLY npu 编译。
 5. 详细事实源和排障方法见 ascendc-tensor-api-best-practice Skill。
@@ -28,9 +28,15 @@ python3 -m pip install dist/cann_bench*.whl --force-reinstall --no-deps
 
 保留退出码和原始日志；wheel 应唯一且对应当前架构。示例 `build.sh --install` 也可安装，但须保证它调用的 pip 与评测 Python 是同一环境。不要在不同任务中并发重装同一个 `cann_bench` 包。
 
-从工程目录之外的新进程检查 `cann_bench.__file__`、`cann_bench._C.__file__`、目标 callable 与 schema，并记录实际加载文件哈希；不要让 `PYTHONPATH` 中旧工程或已安装 golden wheel 抢占导入。golden 自验证包与候选包同名，不能混用。Python 检查脚本使用 logging 输出。
+安装和导入检查分开执行，分别保留退出码。启动新 Python 进程时沿用本阶段 agent 工作目录，或选用 `$WORK_DIR` 下位于源码和构建快照之外的空目录；这样既能排除源码目录抢占导入，也能在本轮授权路径内完成检查。核对 `cann_bench.__file__`、`cann_bench._C.__file__`、目标 callable 与 schema，并记录实际加载文件哈希；不要让 `PYTHONPATH` 中旧工程或已安装 golden wheel 抢占导入。golden 自验证包与候选包同名，不能混用。Python 检查脚本使用 logging 输出。
 
-评测器发现预构建 wheel 时可能跳过编译；因此必须保存所用 wheel 的真实编译证据和源码→wheel→加载库的关联；有效复用时引用原构建轮次，不虚构本次编译。仅见到一个 dist 文件不代表它来自当前代码。不要使用 `--skip-install` 掩盖 wheel 更新遗漏。
+在当前阶段目录直接运行以下命令，`wheel` 为本次已安装的 wheel 的绝对路径。Python 的 `-I` 排除当前目录和 `PYTHONPATH` 对包导入的影响，核验脚本打印实际模块位置和 wheel 内容哈希，二者不一致时返回非零。
+
+```bash
+"$PYTHON" -I "$OPS_DIRECT_INVOKE_ROOT/tools/verify_cannbench_wheel.py" "$wheel"
+```
+
+评测器发现预构建 wheel 时可能跳过编译；因此必须保存所用 wheel 的真实编译证据和源码→wheel→加载库的关联；有效复用时引用原构建轮次，不虚构本次编译。仅见到一个 dist 文件不代表它来自当前代码。若 staged_eval 使用另一份本轮源码快照重新打包并安装，评测后重新核验运行环境内的动态库与该次 wheel；前一次构建的哈希只证明前一次安装。不要使用 `--skip-install` 掩盖 wheel 更新遗漏。
 
 ## 依赖与常见故障
 

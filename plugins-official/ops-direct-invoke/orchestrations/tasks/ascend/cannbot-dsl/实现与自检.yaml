@@ -41,7 +41,7 @@ approach:
 
     2) 完整设备回归：身份变化、没有完整原始结果，或针对失败完成实际修复后，候选稳定时执行完整 --all 设备正确性；只有身份一致且 exit_code=0 的完整设备结果可复用，同一身份的失败先用其日志诊断，未产生新诊断或修改时不得原样重跑；局部诊断或既有定向结果不能拼接、替代全量。复用与新运行均记录真实加载模块和设备属性，并关闭布局、状态和副作用专项义务。
 
-    3) 构建加载证据：记录本次结果对应的构建方式和实际加载的模块；默认 JIT 下，runner import `impl.<op>.<op>` 时的加载与编译记录即可。需求明确要求预编译产物时，另需核对产物由当前源码生成、运行时确实加载了它。报告引用已有命令和原始记录，不另造审计表。
+    3) 构建加载证据：记录本次结果对应的构建方式和实际加载的模块；默认 JIT 下，runner import `impl.<op>.<op>` 时的加载与编译记录即可。需求明确要求预编译产物时，另需核对产物由当前源码生成、运行时确实加载了它。报告引用已有命令和原始记录，不另造审计表。若 REQUIREMENTS 指定外部评测入口（如 CANNBench），一并交付调用同一 DSL 实现的薄适配层或该评测器可直接使用的接口，按指定评测命令记录实际覆盖的用例、设备 kernel 与结果。
 
     4) 归档：runner 的原生结果写在 `$WORK_DIR/test/testcase_output/<sheet>/verify_result_<sheet>.csv`，每次运行前被清空；新运行后把结果、命令与日志归档到 `$WORK_DIR/impl/runs/<源码SHA>/`。源码身份取 `impl/<op>/` 生产源码写集按相对路径排序后的逐文件 sha256 汇总。复用旧成功结果时在 `.workflow/reports/implementation.md` 记录源码身份、冻结输入、设备与环境（`$WORK_DIR/environment/env_selected_soc.yaml`）、命令和原结果位置；源码变化默认重新验证，不能以注释或 AST 等价自免。
 
@@ -59,7 +59,7 @@ procedure:
 - |
   2. 精度验收
 
-    读取 `$WORK_DIR/impl/runs/<源码SHA>/` 与 `$WORK_DIR/test/testcase_output/<sheet>/verify_result_<sheet>.csv`，确认最近一次完整 `--all` 的 exit_code=0 且全部 active 用例 passed，且该结果的身份与当前源码一致；缺测、任一条失败或身份不符即判失败，局部诊断结果不能替代。
+    读取 `$WORK_DIR/impl/runs/<源码SHA>/` 与 `$WORK_DIR/test/testcase_output/<sheet>/verify_result_<sheet>.csv`，确认最近一次完整 `--all` 的 exit_code=0 且全部 active 用例 passed，且该结果的身份与当前源码一致；缺测、任一条失败或身份不符即判失败，局部诊断结果不能替代。对已明确要求的外部评测，核对入口确实调用当前 DSL 实现，原始报告覆盖指定用例并包含要求的设备测量。
 - |
   3. 设计符合与到期事项
 

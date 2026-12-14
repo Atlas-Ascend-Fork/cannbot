@@ -310,8 +310,24 @@ def preflight_runtime_tools(workflow, work, env_script):
     LOGGER.info("%s", result.stdout.strip())
 
 
+def legacy_layout_hint(work):
+    """Report an old-layout run instead of silently accepting it (including dry runs)."""
+    if (work / "context.json").exists():
+        return None
+    stale = [name for name in (".context",) if (work / name).exists()]
+    previous = sorted(path.name for path in work.glob("workflow*") if path.is_dir())
+    if not stale and not previous:
+        return None
+    found = ", ".join(stale or previous)
+    return (f"{work} 是旧布局或尚未初始化：缺少 context.json 且存在 {found}；"
+            "请新建 session 并用 tools/workspace.py 初始化")
+
+
 def launch(args):
     work = args.work_dir.resolve()
+    hint = legacy_layout_hint(work)
+    if hint is not None:
+        raise ValueError(hint)
     context = load_context(work) if (work / "context.json").exists() else None
     if context is None and not args.dry_run:
         raise ValueError("prepare context.json with tools/workspace.py before starting a real workflow")
