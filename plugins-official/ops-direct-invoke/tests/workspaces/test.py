@@ -109,7 +109,7 @@ class WorkspaceTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="direct-invoke-context-")
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.root = Path(self.temp.name).resolve()
         self.source = self.root / "assets"
         self.source.mkdir()
         for relative in ["agents", "docs", "orchestrations", "tools", "skills/custom-skills"]:
@@ -656,6 +656,22 @@ if phase['phase'] == 'verify':
                 self.assertIn(expected, prepared["skills"])
                 with self.assertRaisesRegex(ValueError, excluded):
                     self.bind(names=[excluded], verify=[])
+
+    def test_symlinked_performance_root_mounts_and_relocates_cleanly(self):
+        real_perf = self.root / "real-performance"
+        shutil.move(str(self.root / "performance"), str(real_perf))
+        symlink_perf = self.root / "performance-link"
+        symlink_perf.symlink_to(real_perf)
+        config = json.loads(self.config.read_text())
+        config["performance_root"] = str(symlink_perf)
+        config["performance_registry"] = str(symlink_perf / ".codex/cannbot-plugin.json")
+        (real_perf / ".cannbot/knowledge.env").write_text(f"KB_ROOT={symlink_perf}/knowledge\n")
+        write_json(self.config, config)
+
+        context = self.freeze()
+        env_text = (self.work / ".context/performance/.cannbot/knowledge.env").read_text()
+        self.assertEqual(env_text, f"KB_ROOT={self.work.resolve()}/.context/performance/knowledge\n")
+        self.assertIn("ops-perf-optimize-workflow", context["performance_skills"])
 
 
 class TaskDirectoryNameTests(unittest.TestCase):

@@ -282,7 +282,10 @@ def mount_performance_snapshot(config, stage, final, performance, available):
     """Freeze the installed performance plugin snapshot and mount its selectable Skills."""
     copy_performance(performance, stage / "performance", final / "performance")
     relocate_text(stage / "performance", str(performance), str(final / "performance"))
-    registry = Path(config["performance_registry"]).relative_to(performance)
+    raw_performance = config.get("performance_root")
+    if raw_performance and raw_performance != str(performance):
+        relocate_text(stage / "performance", raw_performance, str(final / "performance"))
+    registry = Path(config["performance_registry"]).resolve(strict=True).relative_to(performance)
     perf_skills = register_performance_skills(stage, final, registry)
     # Only the public entry is selectable by an outer task. Its complete
     # installation is mounted when that task executes the delegated workflow.
