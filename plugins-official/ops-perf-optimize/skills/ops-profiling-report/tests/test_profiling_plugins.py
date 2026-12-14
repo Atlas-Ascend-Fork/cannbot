@@ -28,6 +28,9 @@ import report_contract
 from report_common import check_receipt, receipt, write_report_files
 
 
+COMPILER_REQUEST = {"user_requested_tools": ["compiler-report"]}
+
+
 def configure_guided_tools(tmp_path, monkeypatch):
     entries = {}
     for name in ("first", "second"):
@@ -56,7 +59,7 @@ def test_one_or_multiple_guided_tools_need_no_measurement_adapter(
 
 
 def test_default_registry_has_only_active_children(monkeypatch):
-    assert set(report_contract._TOOLS) == {"msopprof", "msprof"}
+    assert set(report_contract.registrations()) == {"msopprof", "msprof"}
     assert set(report_contract._BACKENDS) == {"msopprof", "msprof"}
     monkeypatch.setattr(
         "shutil.which",
@@ -66,9 +69,153 @@ def test_default_registry_has_only_active_children(monkeypatch):
         report_contract.backend({"provider": "npu-compute"})
 
 
-def specialist_reports(tmp_path):
-    raw = tmp_path / "raw.csv"
-    raw.write_text("fixture")
+def check_static_only_binding(monkeypatch, paths):
+    monkeypatch.setattr(
+        report_contract, "backend", lambda *args: pytest.fail("unexpected meter")
+    )
+    static = report_contract.prepare(
+        {
+            **COMPILER_REQUEST,
+            "tools": ["compiler-report"],
+            "identity": {"build": "candidate"},
+            "per_tool": {"compiler-report": paths},
+        }
+    )
+    assert static["execution_mode"] == "skill"
+    context = static["report_context"]
+    assert (
+        context["identity"] == {"build": "candidate"}
+        and context["compiler_reports"] == paths["compiler_reports"]
+    )
+    assert "user_requested_tools" not in context
+
+
+def test_compiler_binding_requires_a_current_task_request(monkeypatch):
+    for name in ("msprof", "msopprof"):
+        monkeypatch.setattr(
+            report_contract.backend({"provider": name}),
+            "prepare",
+            lambda context: {"report_context": {}},
+        )
+
+    paths = {"compiler_reports": ["/build/vec.jsonl"]}
+    default = report_contract.prepare()
+    assert [binding["provider"] for binding in default["bindings"]] == [
+        "msopprof",
+        "msprof",
+    ]
+    for stale in (
+        paths,
+        {"per_tool": {"compiler-report": paths}},
+        {"per_tool": {"compiler-report": COMPILER_REQUEST}},
+    ):
+        assert report_contract.prepare(stale) == default
+    with pytest.raises(ValueError, match="not configured: compiler-report"):
+        report_contract.prepare({"tools": ["compiler-report"], **paths})
+
+    bindings = report_contract.prepare(COMPILER_REQUEST)["bindings"]
+    assert [b["provider"] for b in bindings] == [
+        "msopprof",
+        "msprof",
+        "compiler-report",
+    ]
+    selected = {**COMPILER_REQUEST, "tools": ["msopprof"], "function": "f", **paths}
+    meter, diagnostic = report_contract.prepare(selected)["bindings"]
+    assert (
+        meter["provider"] == "msopprof" and diagnostic["provider"] == "compiler-report"
+    )
+    assert diagnostic["report_context"]["function"] == "f"
+    assert diagnostic["report_context"]["compiler_reports"] == paths["compiler_reports"]
+    assert selected["tools"] == ["msopprof"]
+
+    check_static_only_binding(monkeypatch, paths)
+
+
+@pytest.mark.parametrize("selection", ["compiler-report", {"compiler-report": True}])
+def test_malformed_tool_selection_cannot_enable_diagnostics(selection):
+    with pytest.raises(ValueError, match="user_requested_tools"):
+        report_contract.prepare({"user_requested_tools": selection})
+
+
+def assert_incomplete_diagnostic_keeps_timing(
+    tmp_path, diagnosis, meter, child, combined
+):
+    diagnosis.update(status="incomplete", limitations=["runtime mapping unknown"])
+    child.write_text(json.dumps(diagnosis))
+    incomplete = profile_report.consolidate(
+        [meter, child], tmp_path / "partial", context=COMPILER_REQUEST
+    )
+    assert incomplete["measurements"] == combined["measurements"]
+    assert "runtime mapping unknown" in incomplete["limitations"]
+
+
+def test_consolidation_preserves_timing_and_diagnostic_evidence(tmp_path, monkeypatch):
+    raw = tmp_path / "build.log"
+    raw.write_text("target: 4 static spill loads\n")
+    diagnosis = {
+        "provider": "compiler-report",
+        "status": "diagnostic_valid",
+        "evidence": [receipt(raw)],
+        "identity": {"build": "candidate"},
+        "coverage": {"function": "target"},
+        "observations": [{"fact": "4 static spill loads", "path": str(raw), "line": 1}],
+        "recommendations": ["check whether the measured case executes this function"],
+    }
+    child = tmp_path / "diagnosis.json"
+    child.write_text(json.dumps(diagnosis))
+    alone = profile_report.consolidate(
+        [child], tmp_path / "static", context=COMPILER_REQUEST
+    )
+    assert alone["status"] == "valid" and alone["measurements"] == []
+    assert alone["limitations"] == [] and alone["performance_eligible"] is False
+    assert alone["children"][0]["observations"] == diagnosis["observations"]
+    meter = tmp_path / "meter.json"
+    meter.write_text(
+        json.dumps(
+            {
+                "provider": "fixture-meter",
+                "status": "valid",
+                "measurements": [{"duration_us": 10}],
+                "conditions": {
+                    key: {"verified": True}
+                    for key in ("warmup", "l2_cache", "npu_ownership")
+                },
+            }
+        )
+    )
+    registrations = report_contract.registrations
+    monkeypatch.setattr(
+        report_contract,
+        "registrations",
+        lambda context: {**registrations(context), "fixture-meter": {}},
+    )
+    combined = profile_report.consolidate(
+        [meter, child], tmp_path / "combined", context=COMPILER_REQUEST
+    )
+    assert combined["status"] == "valid" and len(combined["measurements"]) == 1
+    assert combined["children"][1]["coverage"] == diagnosis["coverage"]
+    assert combined["children"][1]["recommendations"] == diagnosis["recommendations"]
+    assert combined["limitations"] == []
+    assert_incomplete_diagnostic_keeps_timing(
+        tmp_path, diagnosis, meter, child, combined
+    )
+
+
+@pytest.mark.parametrize(
+    "timing",
+    [
+        {"measurements": [{"duration_us": 1}]},
+        {"invocation": {"duration_us": 1, "records": []}},
+    ],
+)
+def test_static_reports_cannot_masquerade_as_timing(tmp_path, timing):
+    child = tmp_path / "diagnosis.json"
+    child.write_text(json.dumps({"provider": "compiler-report", **timing}))
+    with pytest.raises(ValueError, match="cannot supply timing"):
+        profile_report.consolidate([child], tmp_path / "out", context=COMPILER_REQUEST)
+
+
+def write_timing_children(tmp_path, raw):
     reports = []
     for index, name in enumerate(("first", "second")):
         path = tmp_path / (name + ".json")
@@ -104,14 +251,17 @@ def test_mother_keeps_distinct_protocols_and_carries_optimization_analysis(
     tmp_path, monkeypatch
 ):
     configure_guided_tools(tmp_path, monkeypatch)
-    adapter = SimpleNamespace(validate_report=lambda report: None)
+    adapter = report_contract.report_adapter
     monkeypatch.setattr(
         report_contract,
         "report_adapter",
-        lambda name: adapter if name == "second" else None,
+        lambda provider, tools: SimpleNamespace(validate_report=lambda report: None)
+        if provider == "second"
+        else adapter(provider, tools),
     )
-    reports = specialist_reports(tmp_path)
     raw = tmp_path / "raw.csv"
+    raw.write_text("fixture")
+    reports = write_timing_children(tmp_path, raw)
     analysis = {
         "findings": ["两套计时边界不同，分别展示"],
         "recommendations": [
@@ -128,6 +278,7 @@ def test_mother_keeps_distinct_protocols_and_carries_optimization_analysis(
         "raw_verified",
     ]
     assert len(result["measurements"]) == 2 and "total_us" not in result
+    assert result["findings"] == analysis["findings"]
     assert result["recommendations"] == analysis["recommendations"]
     assert (
         result["measurements"][0]["protocol"] != result["measurements"][1]["protocol"]

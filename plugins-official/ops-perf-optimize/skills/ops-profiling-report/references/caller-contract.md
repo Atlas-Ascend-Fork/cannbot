@@ -8,6 +8,8 @@
 
 正式计时调用方在 context 中指定 `measurement`：`kernel_timing` 请求预热、清 L2 的逐 kernel 计时；`invocation_timing` 请求整次自然调用计时。准备器按注册表返回对应绑定，比较双方沿用同一协议。
 
+准备产物是工具绑定，不是任务 context：`tools`、`per_tool`、`user_requested_tools` 属于调用方控制项，准备时读入但不回写。任务 context 由调用方撰写并持有，后续查询与汇总继续用同一个任务 context 文件，不要拿准备产物代替。`compiler-report` 这类 `on_user_request` 工具缺少 `user_requested_tools` 时，查询会以退出码 2 拒绝且不输出 JSON。
+
 context 的 `tools` 选择已注册工具，例如 `{"tools":["msprof"],"application_device":0}`；省略则准备全部注册项。每版目标信息由工具解释：msopprof 使用 `report_op_name`（旧计划兼容 `kernel_name`）/ 可选 `occurrence`，msprof 使用 `kernels` 列表，见各自工具指导。
 
 自动测量适配器是可选接口：
@@ -20,6 +22,8 @@ context 的 `tools` 选择已注册工具，例如 `{"tools":["msprof"],"applica
 | `check_command/validate_failure/validate_publication` | 核对实际命令、失败与原件；传入 plan |
 | `raw_sample` | 提取一次目标调用的 kernel 设备耗时总和与进程标识 |
 | `validate_screening/validate_report` | 复核专项报告与原始数据 |
+| `verify_diagnostic(report, source)` | 静态工具可通过注册项 `report_adapter` 复核专项引用，返回校验范围、可交付字段和可读建议 |
+| `verify_declared_audits(per_tool_context, children)` | 工具可检查本次 context 登记的故障审计是否已由该工具的专项交付，校验通过后发布母报告 |
 | `check_report_output(report, out)` | 可选，由子工具检查输出目录是否落在受保护的采集原件范围内 |
 
 工作流仍管理独立进程样本、重试、比较和最终验收；每个计划固定一个工具绑定。

@@ -22,6 +22,8 @@
 ## 分析标准
 
 1. 逐 case 记录计算模式、dtype/shape/attrs、bound（VEC/MEM/SCALAR）、关键指标、`total_us` 和证据路径。每个冻结 case 必须恰好出现。按下文“效率与理论上限”计算逐 case 量化证据。聚合指标或 Duration 不足以归因时，按 `ops-profiling-report` 复用同身份有效流水图或补采，定位目标路径上的依赖、重叠、气泡和同步等待。缺图时记录缺口，可用已登记的阶段隔离实测补证。各段耗时差只说明边际影响，不能相加。必要证据仍缺时交主 Agent 补采。流水图用于诊断，验收仍用稳态计时。
+  流水图仍不能解释差异、需要看编译器做了什么时（VF 吞掉或未融合、寄存器压力偏高、生成的指令与源码写法不符），请用户确认后启用 `ops-profiling-report` 的 `compiler-report` 子工具，入口见 [编译器诊断工具](../../ops-profiling-report/tools/tool-compiler-report/TOOL.md)；启用方式是在任务 context 的 `user_requested_tools` 写入 `compiler-report`。报告与设备对象只能支持静态结论，运行影响仍按实测判定。
+
 2. 从源码恢复各子图的数学表达式、索引/广播/归约轴、数据复用及显式 Cast 边界，再判定算子族和候选映射。算子名不能锁定单一族，当前 API 和执行引擎也不能限定候选映射。纯 Vector 与 CV 融合均按第15点识别可改写的矩阵计算，再选择 VF/SIMT 等实现。选用 `ascendc-performance-best-practices` 时，按精确 `TARGET_SOCS` 和算子族查询目标适用的说明、模板与参考代码；实际采用的路线须核验其平台和接口约束。Broadcast、Elementwise、Reduction 分别按实际轴和计算结构判定，数据依赖读地址走 Gather，数据依赖写地址走 Scatter。
 3. **知识检索。** 资料不是每轮必读，按当前瓶颈和证据选择：
    - 收到 `KB_ROOT` 时，把派发的绝对路径作为 `--knowledge-root` 的参数，用 `knowledge-query` 按 `TARGET_SOCS` 和当前瓶颈执行 `search`。按 `local_path` 阅读完整正文，核对 SKU、证据分层和适用边界。零命中记知识缺口，不可用记 `kb_unavailable`。

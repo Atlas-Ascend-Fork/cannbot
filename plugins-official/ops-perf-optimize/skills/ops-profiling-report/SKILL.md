@@ -31,6 +31,8 @@ python "$REPORT_SKILL_DIR/scripts/report_contract.py" --prepare --application-de
 
 读取返回的 `report_context.tool_skill`；多个工具返回 `bindings`，分别加载所选子工具。配置可接入一个或多个子工具，未配置的工具不加载。子工具可只提供指导，也可提供自动采样适配器，见[调用契约](references/caller-contract.md)。
 
+`profilers.json` 的 `on_user_request` 工具默认关闭。仅当用户明确要求本次启用其中某项工具时，Agent 才将其 ID 写入本次 context 的 `user_requested_tools`。后续查询和汇总通过 `--context` 沿用本次选择。其他任务使用默认工具。
+
 `--application-device` 是应用可见编号；返回的设备字段由运行时解析，整组放入计划，不手填物理卡号。不带该参数只检查工具能力，不能作为正式采集计划。设备绑定、单进程启动与恢复规则见[设备契约](references/device-context.md)。
 
 ## 测量能力与建议

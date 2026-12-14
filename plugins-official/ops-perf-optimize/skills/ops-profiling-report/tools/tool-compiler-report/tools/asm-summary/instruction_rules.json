@@ -1,0 +1,154 @@
+{
+  "version": 1,
+  "complete": true,
+  "scalar": {
+    "load": [
+      "LD", "LDP", "LD_IO", "LD_DEV", "LD_HSCB"
+    ],
+    "store": [
+      "ST", "STP", "STI", "ST_IO", "STI_IO", "ST_DEV", "ST_HSCB"
+    ],
+    "arithmetic": [
+      "ADD", "SUB", "MUL", "MADD", "ADDI", "SUBI", "MULI", "DIV", "REM", "ABS",
+      "NEG", "SQRT", "MAX", "MIN", "CLZ", "CONV", "SIGNEXT", "ZEROEXT",
+      "AND", "OR", "XOR", "NOT", "SEL", "SFF0", "SFF1", "SBITSET0", "SBITSET1", "SBCNT0", "SBCNT1", "SFLBITS", "SHL", "SHLI", "SHR", "SHRI"
+    ],
+    "matrix": [
+      "MMAD", "MMAD_MX"
+    ],
+    "register_move": [
+      "MOV", "MOVI", "MOVK", "MOVX8", "MOV_SPR2X", "MOV_X2SPR", "INSERT", "INSERTI"
+    ],
+    "compare": [
+      "CMP", "CMPN", "CMPI"
+    ],
+    "branch": [
+      "JUMP", "JUMPI", "JUMPR", "JUMPC", "JUMPCI", "CALL", "CALLI", "CALLR", "RET", "JUMPCMP", "JUMPCMPI", "JUMPCMP_IO", "JUMPCMPI_IO", "TRAP", "BREAK", "END", "GET_NEXT_TASK", "VF", "VFI", "VF_RU", "VFI_RU", "VF_SIMT"
+    ],
+    "atomic": [
+      "ATOM", "ATOM_HSCB", "RED", "RED_HSCB"
+    ],
+    "sync": [
+      "BAR", "DSB", "SEV", "SEVL", "WFE", "TRY_WAIT", "TRY_WAITI",
+      "SET_FLAG", "SET_FLAGI", "WAIT_FLAG", "WAIT_FLAGI",
+      "WAIT_FLAG_DEV", "WAIT_FLAG_DEVI", "SET_CROSS_CORE", "SET_INTRA_BLOCK", "SET_INTRA_BLOCKI",
+      "WAIT_INTRA_BLOCK", "WAIT_INTRA_BLOCKI", "WAIT_PREV_TASK", "WAIT_SPR",
+      "GET_BUF", "GET_BUFI", "RLS_BUF", "RLS_BUFI",
+      "GET_IQENT", "BUF_ALLOC", "BUF_ALLOCI", "BUF_FREE", "BUF_FREEI",
+      "SYNC_HSCB",
+      "SET_CROSS_CORE_V", "SET_FLAG_V", "SET_FLAGI_V", "SET_INTRA_BLOCK_V", "SET_INTRA_BLOCKI_V", "WAIT_FLAG_V", "WAIT_FLAGI_V",
+      "WAIT_FLAG_DEV_V", "WAIT_FLAG_DEVI_V", "WAIT_INTRA_BLOCK_V", "WAIT_INTRA_BLOCKI_V", "DFX_REGION_V"
+    ],
+    "mte": [
+      "LOAD_L1_TO_L0A_2Dv2", "LOAD_L1_TO_L0A_3Dv2", "LOAD_L1_TO_L0A_MX_2Dv2", "LOAD_L1_TO_L0B_2Dv2",
+      "LOAD_L1_TO_L0B_2D_TRANSPOSE", "LOAD_L1_TO_L0B_3Dv2", "LOAD_L1_TO_L0B_MX_2Dv2", "LOAD_OUT_TO_L1_2Dv2", "SET_L1_2D",
+      "FIX_L0C_TO_L1", "FIX_L0C_TO_OUT", "FIX_L0C_TO_UB", "MOV_L1_TO_BT", "MOV_L1_TO_FB", "MOV_L1_TO_UB", "MOV_OUT_TO_L1_V2", "MOV_OUT_TO_L1_ALIGN_V2",
+      "MOV_OUT_TO_L1_MULTI_DN2NZ", "MOV_OUT_TO_L1_MULTI_ND2NZ",
+      "GET_BUF_V", "GET_BUFI_V", "RLS_BUF_V", "RLS_BUFI_V",
+      "GATHER_OUT_TO_UB", "MOV_OUT_TO_UB_ALIGN_V2", "MOV_UB_TO_L1", "MOV_UB_TO_OUT_ALIGN_V2", "MOV_UB_TO_UB", "ND_DMA_DCI", "ND_DMA_OUT_TO_UB"
+    ],
+    "other": [
+      "VNCHWCONV", "VTRANSPOSE", "VBS32", "VMS4v2", "LDVA", "MOVEVA", "MOVEMASK", "PUSH_PB", "RELEASE_PBID", "GQMOP", "PRELOAD", "PREFETCH_STOP", "DC_PRELOAD", "DC_PRELOADI", "DCCI", "DCI", "DFX_REGION", "NOP_PIPE", "NOP"
+    ]
+  },
+  "simd": {
+    "arithmetic_s": [
+      "SABS", "SADD", "SADDI", "SSUB", "SSUBI",
+      "SMUL", "SMULI", "SMULL", "SMULLI",
+      "SMAX", "SMIN",
+      "SAND", "SOR", "SXOR", "SNOT",
+      "SSHL", "SSHLI", "SSHR", "SSHRI",
+      "SSIGNEXT", "SZEROEXT", "SEXT"
+    ],
+    "register_move_s": [
+      "SMOV", "SMOVI", "SMOVK"
+    ],
+    "branch_s": [
+      "SJUMP", "SJUMPI", "SCBZ", "SCBZI", "SEND"
+    ],
+    "compare_s": [
+      "SCMP"
+    ],
+    "sync": [
+      "SMEM_BAR", "FORK"
+    ],
+    "load_s": [
+      "SLD", "SLDI"
+    ],
+    "other": [
+      "SPRCLR", "SPRSTI", "SPRSTS", "CHISTv2", "DHISTv2", "SNOP"
+    ],
+    "store_s": [
+      "SST", "SSTI"
+    ],
+    "register_move_p": [
+      "PSET", "PLT", "PLTM", "PINTLVv2", "PDINTLVv2", "MOVP", "MOVVP"
+    ],
+    "arithmetic_p": [
+      "PAND", "POR", "PXOR", "PNOT", "PSEL", "PPACK", "PUNPACK"
+    ],
+    "load_p": [
+      "PLDS", "PLDI"
+    ],
+    "store_p": [
+      "PST", "PSTI", "PSTS", "PSTU"
+    ],
+    "loop_v": [
+      "VAG_V310", "VLOOPv2_V310"
+    ],
+    "load_v": [
+      "VLD", "VLDA", "VLDAS", "VLDI", "VLDS", "VLDU", "VLDUI", "VLDUS", "VGATHER2", "VGATHER2_BC", "VGATHERB", "VSLDB"
+    ],
+    "store_v": [
+      "VST", "VSTA", "VSTAI", "VSTAR", "VSTAS", "VSTI", "VSTS", "VSTU", "VSTUI", "VSTUR", "VSTUS", "VSCATTER", "VSSTB"
+    ],
+    "register_move_v": [
+      "VDUP", "VDUPI", "VDUPM", "VDUPS", "VMOV", "VSEL", "VSELR", "VSELRv2", "VINTLVv2", "VDINTLVv2", "VPACK", "VPACKv2", "VSUNPACK", "VZUNPACK",
+      "VSQZ", "VUSQZ", "VTRC", "VBR"
+    ],
+    "arithmetic_v": [
+      "VADD", "VADDS", "VADDC", "VADDCS", "VSUB", "VSUBC", "VSUBCS", "VMUL", "VMULS", "VMULA", "VMULL", "VMULSCVT",
+      "VFMA", "VFMS", "VFNMA", "VFNMS", "VMADD", "VMSUB", "VNMADD", "VNMSUB", "VAXPY", "VABS", "VABSDIF", "VNEG", "VMAX", "VMIN", "VMAXS", "VMINS",
+      "VAND", "VOR", "VXOR", "VNOT", "VSHL", "VSHLI", "VSHLS", "VSHR", "VSHRI", "VSHRS",
+      "VCADDv2", "VCGADDv2", "VCGMAXv2", "VCGMINv2", "VCMAXv2", "VCMINv2", "VCPADDv2",
+      "VCI", "VDIV", "VSQRT", "VEXP", "VLN",
+      "VEXPDIF", "VRELU", "VPRELU", "VLRELU",
+      "VCVTFF", "VCVTFF2", "VCVTFI", "VCVTIF", "VCVTII"
+    ],
+    "compare_v": [
+      "VCMP", "VCMPS"
+    ]
+  },
+  "simt": {
+    "branch": [
+      "BRANCH", "BRANCH_IND", "CALL", "CALLI", "CALL_IND", "RET", "NOP", "END",
+      "START_DVG", "END_DVG", "JOIN", "BAR.THREAD_BLOCK", "MEMBAR"
+    ],
+    "register_move": [
+      "MOV", "MOVI", "S2R", "S2RL", "R2P", "P2R"
+    ],
+    "arithmetic": [
+      "IADD", "IADD.X", "IMNMX", "IMAD", "IMAD.X", "IMAD.hi", "IMAD.wide", "IMUL",
+      "IMUL.hi", "IMUL.wide",
+      "FADD", "FMUL", "FDIV",
+      "FFMA", "FMNMX", "FMULSCVT", "FEXPDIF",
+      "FSETP", "MUFU", "F2F", "F2FV2", "F2I", "I2F", "REDUX",
+      "ISETP", "LEA", "LEA.HI.X",
+      "LOP3", "PLOP3", "POPC", "PRMT", "SEL", "BREV", "CLZ",
+      "SHF", "SHFI", "SHFL",
+      "VOTE"
+    ],
+    "load": [
+      "LD.C", "LD.NC",
+      "LDG.C", "LDG.NC", "LDK", "LDS"
+    ],
+    "store": [
+      "ST.C", "ST.NC",
+      "STG.C", "STG.NC", "STK", "STS"
+    ],
+    "atomic": [
+      "ATOM",
+      "RED"
+    ]
+  }
+}

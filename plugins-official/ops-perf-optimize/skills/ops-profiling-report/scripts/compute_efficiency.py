@@ -13,7 +13,7 @@
 
 import argparse
 import json
-from profile_report import roofline
+from report_common import roofline
 
 
 def main():

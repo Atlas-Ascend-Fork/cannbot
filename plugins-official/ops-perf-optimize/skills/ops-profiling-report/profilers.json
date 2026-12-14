@@ -12,5 +12,13 @@
       "adapter": "tools/tool-msprof/scripts/adapter.py",
       "measurement": "invocation_timing"
     }
+  ],
+  "on_user_request": [
+    {
+      "id": "compiler-report",
+      "kind": "diagnostic",
+      "guide": "tools/tool-compiler-report/TOOL.md",
+      "report_adapter": "tools/tool-compiler-report/scripts/diagnostic.py"
+    }
   ]
 }

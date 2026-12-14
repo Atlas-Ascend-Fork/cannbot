@@ -29,61 +29,77 @@ FLOPS_METADATA = {
 }
 
 
+def read_hints(record, index, record_count):
+    if index != record_count - 2 or set(record) != {"category", "hints"}:
+        raise ValueError("unreviewed PerformanceHints schema")
+    hints = record["hints"]
+    if not isinstance(hints, list) or not all(isinstance(item, str) for item in hints):
+        raise ValueError("unreviewed PerformanceHints schema")
+    return record
+
+
+def known_fields(category, definition, metrics):
+    if category == "OpInfoSummary":
+        fields = {item["name"]: item for item in definition["fields"]}
+        for name, override in definition.get("legacy_field_overrides", {}).items():
+            if override is None:
+                fields.pop(name, None)
+            elif name in fields:
+                fields[name] = {**fields[name], **override}
+        nullable = {
+            name for name, item in fields.items() if "null" in item["json_types"]
+        }
+        return fields, nullable
+    source = definition["metric_fields"]
+    if source["catalog"] != "metric-catalog.json":
+        raise ValueError("unknown external metric catalog")
+    fields = {
+        item["name"]: item
+        for item in metrics[source["section"]]["fields"]
+        if item["name"] not in source["excluded_fields"]
+    }
+    fields["category"] = {}
+    return fields, set(fields) - {"category"}
+
+
+def project_record(record, category, fields, nullable, extras, unavailable):
+    view = {}
+    for name, value in record.items():
+        if (
+            category == "OpInfoSummary"
+            and name in FLOPS_METADATA
+            and name not in fields
+        ):
+            if value not in (None, "NA") and (
+                type(value) not in (int, float) or not math.isfinite(value)
+            ):
+                raise ValueError(f"invalid opaque FLOPS metadata: {name}")
+            extras[name] = value
+            continue
+        if value == "NA" and name in nullable:
+            value = None
+            unavailable.append({"category": category, "field": name})
+        # Keep unknown fields for the external inspector to validate.
+        view[name] = value
+    return view
+
+
 def known_view(records, skill):
     assets = Path(skill) / "assets"
     catalog = json.loads((assets / "summary-catalog.json").read_text())["record_types"]
     metrics = json.loads((assets / "metric-catalog.json").read_text())["sections"]
     projected, hints, extras, unavailable = [], [], {}, []
-    for record in records:
+    for index, record in enumerate(records):
         category = record["category"]
-        if category == "PerformanceHints" and category not in catalog:
-            if (
-                set(record) != {"category", "hints"}
-                or not isinstance(record["hints"], list)
-                or not all(isinstance(item, str) for item in record["hints"])
-            ):
-                raise ValueError("unreviewed PerformanceHints schema")
-            hints.append(record)
+        if category == "PerformanceHints":
+            hints.append(read_hints(record, index, len(records)))
             continue
         if category not in catalog:
             raise ValueError(f"unreviewed summary category: {category}")
-        definition = catalog[category]
-        if category == "OpInfoSummary":
-            fields = {item["name"]: item for item in definition["fields"]}
-            nullable = {
-                name for name, item in fields.items() if "null" in item["json_types"]
-            }
-        else:
-            source = definition["metric_fields"]
-            if source["catalog"] != "metric-catalog.json":
-                raise ValueError("unknown external metric catalog")
-            fields = {
-                item["name"]: item
-                for item in metrics[source["section"]]["fields"]
-                if item["name"] not in source["excluded_fields"]
-            }
-            fields["category"] = {}
-            nullable = set(fields) - {"category"}
-        view = {}
-        for name, value in record.items():
-            if (
-                category == "OpInfoSummary"
-                and name in FLOPS_METADATA
-                and name not in fields
-            ):
-                if value not in (None, "NA") and (
-                    type(value) not in (int, float) or not math.isfinite(value)
-                ):
-                    raise ValueError(f"invalid opaque FLOPS metadata: {name}")
-                extras[name] = value
-                continue
-            if value == "NA" and name in nullable:
-                value = None
-                unavailable.append({"category": category, "field": name})
-            # Retain unknown fields/order so the external inspector still rejects
-            # unrelated schema errors rather than silently accepting them.
-            view[name] = value
-        projected.append(view)
+        fields, nullable = known_fields(category, catalog[category], metrics)
+        projected.append(
+            project_record(record, category, fields, nullable, extras, unavailable)
+        )
     if not (hints or extras or unavailable):
         raise ValueError("no reviewed schema compatibility change applies")
     return projected, {

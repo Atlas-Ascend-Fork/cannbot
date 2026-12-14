@@ -25,37 +25,76 @@ COMPARISON_KIND = "profile10_independent_v1"
 _LEGACY_KINDS = {"npu_compute10_independent_v1"}
 
 
-def registrations():
-    entries = json.loads(CONFIG.read_text())["tools"]
-    names = [entry["id"] for entry in entries]
+def _load_tools():
+    config = json.loads(CONFIG.read_text())
+    entries = config["tools"]
+    on_request = config.get("on_user_request", [])
+    names = [entry["id"] for entry in entries + on_request]
     if (
-        not names
+        not entries
         or any(not isinstance(name, str) or not name for name in names)
         or len(names) != len(set(names))
     ):
         raise ValueError("profiling tools must have unique nonempty IDs")
-    return {entry["id"]: entry for entry in entries}
+    return (
+        {entry["id"]: entry for entry in entries},
+        {entry["id"]: entry for entry in on_request},
+    )
 
 
-_TOOLS = registrations()
+_TOOLS, _ON_USER_REQUEST = _load_tools()
 _BACKENDS = {
     name: str((ROOT / entry["adapter"]).resolve())
     for name, entry in _TOOLS.items()
-    if entry.get("adapter")
+    if entry.get("adapter") and entry.get("kind") != "diagnostic"
 }
 _MODULES = {}
+
+
+def read_context(context):
+    if isinstance(context, (str, Path)):
+        context = json.loads(Path(context).read_bytes())
+    if context is None:
+        return {}
+    if not isinstance(context, dict):
+        raise ValueError("profiling context must be an object")
+    return context
+
+
+def registrations(context=None):
+    """Include private tools only for the current task's explicit user request."""
+    requested = read_context(context).get("user_requested_tools", [])
+    if not isinstance(requested, list) or any(
+        not isinstance(name, str) or name not in _ON_USER_REQUEST for name in requested
+    ):
+        raise ValueError(
+            "user_requested_tools must list configured on-request tool IDs"
+        )
+    tools = _TOOLS.copy()
+    for name in requested:
+        tools[name] = _ON_USER_REQUEST[name]
+    return tools
+
+
+def is_diagnostic(provider, tools=None):
+    registry = _TOOLS if tools is None else tools
+    return registry[provider].get("kind") == "diagnostic"
 
 
 def backend(value=None):
     value = value or {}
     name = value.get("provider") or value.get("protocol", {}).get("profiler")
     if name is None:
-        if len(_TOOLS) != 1:
+        meters = [name for name in _TOOLS if not is_diagnostic(name)]
+        if len(meters) != 1:
             raise ValueError("select a profiling tool from the configured plugins")
-        name = next(iter(_TOOLS))
+        name = meters[0]
     if name not in _BACKENDS:
         raise ValueError(f"unsupported or inactive profiling provider: {name}")
-    location = _BACKENDS[name]
+    return _load_adapter(_BACKENDS[name])
+
+
+def _load_adapter(location):
     if location not in _MODULES:
         if Path(location).is_absolute():
             module_name = (
@@ -71,60 +110,90 @@ def backend(value=None):
     return _MODULES[location]
 
 
-def report_adapter(provider):
+def report_adapter(provider, tools=None):
     """Resolve the adapter for a configured specialist; guide-only tools have none."""
-    if provider not in _TOOLS:
+    registry = _TOOLS if tools is None else tools
+    if provider not in registry:
         raise ValueError(f"report provider is not configured: {provider}")
+    if location := registry[provider].get("report_adapter"):
+        return _load_adapter(str((ROOT / location).resolve()))
     return backend({"provider": provider}) if provider in _BACKENDS else None
 
 
-def prepare(context=None):
-    data = (
-        json.loads(Path(context).read_text())
-        if isinstance(context, (str, Path))
-        else (context or {})
+def _measurement_tools(data: dict) -> list[str]:
+    if "tools" in data:
+        raise ValueError("select either a measurement or explicit tools")
+    measurement = data["measurement"]
+    selected = [
+        key
+        for key, entry in _TOOLS.items()
+        if not is_diagnostic(key) and entry.get("measurement") == measurement
+    ]
+    if not isinstance(measurement, str) or len(selected) != 1:
+        raise ValueError(f"expected one configured tool for measurement: {measurement}")
+    return selected
+
+
+def _selected_tools(data: dict) -> list[str]:
+    selected = data.get(
+        "tools",
+        [name for name in _TOOLS if not is_diagnostic(name)],
     )
-    selected = data.get("tools", list(_TOOLS))
     if "measurement" in data:
-        if "tools" in data:
-            raise ValueError("select either a measurement or explicit tools")
-        selected = [
-            key
-            for key, entry in _TOOLS.items()
-            if entry.get("measurement") == data["measurement"]
-        ]
-        if not isinstance(data["measurement"], str) or len(selected) != 1:
-            raise ValueError(
-                f"expected one configured tool for measurement: {data['measurement']}"
-            )
+        selected = _measurement_tools(data)
     if (
         not isinstance(selected, list)
         or not selected
-        or len(set(selected)) != len(selected)
+        or any(not isinstance(name, str) for name in selected)
     ):
         raise ValueError("tools must select one or more configured IDs")
-    bindings = []
-    for name in selected:
-        if name not in _TOOLS:
-            raise ValueError(f"profiling tool is not configured: {name}")
-        guide = (ROOT / _TOOLS[name]["guide"]).resolve()
-        if not guide.is_file():
-            raise ValueError(f"profiling guide missing: {guide}")
-        child_context = data.get("per_tool", {}).get(name)
+    if len(set(selected)) != len(selected):
+        raise ValueError("tools must select one or more configured IDs")
+    return list(dict.fromkeys(selected + data.get("user_requested_tools", [])))
+
+
+def _binding_for(
+    name: str,
+    tools: dict,
+    shared_context: dict,
+    child_context: dict | None,
+) -> dict:
+    guide = (ROOT / tools[name]["guide"]).resolve()
+    if not guide.is_file():
+        raise ValueError(f"profiling guide missing: {guide}")
+    if name in _BACKENDS:
         if child_context is None:
-            child_context = {
-                k: v
-                for k, v in data.items()
-                if k not in ("tools", "per_tool", "measurement")
-            }
-        binding = (
-            backend({"provider": name}).prepare(child_context)
-            if name in _BACKENDS
-            else {"execution_mode": "skill", "report_context": {}}
+            child_context = shared_context.copy()
+        binding = backend({"provider": name}).prepare(child_context)
+    else:
+        report_context = (
+            {**shared_context, **(child_context or {})}
+            if is_diagnostic(name, tools)
+            else {}
         )
-        binding["provider"] = name
-        binding.setdefault("report_context", {})["tool_skill"] = str(guide)
-        bindings.append(binding)
+        binding = {"execution_mode": "skill", "report_context": report_context}
+    binding["provider"] = name
+    binding.setdefault("report_context", {})["tool_skill"] = str(guide)
+    return binding
+
+
+def prepare(context=None):
+    data = read_context(context)
+    tools = registrations(data)
+    selected = _selected_tools(data)
+    for name in selected:
+        if name not in tools:
+            raise ValueError(f"profiling tool is not configured: {name}")
+    per_tool = data.get("per_tool", {})
+    shared_context = {
+        key: value
+        for key, value in data.items()
+        if key not in ("tools", "per_tool", "user_requested_tools", "measurement")
+    }
+    bindings = [
+        _binding_for(name, tools, shared_context, per_tool.get(name))
+        for name in selected
+    ]
     return bindings[0] if len(bindings) == 1 else {"bindings": bindings}
 
 
@@ -188,7 +257,7 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     try:
-        context = json.loads(args.context.read_text()) if args.context else {}
+        context = read_context(args.context)
         if args.application_device is not None:
             if "per_tool" in context:
                 raise ValueError("put application_device inside each per_tool context")
@@ -212,9 +281,11 @@ def main():
             )
         )
         return 2
-    status = (
-        "delegation_required" if result.get("execution_mode") == "skill" else "ready"
-    )
+    status = "ready"
+    if result.get("execution_mode") == "skill" and not is_diagnostic(
+        result["provider"], registrations(context)
+    ):
+        status = "delegation_required"
     print(json.dumps({"status": status, "binding": str(args.out.resolve())}))
     return 0
 

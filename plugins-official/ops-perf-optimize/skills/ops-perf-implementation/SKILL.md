@@ -30,3 +30,5 @@ description: 实施已选定的 AscendC / CANNBot-DSL 优化方案，完成试�
 | 流水、tiling 或优化写法 | `ascendc-perf-optimize`、`ascendc-performance-best-practices`；DSL 使用 `cannbot-dsl-best-practice` |
 
 交接说明实际修改、自检命令与结果、方案偏差和未决问题，并引用源码 commit、构建/加载身份及原始测试与性能结果。
+
+启用 compiler-report 时，按[执行证据约定](../ops-profiling-report/tools/tool-compiler-report/references/execution-evidence.md)交接已验证的故障根因。
