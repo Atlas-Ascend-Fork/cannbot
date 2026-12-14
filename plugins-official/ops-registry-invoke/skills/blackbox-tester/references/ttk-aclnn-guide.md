@@ -3,7 +3,7 @@
 本文是将当前工作流部署的 vendor 自定义算子对接 **TTK `aclnn` 模式** 的完整操作手册。
 以 `AddCustom`（`aclnnAddCustom`）为贯穿示例，流程对任意本工程算子通用。
 
-环境（`$PY`/`$TTK`/CANN）按 [`../../ttk-env-check/SKILL.md`](../../ttk-env-check/SKILL.md) 的「环境约定」设定，**勿写死路径**。  
+环境（`$PY`/`$TTK`/CANN）按 `ttk-env-check` 的「环境约定」设定，**勿写死路径**。
 TTK 以源码方式使用：`cd $TTK` 后 `python3 -m ttk aclnn ...`。  
 命令以 `<OpType>`（驼峰，如 `AddCustom`）/ `<op>`（小写，如 `add_custom`）/ `<aclnnOp>`（如 `aclnnAddCustom`）作通用占位符。
 

@@ -31,6 +31,38 @@ _LOGGER = get_logger("ops_registry_invoke.validate_checklist")
 
 
 SNAKE_CASE_PATTERN = re.compile(r"^[a-z][a-z0-9]*(_[a-z0-9]+)*$")
+_ZERO_FAIL_RE = re.compile(
+    r"(?i)(?:\bfail(?:ed|ure|ures)?\s*(?:count)?\s*[:=]\s*0\b"
+    r"|\b0\s+(?:(?:tests?|cases?|items?)\s+)?fail(?:ed|ure|ures)?\b"
+    r"|\[\s*failed?\s*\]\s*0\s+tests?\b)"
+)
+_FAIL_INDICATOR_RE = re.compile(
+    r"(?i)(?:\[\s*failed?\s*\]|\bfail(?:ed|ure|ures)?\b|❌|失败)"
+)
+_STATUS_SPLIT_RE = re.compile(r"[（(,，;；。]")
+_REJECTED_PRIMARY_RE = re.compile(
+    r"(?i)(?:❌|失败|不通过|未通过|未达标|驳回|打回"
+    r"|\bnot\s+(?:ok|pass(?:ed)?|approved?)\b"
+    r"|\bfail(?:ed)?\b|\breject(?:ed)?\b|\berror\b|\bblocked\b)"
+)
+_REJECTED_TAIL_RE = re.compile(
+    r"(?i)(?:❌|不通过|未通过|未达标|驳回|打回"
+    r"|[1-9]\d*\s*(?:项|个|条|(?:tests?|cases?)\s*)?"
+    r"(?:失败|fail(?:ed|ure|ures)?)\b)"
+)
+_APPROVED_PRIMARY_RE = re.compile(
+    r"(?i)^(?:✅\s*(?:(?:已)?通过|pass(?:ed)?|approved?|ok)?"
+    r"|(?:已)?通过|pass(?:ed)?|approved?|ok)(?:\s*✅)?$"
+)
+
+
+def _log_has_failure(log_text: str) -> bool:
+    """Detect failure lines while ignoring benign zero-failure counters."""
+    for line in log_text.splitlines():
+        cleaned = _ZERO_FAIL_RE.sub("", line)
+        if _FAIL_INDICATOR_RE.search(cleaned):
+            return True
+    return False
 
 STAGE_CHOICES = [
     "init",
@@ -184,8 +216,15 @@ class ChecklistValidator:
             )
         else:
             log_text = run_log_path.read_text(encoding="utf-8", errors="replace")
-            if re.search(r"(?i)\bfail\b", log_text):
-                self.add_error("examples/run.log contains FAIL (example execution failed)")
+            if not log_text.strip():
+                self.add_error(
+                    "examples/run.log is empty (example execution produced no output)"
+                )
+            elif _log_has_failure(log_text):
+                self.add_error(
+                    "examples/run.log contains failure indicator "
+                    "(example execution failed)"
+                )
 
     def validate_wave1(self) -> None:
         if not self._require_operator_dir():
@@ -243,12 +282,32 @@ class ChecklistValidator:
             if section not in text:
                 self.add_error(f"{rel_path} missing required section: {section}")
 
+    def _validate_review_status(self, rel_path: str, text: str) -> None:
+        match = re.search(r"\*\*状态\*\*\s*[:：]\s*([^\r\n]*)", text)
+        if not match:
+            self.add_error(f"{rel_path} missing required field: **状态**:")
+            return
+        status_val = match.group(1).strip()
+        if not status_val:
+            self.add_error(f"{rel_path} has empty **状态** value")
+            return
+        parts = _STATUS_SPLIT_RE.split(status_val, maxsplit=1)
+        primary = parts[0].strip()
+        tail = parts[1].strip() if len(parts) > 1 else ""
+        if _REJECTED_PRIMARY_RE.search(primary) or _REJECTED_TAIL_RE.search(tail):
+            self.add_error(
+                f"{rel_path} review status indicates failure: {status_val}"
+            )
+        elif not _APPROVED_PRIMARY_RE.match(primary):
+            self.add_error(
+                f"{rel_path} review status is not explicitly passed: {status_val}"
+            )
+
     def _check_review_report(self, rel_path: str, required_sections: list[str]) -> None:
         if not self._require_non_empty_file(rel_path):
             return
         text = self._read_text(rel_path)
-        if not re.search(r"\*\*状态\*\*:", text):
-            self.add_error(f"{rel_path} missing required field: **状态**:")
+        self._validate_review_status(rel_path, text)
         self._require_sections(rel_path, text, required_sections)
 
     # ==== design helpers =========================================================================

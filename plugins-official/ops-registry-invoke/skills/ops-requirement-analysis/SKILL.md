@@ -75,7 +75,7 @@ disable-model-invocation: true
    必须先在本地内置 `REG_OP` 命中处锚定官方签名，再逐一列出其余同名实体并明确「以本地内置官方 IR 为准，本需求沿用其输入输出签名」；
    禁止在没有官方 IR 证据时自行杜撰 vendor/自定义同名算子语义。
 3. **「旧代际已支持、需补齐新代际」优先按代际补齐语义理解、且以官方 IR 芯片覆盖为据**：提示词出现「旧平台已有、需在新平台补齐」等表述时，
-   先按公共 skill [`npu-arch`](../npu-arch/SKILL.md) 查代号→芯片代际映射，映射表见 [`npu-arch-guide.md` §架构代号别名](../npu-arch/references/npu-arch-guide.md)（A2→Ascend910B、A3→Ascend910_93、A5→Ascend950 等），
+   先按公共 skill [`npu-arch`](https://gitcode.com/cann/cannbot-skills/blob/master/ops/npu-arch/SKILL.md) 查代号→芯片代际映射，映射表见 [`npu-arch-guide.md` §架构代号别名](https://gitcode.com/cann/cannbot-skills/blob/master/ops/npu-arch/references/npu-arch-guide.md)（A2→Ascend910B、A3→Ascend910_93、A5→Ascend950 等），
    再以官方 `REG_OP` 的芯片覆盖（`AddConfig`）核对：旧代际确实已支持、目标代际缺失 → 属**芯片代际补齐**（沿用既有接口，补实现），
    **不是**算子功能层面新增属性；不得仅凭提示词字符串把代际标签包装成 mode/谓词属性。
 

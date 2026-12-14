@@ -7,14 +7,14 @@ disable-model-invocation: true
 # TTK 黑盒精度验收
 
 本技能以 **ops-test-kit（TTK）aclnn 模式** 对当前工作流部署的 vendor 自定义算子做端到端黑盒精度验收。
-环境（`$PY` / `$TTK` / CANN）按 [`ttk-env-check`](../ttk-env-check/SKILL.md) 的「环境约定」设定，**勿写死路径**。
+环境（`$PY` / `$TTK` / CANN）按 `ttk-env-check` 的「环境约定」设定，**勿写死路径**。
 
 TTK 以源码方式使用：需 `cd $TTK` 后 `python3 -m ttk aclnn ...`。
 
 详细命令、环境变量与排障见 [`references/ttk-aclnn-guide.md`](references/ttk-aclnn-guide.md)；TestSpec 编写规范见 TTK 仓 `ttk-how-write-plugin` skill（`$TTK/.claude/skills/ttk-how-write-plugin/SKILL.md`）+ `$TTK/ttk/test_spec/examples/`（6 个官方示例）。
 **全量黑盒大规模失败（`561002` / `NO_OUTPUT` / `errcode95`）时先按 guide §8「黑盒失败分诊 SOP」分诊**（最小复现 + `nm -D` 排除 built-in 冲突），再落框架加载修复（Pitfall 9/10，模板见 [`references/sitecustomize_rtld_global.py.templ`](references/sitecustomize_rtld_global.py.templ)）；禁止直接进 kernel/tiling 修复循环。
 
-TTK 通用权威参考见 [`ops-ttk`](../ops-ttk/SKILL.md) 指引的 TTK 仓 4 个标准 skill（`$TTK/.claude/skills/`）：命令参数（`ttk-how-run-test`）、CSV 字段（`ttk-how-write-case`）、TestSpec 插件（`ttk-how-write-plugin`）、精度排障（`ttk-how-diagnose`）。
+TTK 通用权威参考见 `ops-ttk` 指引的 TTK 仓 4 个标准 skill（`$TTK/.claude/skills/`）：命令参数（`ttk-how-run-test`）、CSV 字段（`ttk-how-write-case`）、TestSpec 插件（`ttk-how-write-plugin`）、精度排障（`ttk-how-diagnose`）。
 
 ---
 
