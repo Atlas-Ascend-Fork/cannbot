@@ -11,7 +11,7 @@
 | C0 | fp32 | 2.1e-5 | 37.0 | **0.66×** |
 | C1 | fp16 | 量化内 | 33.7 | **0.76×** |
 
-归档: [x_fwd_simd](src/kernels/x_fwd_simd/) · [verification.json](src/kernels/x_fwd_simd/verification.json)
+归档: x_fwd_simd (src/kernels/x_fwd_simd/) · verification.json (src/kernels/x_fwd_simd/verification.json)
 
 精度只用原始量表述：绝对误差 vs fp64 真值，相对误差由流水线 live 判据给出，可复核于 `verification.json`。
 

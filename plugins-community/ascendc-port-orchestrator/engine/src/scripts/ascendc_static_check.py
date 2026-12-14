@@ -93,6 +93,44 @@ _RE_KERNEL_OP_INCLUDE = re.compile(
 )
 
 
+_MAX_TRANSITIVE_INCLUDE_VISITS = 200
+
+
+def _read_header_text(path: str) -> str:
+    try:
+        with open(path, encoding="utf-8", errors="ignore") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def _has_transitive_kernel_op_include(filepath: str, lines: List[str]) -> bool:
+    base = os.path.dirname(os.path.abspath(filepath))
+    seen: set = set()
+    queue = []
+    for ln in lines:
+        m = re.match(r'\s*#include\s+"([^"]+)"', ln)
+        if m:
+            queue.append(m.group(1))
+    # Bounded DFS pop budget (total visited headers, not tree depth).
+    visits = 0
+    while queue and visits < _MAX_TRANSITIVE_INCLUDE_VISITS:
+        visits += 1
+        p = os.path.normpath(os.path.join(base, queue.pop()))
+        if p in seen or not os.path.isfile(p):
+            continue
+        seen.add(p)
+        txt = _read_header_text(p)
+        if not txt:
+            continue
+        if _RE_KERNEL_OP_INCLUDE.search(txt):
+            return True
+        for m in re.finditer(r'#include\s+"([^"]+)"', txt):
+            rel = os.path.relpath(os.path.join(os.path.dirname(p), m.group(1)), base)
+            queue.append(rel)
+    return False
+
+
 def check_missing_kernel_operator(filepath: str, lines: List[str]) -> List[Violation]:
     has_aicore = False
     has_include = False
@@ -106,34 +144,8 @@ def check_missing_kernel_operator(filepath: str, lines: List[str]) -> List[Viola
         if _RE_KERNEL_OP_INCLUDE.search(line):
             has_include = True
 
-    # Transitive-include resolution (2026-06-10, FA bf16/fp16 TU false positives): a .cpp
-    # that includes a local header which includes kernel_operator.h is legitimate. Resolve
-    # local quote-includes recursively (depth-limited, same-tree only) before flagging.
     if has_aicore and not has_include:
-        import os as _os
-        base = _os.path.dirname(_os.path.abspath(filepath))
-        seen, queue = set(), []
-        for ln in lines:
-            m = re.match(r'\s*#include\s+"([^"]+)"', ln)
-            if m:
-                queue.append(m.group(1))
-        depth = 0
-        while queue and depth < 200 and not has_include:
-            depth += 1
-            inc = queue.pop()
-            p = _os.path.normpath(_os.path.join(base, inc))
-            if p in seen or not _os.path.isfile(p):
-                continue
-            seen.add(p)
-            try:
-                txt = open(p, encoding="utf-8", errors="ignore").read()
-            except OSError:
-                continue
-            if _RE_KERNEL_OP_INCLUDE.search(txt):
-                has_include = True
-                break
-            for m in re.finditer(r'#include\s+"([^"]+)"', txt):
-                queue.append(_os.path.relpath(_os.path.join(_os.path.dirname(p), m.group(1)), base))
+        has_include = _has_transitive_kernel_op_include(filepath, lines)
     if has_aicore and not has_include:
         return [{
             "file": filepath,

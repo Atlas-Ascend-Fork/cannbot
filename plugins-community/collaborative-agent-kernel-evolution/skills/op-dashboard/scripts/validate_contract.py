@@ -65,6 +65,28 @@ def _load_unit_defaults() -> dict:
 UNIT_DEFAULTS = _load_unit_defaults()
 
 _TMPL_VAR = re.compile(r'\{(\w+)\}')
+_SHAPE_VAR_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
+
+
+def _validate_shape_vars(raw_shape_vars) -> tuple:
+    """Validate shape_vars list and keep valid names to avoid cascading errors."""
+    errors = []
+    if not isinstance(raw_shape_vars, list) or len(raw_shape_vars) == 0:
+        errors.append('[TOP] `shape_vars` 必须是非空字符串数组，如 ["N", "C"]')
+        return [], errors
+    valid_vars = []
+    for item in raw_shape_vars:
+        if not isinstance(item, str):
+            errors.append(f"[TOP] `shape_vars` 包含非字符串项: {item!r}")
+            continue
+        if not _SHAPE_VAR_NAME.fullmatch(item):
+            errors.append(
+                f"[TOP] `shape_vars` 包含非法变量名 {item!r}"
+                "（须匹配 [A-Za-z][A-Za-z0-9_]*）"
+            )
+            continue
+        valid_vars.append(item)
+    return valid_vars, errors
 
 
 def validate(data: dict) -> list:
@@ -77,10 +99,8 @@ def validate(data: dict) -> list:
     if errors:
         return errors  # 无法继续
 
-    shape_vars = data["shape_vars"]
-    if not isinstance(shape_vars, list) or not all(isinstance(v, str) for v in shape_vars):
-        errors.append("[TOP] `shape_vars` 必须是字符串数组，如 [\"N\", \"C\"]")
-        shape_vars = []
+    shape_vars, shape_errors = _validate_shape_vars(data["shape_vars"])
+    errors.extend(shape_errors)
 
     units = data.get("units", [])
     if not isinstance(units, list) or len(units) == 0:
@@ -135,7 +155,7 @@ def _validate_node(ui: int, ni: int, node: dict, shape_vars: list) -> list:
             errors.append(f"{npfx} 缺少字段 `{f}`")
 
     # 6. 模板变量一致性：in_tmpl/out_tmpl 中的变量必须在 shape_vars 中
-    for tfield in ["in_tmpl", "out_tmpl"] if shape_vars else []:
+    for tfield in ["in_tmpl", "out_tmpl"]:
         tmpl = node.get(tfield, "")
         unknown = set(_TMPL_VAR.findall(tmpl)) - set(shape_vars)
         if unknown:

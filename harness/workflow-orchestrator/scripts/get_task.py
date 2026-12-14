@@ -646,8 +646,10 @@ def build_advice_entry(work_dir, plan):
     """描述 advice 任务；不执行 agent，也不生成占位文档。"""
     sess_dir = os.path.join(work_dir, ".workflow", "sessions")
     sessions = []
+    escaped_sess_dir = glob.escape(sess_dir)
     for tid in sorted(plan.range_ids):
-        sessions.extend(sorted(glob.glob(os.path.join(sess_dir, tid + ".*.jsonl"))))
+        pattern = os.path.join(escaped_sess_dir, glob.escape(tid) + ".*.jsonl")
+        sessions.extend(sorted(glob.glob(pattern)))
     prompt = "\n".join(
         [
             "调用 workflow-rollback-advice skill 完成回滚失败分析；若该 skill 不可用，按下列要求直接完成。",

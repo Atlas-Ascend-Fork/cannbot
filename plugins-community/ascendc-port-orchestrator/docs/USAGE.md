@@ -511,7 +511,7 @@ bash "$PLUGIN_DIR/scripts/launch_orchestrator.sh" \
 本使用说明是操作向导；系统的**详细架构设计**（为什么这么设计、约束、不变量）见：
 
 - **[`ARCHITECTURE.md`](./ARCHITECTURE.md)** — 架构设计（cannbot 插件）：总体结构 / 确定性流水线 FSM（§2）/ Agent 角色（§4）/ **双层 KB + 社区 skills 知识源（§5，含 §5.4 统一分层契约 + §5.5 实现状态）** / 安全网 gates（§6）/ 跨代际可扩展（§7）/ Harness 抽象与 opencode 安装面细节（§8）/ multirank 扩展（§13.1 模式 A 内）/ 集成装配（§10）。
-- **[参考输入设计](./design/reference-inputs/design.md)** — 真值来源与测试来源的边界设计。
+- **参考输入设计**：真值来源与测试来源的边界设计（见 `ARCHITECTURE.md §2.2` / `§2.3`）。
 - **[multirank 扩展设计](./design/multirank.md)** — port_a3_to_a5 多卡融合算子路径的完整设计（真值模型 / UNVERIFIED 逃生舱 / perf 范式 / 归档）。
 - **[`README.md`](../README.md)** — 一页概览 + 底座依赖与适配路线。
 - **[`quickstart.md`](../quickstart.md)** — 最短上手。

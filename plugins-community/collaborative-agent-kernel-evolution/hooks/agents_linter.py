@@ -13,10 +13,7 @@ import logging
 import sys
 from pathlib import Path
 
-import yaml
-
-from _yaml_utils import (MAX_NAME_LENGTH, NAME_PATTERN, YAMLFixSuggestion,
-                         check_name_field, parse_frontmatter, report_frontmatter_error)
+from _yaml_utils import check_name_field, parse_frontmatter, report_frontmatter_error
 
 logger = logging.getLogger(__name__)
 

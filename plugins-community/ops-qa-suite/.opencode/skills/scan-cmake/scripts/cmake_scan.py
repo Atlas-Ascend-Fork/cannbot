@@ -762,62 +762,58 @@ class CMakeScanner:
         return issues
 
 
-def generate_report(results: dict, output_path: str):
-    """生成 CMake 扫描报告和 GitCode Issue 文件
+_ISSUE_TYPE_NAMES = {
+    "optype_mismatch": "OPTYPE 与目录名不一致",
+    "function_not_defined": "函数不存在",
+    "variable_not_defined": "变量不存在",
+    "param_name_error": "参数名错误",
+    "if_syntax_error": "if 语句语法错误",
+    "target_conflict": "目标名称冲突",
+    "no_sources": "缺少源文件",
+    "condition_missing": "条件判断缺失",
+    "dependency_error": "第三方依赖错误",
+}
 
-    生成两个输出：
-    1. cmake_issues_report.md - 扫描汇总报告
-    2. issues/<repo>_<issue_type>_issue.md - 符合 GitCode 模板格式的 Issue 文件（调用 gitcode-issue-creator）
-    """
-    output_file = Path(output_path)
-    output_file.parent.mkdir(parents=True, exist_ok=True)
-    issues_dir = output_file.parent / "issues"
-    issues_dir.mkdir(parents=True, exist_ok=True)
 
-    type_names = {
-        "optype_mismatch": "OPTYPE 与目录名不一致",
-        "function_not_defined": "函数不存在",
-        "variable_not_defined": "变量不存在",
-        "param_name_error": "参数名错误",
-        "if_syntax_error": "if 语句语法错误",
-        "target_conflict": "目标名称冲突",
-        "no_sources": "缺少源文件",
-        "condition_missing": "条件判断缺失",
-        "dependency_error": "第三方依赖错误",
-    }
-
+def _collect_repo_configs(results: dict, workspace: str) -> dict:
     repo_configs = {}
-
-    for repo in results["repos"].keys():
-        repo_path = Path(workspace) / repo if workspace else Path.cwd() / repo
+    base_dir = Path(workspace) if workspace else Path.cwd()
+    for repo in results["repos"]:
+        repo_path = base_dir / repo
         if repo_path.exists():
             profile = CMakeProfiler.profile_repo(repo_path)
+            required = profile.get("tests_cmake_required", True)
             repo_configs[repo] = {
-                "tests_cmake_required": profile.get("tests_cmake_required", True),
-                "severity": "bug"
-                if profile.get("tests_cmake_required", True)
-                else "code_quality",
+                "tests_cmake_required": required,
+                "severity": "bug" if required else "code_quality",
             }
+    return repo_configs
 
-    # 按 BUG 和规范问题分组
+
+def _partition_issues(results: dict, repo_configs: dict) -> tuple:
     bug_issues = []
     code_quality_issues = []
-
-    for repo in results["repos"].keys():
-        repo_result = results["repos"].get(repo, {})
-        issues = repo_result.get("issues", [])
+    for repo, repo_result in results["repos"].items():
         repo_config = repo_configs.get(repo, {})
-
-        for issue in issues:
+        default_sev = repo_config.get("severity", "bug")
+        for issue in repo_result.get("issues", []):
             issue["repo"] = repo
-            issue_severity = issue.get("severity", repo_config.get("severity", "bug"))
-            if issue_severity == "bug":
+            if issue.get("severity", default_sev) == "bug":
                 bug_issues.append(issue)
             else:
                 code_quality_issues.append(issue)
+    return bug_issues, code_quality_issues
 
-    # 生成汇总报告
-    report_lines = [
+
+def _group_issues_by_repo_type(issues: list) -> dict:
+    grouped = {}
+    for issue in issues:
+        grouped.setdefault((issue["repo"], issue["issue_type"]), []).append(issue)
+    return grouped
+
+
+def _build_summary_lines(results: dict, repo_configs: dict) -> list:
+    lines = [
         "# CMake 配置问题扫描报告",
         "",
         f"**扫描时间**: {results['scan_time']}",
@@ -835,225 +831,205 @@ def generate_report(results: dict, output_path: str):
         "| 仓库 | 问题性质 | 问题文件数 |",
         "|------|----------|-----------|",
     ]
-
     for repo, count in results["summary"]["by_repo"].items():
-        severity = repo_configs.get(repo, {}).get("severity", "bug")
-        severity_label = "BUG" if severity == "bug" else "规范问题"
-        report_lines.append(f"| {repo} | {severity_label} | {count} |")
-    report_lines.append(
-        f"| **合计** | - | **{results['summary']['total_issue_files']}** |"
-    )
-
-    report_lines.extend(
-        [
-            "",
-            "### 按问题类型统计",
-            "",
-            "| 问题类型 | 数量 |",
-            "|----------|------|",
-        ]
-    )
-
+        sev = repo_configs.get(repo, {}).get("severity", "bug")
+        sev_label = "BUG" if sev == "bug" else "规范问题"
+        lines.append(f"| {repo} | {sev_label} | {count} |")
+    total = results["summary"]["total_issue_files"]
+    lines.append(f"| **合计** | - | **{total}** |")
+    lines.extend(["", "### 按问题类型统计", "", "| 问题类型 | 数量 |", "|----------|------|"])
     for issue_type, count in results["summary"]["by_issue_type"].items():
         if count > 0:
-            name = type_names.get(issue_type, issue_type)
-            report_lines.append(f"| {name} | {count} |")
+            lines.append(f"| {_ISSUE_TYPE_NAMES.get(issue_type, issue_type)} | {count} |")
+    return lines
 
-    # 生成 BUG 类型 Issue 文件（调用 gitcode-issue-creator）
-    if bug_issues:
-        report_lines.extend(
-            [
-                "",
-                "---",
-                "",
-                "## ⚠️ BUG 类型问题 - GitCode Issue 文件",
-                "",
-                "> 以下问题会导致 CMake 配置失败，需要优先修复。",
-                "> 已生成符合 GitCode 模板格式的 Issue 文件，可直接提交。",
-                "",
-            ]
+
+_MAX_REPORT_ISSUES = 30
+_MAX_FALLBACK_FILES = 10
+
+
+def _build_bug_issue_fields(repo: str, type_name: str, files: list, type_issues: list) -> dict:
+    file_rows = [
+        "**问题文件列表:**",
+        "",
+        "| 序号 | 文件路径 | 行号 |",
+        "|------|----------|------|",
+        *[
+            f"| {idx} | `{i['file']}` | {i['line']} |"
+            for idx, i in enumerate(type_issues[:_MAX_REPORT_ISSUES], 1)
+        ],
+    ]
+    if len(type_issues) > _MAX_REPORT_ISSUES:
+        file_rows.append(f"| ... | 等共 {len(type_issues)} 个问题 | - |")
+    return {
+        "description": (
+            f"{repo} 仓库中存在 {len(files)} 个文件的 "
+            f"CMakeLists.txt 存在 {type_name} 问题。\n\n"
+            f"**问题详情**: {type_issues[0]['detail']}"
+        ),
+        "environment": (
+            f"- 仓库: `{repo}`\n- 问题类型: `{type_name}`\n"
+            f"- 问题文件数: `{len(files)}`\n- 问题性质: `BUG` - 会导致构建失败"
+        ),
+        "steps": (
+            "1. 执行构建命令 `bash build.sh -u` 或 `bash build.sh --ophost`\n"
+            "2. 触发 CMake 配置阶段\n3. 检查问题文件列表中的 CMakeLists.txt"
+        ),
+        "expected": f"**修复建议**: {type_issues[0]['suggestion']}",
+        "logs": "\n".join(file_rows),
+        "notes": "**影响:**\n- CMake 配置失败\n- UT 构建可能失败\n- 目标冲突可能导致链接错误",
+    }
+
+
+def _format_bug_issue_fallback(
+    issue_count: int, repo: str, type_name: str, issue_summary: str, files: list
+) -> list:
+    lines = [
+        f"### Issue #{issue_count}: {repo} {type_name}",
+        "",
+        f"- **标题**: `[Bug-Report|缺陷反馈]: [AI 识别] {issue_summary}`",
+        f"- **问题文件数**: `{len(files)}`",
+        f"- **提交地址**: https://gitcode.com/CANN/{repo}/issues/new",
+        "",
+        "**问题文件列表:**",
+        "",
+        *[f"- `{f}`" for f in files[:_MAX_FALLBACK_FILES]],
+    ]
+    if len(files) > _MAX_FALLBACK_FILES:
+        lines.append(f"- ... 等共 {len(files)} 个文件")
+    lines.append("")
+    return lines
+
+
+def _format_bug_issue_entry(
+    issue_count: int,
+    repo_type: tuple,
+    type_issues: list,
+    issues_dir: Path,
+    report_parent: Path,
+) -> list:
+    repo, issue_type = repo_type
+    type_name = _ISSUE_TYPE_NAMES.get(issue_type, issue_type)
+    files = sorted({i["file"] for i in type_issues})
+    issue_summary = f"{repo} {type_name}导致 CMake 配置异常"
+    fields = _build_bug_issue_fields(repo, type_name, files, type_issues)
+    try:
+        from generate_issue_md import (
+            generate_description as _gen_desc,
+            generate_issue_md as _gen_md,
         )
 
-        # 按仓库和类型分组
-        by_repo_type = {}
-        for issue in bug_issues:
-            key = (issue["repo"], issue["issue_type"])
-            if key not in by_repo_type:
-                by_repo_type[key] = []
-            by_repo_type[key].append(issue)
-
-        issue_count = 0
-        for (repo, issue_type), type_issues in sorted(by_repo_type.items()):
-            issue_count += 1
-            type_name = type_names.get(issue_type, issue_type)
-            files = sorted(set(i["file"] for i in type_issues))
-
-            # 构建问题描述内容
-            description_text = (
-                f"{repo} 仓库中存在 {len(files)} 个文件的 "
-                f"CMakeLists.txt 存在 {type_name} 问题。\n\n"
-                f"**问题详情**: {type_issues[0]['detail']}"
-            )
-            environment_text = (
-                f"- 仓库: `{repo}`\n"
-                f"- 问题类型: `{type_name}`\n"
-                f"- 问题文件数: `{len(files)}`\n"
-                f"- 问题性质: `BUG` - 会导致构建失败"
-            )
-            steps_text = (
-                "1. 执行构建命令 `bash build.sh -u` 或 `bash build.sh --ophost`\n"
-                "2. 触发 CMake 配置阶段\n"
-                "3. 检查问题文件列表中的 CMakeLists.txt"
-            )
-            expected_text = f"**修复建议**: {type_issues[0]['suggestion']}"
-
-            # 构建问题文件列表
-            file_list_lines = [
-                "**问题文件列表:**",
-                "",
-                "| 序号 | 文件路径 | 行号 |",
-                "|------|----------|------|",
-            ]
-            for idx, issue in enumerate(type_issues[:30], 1):
-                file_list_lines.append(
-                    f"| {idx} | `{issue['file']}` | {issue['line']} |"
-                )
-            if len(type_issues) > 30:
-                file_list_lines.append(f"| ... | 等共 {len(type_issues)} 个问题 | - |")
-            logs_text = "\n".join(file_list_lines)
-
-            notes_text = "**影响:**\n- CMake 配置失败\n- UT 构建可能失败\n- 目标冲突可能导致链接错误"
-
-            # 调用 gitcode-issue-creator 生成 Issue 文件
-            issue_summary = f"{repo} {type_name}导致 CMake 配置异常"
-
-            try:
-                # 使用 generate_issue_md 模块
-                from generate_issue_md import (
-                    generate_issue_md as _generate_issue_md_func_inner,
-                    generate_description as _generate_description_func_inner,
-                )
-
-                issue_description = _generate_description_func_inner(
-                    "bug-report",
-                    description=description_text,
-                    environment=environment_text,
-                    steps=steps_text,
-                    expected=expected_text,
-                    logs=logs_text,
-                    notes=notes_text,
-                )
-
-                # 使用 issue_type 作为文件名后缀，区分不同类型
-                issue_file = _generate_issue_md_func_inner(
-                    repo=repo,
-                    template_type="bug-report",
-                    summary=issue_summary,
-                    description=issue_description,
-                    labels="bug-report",
-                    output_dir=str(issues_dir),
-                    issue_suffix=issue_type,  # 如 variable_not_defined
-                )
-
-                report_lines.extend(
-                    [
-                        f"### Issue #{issue_count}: {repo} {type_name}",
-                        "",
-                        f"- **标题**: `[Bug-Report|缺陷反馈]: [AI 识别] {issue_summary}`",
-                        f"- **Issue 文件**: `{Path(issue_file).relative_to(output_file.parent)}`",
-                        f"- **提交地址**: https://gitcode.com/CANN/{repo}/issues/new",
-                        "",
-                    ]
-                )
-            except ImportError:
-                # 如果无法导入，使用传统方式生成
-                report_lines.extend(
-                    [
-                        f"### Issue #{issue_count}: {repo} {type_name}",
-                        "",
-                        f"- **标题**: `[Bug-Report|缺陷反馈]: [AI 识别] {issue_summary}`",
-                        f"- **问题文件数**: `{len(files)}`",
-                        f"- **提交地址**: https://gitcode.com/CANN/{repo}/issues/new",
-                        "",
-                        "**问题文件列表:**",
-                        "",
-                    ]
-                )
-                for f in files[:10]:
-                    report_lines.append(f"- `{f}`")
-                if len(files) > 10:
-                    report_lines.append(f"- ... 等共 {len(files)} 个文件")
-                report_lines.append("")
-
-    # 生成规范问题（简化格式）
-    if code_quality_issues:
-        report_lines.extend(
-            [
-                "",
-                "---",
-                "",
-                "## 📋 规范问题（遗留无效代码）",
-                "",
-                "> 以下问题不会导致构建失败，但属于遗留无效代码，建议清理或删除。",
-                "",
-                "**原因说明:**",
-                "",
-                "- ops-math/ops-cv: tests/ut/op_host/CMakeLists.txt 不会被引入构建系统",
-                "- func.cmake 中的 `add_all_ut_sources` 通过 `file(GLOB)` 直接查找源文件",
-                "- 这些 CMakeLists.txt 文件是遗留代码，实际不需要",
-                "",
-            ]
+        issue_desc = _gen_desc("bug-report", **fields)
+        issue_file = _gen_md(
+            repo=repo,
+            template_type="bug-report",
+            summary=issue_summary,
+            description=issue_desc,
+            labels="bug-report",
+            output_dir=str(issues_dir),
+            issue_suffix=issue_type,
         )
+        rel_issue = Path(issue_file).relative_to(report_parent)
+        return [
+            f"### Issue #{issue_count}: {repo} {type_name}",
+            "",
+            f"- **标题**: `[Bug-Report|缺陷反馈]: [AI 识别] {issue_summary}`",
+            f"- **Issue 文件**: `{rel_issue}`",
+            f"- **提交地址**: https://gitcode.com/CANN/{repo}/issues/new",
+            "",
+        ]
+    except ImportError:
+        return _format_bug_issue_fallback(issue_count, repo, type_name, issue_summary, files)
 
-        # 按仓库和类型分组
-        by_repo_type = {}
-        for issue in code_quality_issues:
-            key = (issue["repo"], issue["issue_type"])
-            if key not in by_repo_type:
-                by_repo_type[key] = []
-            by_repo_type[key].append(issue)
 
-        issue_count = 0
-        for (repo, issue_type), type_issues in sorted(by_repo_type.items()):
-            issue_count += 1
-            type_name = type_names.get(issue_type, issue_type)
-            files = sorted(set(i["file"] for i in type_issues))
-
-            report_lines.extend(
-                [
-                    "",
-                    f"### 规范问题 #{issue_count}: {repo} {type_name}",
-                    "",
-                    f"**问题类型**: `{type_name}`",
-                    f"**问题文件数**: `{len(files)}`",
-                    "",
-                    "**问题描述:**",
-                    "",
-                    f"{type_issues[0]['detail']}",
-                    "",
-                    "**处理建议:**",
-                    "",
-                    "1. **删除文件**: 这些 CMakeLists.txt 文件不需要，可以直接删除",
-                    "2. **或清理内容**: 如果保留，清理为空白文件或仅保留注释",
-                    "",
-                    "**问题文件列表:**",
-                    "",
-                ]
-            )
-            for f in files[:30]:
-                report_lines.append(f"- `{f}`")
-            if len(files) > 30:
-                report_lines.append(f"- ... 等共 {len(files)} 个文件")
-            report_lines.append("")
-
+def _append_bug_issues(
+    report_lines: list, bug_issues: list, issues_dir: Path, report_parent: Path
+) -> None:
+    if not bug_issues:
+        return
     report_lines.extend(
         [
             "",
             "---",
             "",
-            f"*报告生成时间: {results['scan_time']}*",
+            "## ⚠️ BUG 类型问题 - GitCode Issue 文件",
+            "",
+            "> 以下问题会导致 CMake 配置失败，需要优先修复。",
+            "> 已生成符合 GitCode 模板格式的 Issue 文件，可直接提交。",
+            "",
         ]
     )
+    grouped = _group_issues_by_repo_type(bug_issues)
+    for count, (repo_type, type_issues) in enumerate(sorted(grouped.items()), 1):
+        report_lines.extend(
+            _format_bug_issue_entry(count, repo_type, type_issues, issues_dir, report_parent)
+        )
+
+
+def _append_code_quality_issues(report_lines: list, code_quality_issues: list) -> None:
+    if not code_quality_issues:
+        return
+    report_lines.extend(
+        [
+            "",
+            "---",
+            "",
+            "## 📋 规范问题（遗留无效代码）",
+            "",
+            "> 以下问题不会导致构建失败，但属于遗留无效代码，建议清理或删除。",
+            "",
+            "**原因说明:**",
+            "",
+            "- ops-math/ops-cv: tests/ut/op_host/CMakeLists.txt 不会被引入构建系统",
+            "- func.cmake 中的 `add_all_ut_sources` 通过 `file(GLOB)` 直接查找源文件",
+            "- 这些 CMakeLists.txt 文件是遗留代码，实际不需要",
+            "",
+        ]
+    )
+    grouped = _group_issues_by_repo_type(code_quality_issues)
+    for count, ((repo, issue_type), type_issues) in enumerate(sorted(grouped.items()), 1):
+        type_name = _ISSUE_TYPE_NAMES.get(issue_type, issue_type)
+        files = sorted({i["file"] for i in type_issues})
+        report_lines.extend(
+            [
+                "",
+                f"### 规范问题 #{count}: {repo} {type_name}",
+                "",
+                f"**问题类型**: `{type_name}`",
+                f"**问题文件数**: `{len(files)}`",
+                "",
+                "**问题描述:**",
+                "",
+                f"{type_issues[0]['detail']}",
+                "",
+                "**处理建议:**",
+                "",
+                "1. **删除文件**: 这些 CMakeLists.txt 文件不需要，可以直接删除",
+                "2. **或清理内容**: 如果保留，清理为空白文件或仅保留注释",
+                "",
+                "**问题文件列表:**",
+                "",
+                *[f"- `{f}`" for f in files[:_MAX_REPORT_ISSUES]],
+            ]
+        )
+        if len(files) > _MAX_REPORT_ISSUES:
+            report_lines.append(f"- ... 等共 {len(files)} 个文件")
+        report_lines.append("")
+
+
+def generate_report(results: dict, output_path: str, workspace: str = ""):
+    """生成 CMake 扫描报告和 GitCode Issue 文件"""
+    output_file = Path(output_path)
+    output_file.parent.mkdir(parents=True, exist_ok=True)
+    issues_dir = output_file.parent / "issues"
+    issues_dir.mkdir(parents=True, exist_ok=True)
+
+    repo_configs = _collect_repo_configs(results, workspace)
+    bug_issues, code_quality_issues = _partition_issues(results, repo_configs)
+    report_lines = _build_summary_lines(results, repo_configs)
+    _append_bug_issues(report_lines, bug_issues, issues_dir, output_file.parent)
+    _append_code_quality_issues(report_lines, code_quality_issues)
+    report_lines.extend(["", "---", "", f"*报告生成时间: {results['scan_time']}*"])
 
     with open(output_file, "w", encoding="utf-8") as f:
         f.write("\n".join(report_lines))
@@ -1063,7 +1039,7 @@ def generate_report(results: dict, output_path: str):
         print(f"Issue 文件保存在: {issues_dir}")
 
 
-def main():
+def _parse_cli_args():
     parser = argparse.ArgumentParser(description="CMake 配置问题扫描脚本（动态发现）")
     parser.add_argument(
         "--scan",
@@ -1102,64 +1078,53 @@ def main():
         default=None,
         help="输出 Markdown 报告路径（默认 reports/{date}/{repo}/cmake-scan_report_{time}.md）",
     )
+    return parser.parse_args()
 
-    args = parser.parse_args()
 
-    date_str = datetime.now(tz=timezone.utc).strftime("%Y%m%d")
-    time_str = datetime.now(tz=timezone.utc).strftime("%H%M%S")
-
-    workspace = args.workspace
-    detection_method = f"workspace ({args.workspace})"
-
+def _resolve_workspace(args) -> tuple:
     if args.repo_root:
         repo_root_path = Path(args.repo_root)
         if not repo_root_path.exists():
-            print(f"错误: 仓库根目录不存在: {args.repo_root}", file=sys.stderr)
-            sys.exit(1)
-        workspace = str(repo_root_path.parent)
-        detection_method = f"repo_root ({args.repo_root})"
-    elif args.repo != "all" and args.workspace == ".":
+            return None, None
+        return str(repo_root_path.parent), f"repo_root ({args.repo_root})"
+    if args.repo != "all" and args.workspace == ".":
         try:
             repo_root_path, method = get_repo_root(args.repo)
-            workspace = str(repo_root_path.parent)
-            detection_method = method
+            return str(repo_root_path.parent), method
         except ValueError:
             pass
+    return args.workspace, f"workspace ({args.workspace})"
 
+
+def _resolve_output_paths(args, reports_dir: Path, date_str: str, time_str: str) -> None:
+    base_dir = reports_dir / date_str if args.repo == "all" else reports_dir / date_str / args.repo
+    if args.output is None:
+        args.output = str(base_dir / "cmake-scan_data.json")
+    if args.report is None:
+        args.report = str(base_dir / f"cmake-scan_report_{time_str}.md")
+
+
+def main() -> int:
+    args = _parse_cli_args()
+    now_utc = datetime.now(tz=timezone.utc)
+    workspace, detection_method = _resolve_workspace(args)
+    if workspace is None:
+        print(f"错误: 仓库根目录不存在: {args.repo_root}", file=sys.stderr)
+        return 1
     reports_dir, reports_method = get_reports_output_dir(
         repo_type=args.repo if args.repo != "all" else None
     )
-
-    if args.repo != "all":
-        resolved_path = Path(workspace) / args.repo
-        print(f"仓库路径: {resolved_path.resolve()} (检测方式: {detection_method})")
-    else:
-        print(f"工作空间: {Path(workspace).resolve()} (检测方式: {detection_method})")
-
+    target = Path(workspace) / args.repo if args.repo != "all" else Path(workspace)
+    label = "仓库路径" if args.repo != "all" else "工作空间"
+    print(f"{label}: {target.resolve()} (检测方式: {detection_method})")
     print(f"Reports 目录: {reports_dir} (检测方式: {reports_method})")
-
-    if args.output is None:
-        if args.repo == "all":
-            args.output = str(reports_dir / date_str / "cmake-scan_data.json")
-        else:
-            args.output = str(
-                reports_dir / date_str / args.repo / "cmake-scan_data.json"
-            )
-
-    if args.report is None:
-        if args.repo == "all":
-            args.report = str(
-                reports_dir / date_str / "cmake-scan_report_{time_str}.md"
-            )
-        else:
-            args.report = str(
-                reports_dir / date_str / args.repo / f"cmake-scan_report_{time_str}.md"
-            )
+    _resolve_output_paths(
+        args, reports_dir, now_utc.strftime("%Y%m%d"), now_utc.strftime("%H%M%S")
+    )
 
     scanner = CMakeScanner(workspace)
-
     if args.repo == "all":
-        results = scanner.scan_all_repos(args.scan)
+        scanner.scan_all_repos(args.scan)
     else:
         if args.scan == "optype":
             results = scanner.scan_optype_only(args.repo)
@@ -1171,8 +1136,9 @@ def main():
 
     scanner.print_summary()
     scanner.save_results(args.output)
-    generate_report(scanner.results, args.report)
+    generate_report(scanner.results, args.report, workspace=workspace)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

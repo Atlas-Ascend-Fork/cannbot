@@ -37,28 +37,41 @@ constexpr int32_t DEFAULT_ROW_FACTOR = 8;
 
 namespace ascend_kernel {
 
-std::vector<at::Tensor> rms_norm(const at::Tensor &x, const at::Tensor &gamma, double eps)
+constexpr int32_t MERGE_N_MAX_COLS = 1024;
+constexpr int32_t SPLIT_D_MIN_COLS = 8192;
+
+static void validate_rms_norm_inputs(const at::Tensor& x, const at::Tensor& gamma)
 {
     TORCH_CHECK(x.dim() == 2, "x must be [M, N]");
     TORCH_CHECK(gamma.dim() == 1, "gamma must be [N]");
-    TORCH_CHECK(
-        x.scalar_type() == at::kFloat || x.scalar_type() == at::kHalf ||
-            x.scalar_type() == at::kBFloat16,
-        "x must be float16, float32, or bfloat16");
-    TORCH_CHECK(gamma.scalar_type() == x.scalar_type(),
-        "gamma must have the same dtype as x");
+    TORCH_CHECK(x.scalar_type() == at::kFloat || x.scalar_type() == at::kHalf || x.scalar_type() == at::kBFloat16,
+                "x must be float16, float32, or bfloat16");
+    TORCH_CHECK(gamma.scalar_type() == x.scalar_type(), "gamma must have the same dtype as x");
     TORCH_CHECK(x.is_contiguous(), "x must be contiguous");
     TORCH_CHECK(gamma.is_contiguous(), "gamma must be contiguous");
-    TORCH_CHECK(static_cast<int32_t>(x.sizes()[1]) == static_cast<int32_t>(gamma.sizes()[0]),
-        "gamma shape mismatch");
+    TORCH_CHECK(static_cast<int32_t>(x.sizes()[1]) == static_cast<int32_t>(gamma.sizes()[0]), "gamma shape mismatch");
+    TORCH_CHECK(x.sizes()[1] > 0, "x last dimension N must be > 0");
+}
+
+static int32_t resolve_aiv_core_num()
+{
+    auto platformManager = platform_ascendc::PlatformAscendCManager::GetInstance();
+    TORCH_CHECK(platformManager != nullptr, "PlatformAscendCManager::GetInstance() returned nullptr");
+    int32_t aivCoreNum = static_cast<int32_t>(platformManager->GetCoreNumAiv());
+    if (aivCoreNum <= 0) {
+        aivCoreNum = DEFAULT_NUM_PHYSICAL_CORES;
+    }
+    return aivCoreNum;
+}
+
+std::vector<at::Tensor> rms_norm(const at::Tensor& x, const at::Tensor& gamma, double eps)
+{
+    validate_rms_norm_inputs(x, gamma);
 
     int32_t M = static_cast<int32_t>(x.sizes()[0]);
     int32_t N = static_cast<int32_t>(x.sizes()[1]);
-
     int32_t mNum = (M + DEFAULT_BLOCK_M - 1) / DEFAULT_BLOCK_M;
-    int32_t aivCoreNum = static_cast<int32_t>(
-        platform_ascendc::PlatformAscendCManager::GetInstance()->GetCoreNumAiv());
-    if (aivCoreNum <= 0) { aivCoreNum = DEFAULT_NUM_PHYSICAL_CORES; }  // fallback
+    int32_t aivCoreNum = resolve_aiv_core_num();
     int32_t usedCoreNum = std::min<int32_t>(aivCoreNum, std::max<int32_t>(1, mNum));
     int32_t tasksPerCore = (mNum + usedCoreNum - 1) / usedCoreNum;
 
@@ -81,24 +94,18 @@ std::vector<at::Tensor> rms_norm(const at::Tensor &x, const at::Tensor &gamma, d
     uint32_t blockDim = static_cast<uint32_t>(usedCoreNum);
 
     // Strategy dispatch: select kernel name and params
-    if (N <= 1024) {
-        EXEC_KERNEL_CMD(rms_norm_merge_n, blockDim,
-                        x, gamma, y, invRms,
-                        M, N, blockM, usedCoreNum, tasksPerCore, rowFactor, epsVal, invN,
-                        dtypeFlag);
-    } else if (N > 8192) {
-        EXEC_KERNEL_CMD(rms_norm_splitd, blockDim,
-                        x, gamma, y, invRms,
-                        M, N, blockM, usedCoreNum, tasksPerCore, epsVal, invN,
-                        dtypeFlag);
+    if (N <= MERGE_N_MAX_COLS) {
+        EXEC_KERNEL_CMD(rms_norm_merge_n, blockDim, x, gamma, y, invRms, M, N, blockM, usedCoreNum, tasksPerCore,
+                        rowFactor, epsVal, invN, dtypeFlag);
+    } else if (N > SPLIT_D_MIN_COLS) {
+        EXEC_KERNEL_CMD(rms_norm_splitd, blockDim, x, gamma, y, invRms, M, N, blockM, usedCoreNum, tasksPerCore, epsVal,
+                        invN, dtypeFlag);
     } else {
-        EXEC_KERNEL_CMD(rms_norm_single_row, blockDim,
-                        x, gamma, y, invRms,
-                        M, N, blockM, usedCoreNum, tasksPerCore, epsVal, invN,
-                        dtypeFlag);
+        EXEC_KERNEL_CMD(rms_norm_single_row, blockDim, x, gamma, y, invRms, M, N, blockM, usedCoreNum, tasksPerCore,
+                        epsVal, invN, dtypeFlag);
     }
 
     return {y, invRms};
 }
 
-}  // namespace ascend_kernel
+} // namespace ascend_kernel

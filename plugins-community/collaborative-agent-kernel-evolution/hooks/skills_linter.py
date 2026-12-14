@@ -14,10 +14,8 @@ import sys
 from pathlib import Path
 
 import tiktoken  # 导入 OpenAI 官方 token 计算库
-import yaml
 
-from _yaml_utils import (MAX_NAME_LENGTH, NAME_PATTERN, YAMLFixSuggestion,
-                         check_name_field, parse_frontmatter, report_frontmatter_error)
+from _yaml_utils import check_name_field, parse_frontmatter, report_frontmatter_error
 
 logger = logging.getLogger(__name__)
 
