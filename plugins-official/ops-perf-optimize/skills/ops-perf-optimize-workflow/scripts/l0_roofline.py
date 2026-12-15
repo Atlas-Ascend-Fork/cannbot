@@ -22,8 +22,10 @@ Scope: pure RegBase vector kernels only (the engine rejects Cube/matmul).
 from __future__ import annotations
 
 import argparse
+import copy
 import importlib
 import json
+import math
 import os
 import sys
 from pathlib import Path
@@ -88,44 +90,97 @@ def case_id_for(node):
     return factors.get("case_id") or bindings.get("case_id")
 
 
+def _is_finite_number(value, *, positive=False):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    return math.isfinite(value) and (value > 0 if positive else value >= 0)
+
+
+def _dominant_pipe(result):
+    best_name = None
+    best_val = 0.0
+    for name, key in (
+        ("mte2", "mte2_time_us"),
+        ("vector", "vector_time_us"),
+        ("mte3", "mte3_time_us"),
+    ):
+        raw = result.get(key)
+        if _is_finite_number(raw, positive=True):
+            val = float(raw)
+            if val > best_val:
+                best_name = name
+                best_val = val
+    if best_name is not None:
+        return best_name
+    bound = result.get("bound")
+    if isinstance(bound, str) and bound.strip():
+        return bound[:-6] if bound.endswith("_bound") else bound
+    return None
+
+
+def annotate_frontier(frontier, fragment):
+    """Write lower_bound_us onto mapped non-open nodes without pruning."""
+    annotated = copy.deepcopy(frontier)
+    bounds = {}
+    for item in fragment.get("candidates", []):
+        bounds[item["scheme_id"]] = float(item["bound_us"])
+    for node in annotated.get("nodes", []):
+        if node.get("explore_tag") == "open":
+            continue
+        scheme = node.get("scheme_id")
+        if scheme in bounds:
+            node["lower_bound_us"] = bounds[scheme]
+    if isinstance(annotated.get("prefilter"), dict):
+        annotated["prefilter"]["l0"] = fragment
+    return annotated
+
+
+def _evaluate_frontier_node(node, results, best, has_best):
+    scheme = node.get("scheme_id")
+    case_id = case_id_for(node)
+    if not case_id:
+        return None, {"scheme_id": scheme, "reason": "no case_id mapping"}
+    result = results.get(case_id)
+    if result is None:
+        return None, {
+            "scheme_id": scheme,
+            "reason": f"case_id {case_id} not in engine report",
+        }
+    bound = result.get("theoretical_time_us")
+    if not _is_finite_number(bound, positive=True):
+        return None, {
+            "scheme_id": scheme,
+            "reason": "engine returned no positive bound",
+        }
+    bound_f = float(bound)
+    candidate = {
+        "scheme_id": scheme,
+        "case_id": case_id,
+        "template": result.get("_template"),
+        "bound": result.get("bound"),
+        "bound_us": bound_f,
+        "headroom_us": max(0.0, float(best) - bound_f) if has_best else None,
+        "speedup_upper_bound": float(best) / bound_f if has_best else None,
+        "dominant_pipe": _dominant_pipe(result),
+        "mte2_us": result.get("mte2_time_us"),
+        "vector_us": result.get("vector_time_us"),
+        "mte3_us": result.get("mte3_time_us"),
+    }
+    return candidate, None
+
+
 def build_fragment(frontier, results, evidence, op, hardware_variant=None):
+    best = frontier.get("best_total_us")
+    has_best = _is_finite_number(best, positive=True)
     candidates, unmapped = [], []
     for node in frontier.get("nodes", []):
         if node.get("explore_tag") == "open":
             continue
-        scheme = node.get("scheme_id")
-        case_id = case_id_for(node)
-        if not case_id:
-            unmapped.append({"scheme_id": scheme, "reason": "no case_id mapping"})
-            continue
-        result = results.get(case_id)
-        if result is None:
-            unmapped.append(
-                {
-                    "scheme_id": scheme,
-                    "reason": f"case_id {case_id} not in engine report",
-                }
-            )
-            continue
-        bound = result.get("theoretical_time_us")
-        if not isinstance(bound, (int, float)) or bound <= 0:
-            unmapped.append(
-                {"scheme_id": scheme, "reason": "engine returned no positive bound"}
-            )
-            continue
-        candidates.append(
-            {
-                "scheme_id": scheme,
-                "case_id": case_id,
-                "template": result.get("_template"),
-                "bound": result.get("bound"),
-                "bound_us": float(bound),
-                "mte2_us": result.get("mte2_time_us"),
-                "vector_us": result.get("vector_time_us"),
-                "mte3_us": result.get("mte3_time_us"),
-            }
-        )
-    best = frontier.get("best_total_us")
+        candidate, missing = _evaluate_frontier_node(node, results, best, has_best)
+        if candidate is not None:
+            candidates.append(candidate)
+        else:
+            unmapped.append(missing)
     bounds = [item["bound_us"] for item in candidates]
     return {
         "status": "applied" if candidates else "unsupported",
@@ -145,7 +200,7 @@ def build_fragment(frontier, results, evidence, op, hardware_variant=None):
     }
 
 
-def main(argv=None):
+def _build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--op", required=True)
     parser.add_argument("--cases", type=Path, required=True)
@@ -157,52 +212,82 @@ def main(argv=None):
         type=Path,
         help="precomputed {case_id: result} JSON (tests/offline)",
     )
-    args = parser.parse_args(argv)
+    parser.add_argument(
+        "--annotate-frontier",
+        nargs="?",
+        const="__INPLACE__",
+        default=None,
+        help="write lower_bound_us onto mapped nodes without pruning (optional path; defaults to --frontier)",
+    )
+    return parser
+
+
+def _load_engine_results(args):
+    if args.engine_report:
+        payload = json.loads(args.engine_report.read_text(encoding="utf-8"))
+        results = payload.get("results", payload)
+        variant = payload.get("hardware_variant")
+        evidence = _evidence([args.engine_report, args.cases, args.frontier])
+        return results, variant, evidence
+    skill_dir = args.skill_dir or default_skill_dir()
+    if skill_dir is None:
+        raise FileNotFoundError(
+            "roofline skill not found; pass --skill-dir or set OPS_THEORETICAL_SKILL"
+        )
+    results, variant = run_engine(skill_dir, args.op, args.cases)
+    flow = Path(skill_dir) / "references/examples" / f"{args.op}_flow.json"
+    hardware = Path(skill_dir) / "references/hardware/ascend950pr.json"
+    evidence = _evidence(
+        [
+            Path(skill_dir) / "scripts/perf.py",
+            Path(skill_dir) / "scripts/flow_runtime.py",
+            Path(skill_dir) / "scripts/evaluate_a5_vector_roofline.py",
+            hardware,
+            flow,
+            args.cases,
+            args.frontier,
+        ]
+    )
+    return results, variant, evidence
+
+
+def _write_annotated_frontier(args, frontier, fragment):
+    target = (
+        args.frontier
+        if args.annotate_frontier == "__INPLACE__"
+        else Path(args.annotate_frontier)
+    )
+    annotated = annotate_frontier(frontier, fragment)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        json.dumps(annotated, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    return str(target.resolve())
+
+
+def main(argv=None):
+    args = _build_parser().parse_args(argv)
     try:
         frontier = json.loads(args.frontier.read_text(encoding="utf-8"))
-        skill_dir = args.skill_dir or default_skill_dir()
-        if args.engine_report:
-            payload = json.loads(args.engine_report.read_text(encoding="utf-8"))
-            results = payload.get("results", payload)
-            variant = payload.get("hardware_variant")
-            evidence = _evidence([args.engine_report, args.cases, args.frontier])
-        else:
-            if skill_dir is None:
-                raise FileNotFoundError(
-                    "roofline skill not found; pass --skill-dir or set OPS_THEORETICAL_SKILL"
-                )
-            results, variant = run_engine(skill_dir, args.op, args.cases)
-            flow = Path(skill_dir) / "references/examples" / f"{args.op}_flow.json"
-            hardware = Path(skill_dir) / "references/hardware/ascend950pr.json"
-            evidence = _evidence(
-                [
-                    Path(skill_dir) / "scripts/perf.py",
-                    Path(skill_dir) / "scripts/flow_runtime.py",
-                    Path(skill_dir) / "scripts/evaluate_a5_vector_roofline.py",
-                    hardware,
-                    flow,
-                    args.cases,
-                    args.frontier,
-                ]
-            )
+        results, variant, evidence = _load_engine_results(args)
         fragment = build_fragment(frontier, results, evidence, args.op, variant)
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(
             json.dumps(fragment, ensure_ascii=False, indent=2), encoding="utf-8"
         )
-        print(
-            json.dumps(
-                {
-                    "status": fragment["status"],
-                    "out": str(args.out.resolve()),
-                    "coverage": fragment["coverage"],
-                    "unmapped": len(fragment["unmapped"]),
-                    "pruned": 0,
-                    "mode": "evidence",
-                },
-                ensure_ascii=False,
+        summary = {
+            "status": fragment["status"],
+            "out": str(args.out.resolve()),
+            "coverage": fragment["coverage"],
+            "unmapped": len(fragment["unmapped"]),
+            "pruned": 0,
+            "mode": "evidence",
+        }
+        if args.annotate_frontier is not None:
+            summary["annotated_frontier"] = _write_annotated_frontier(
+                args, frontier, fragment
             )
-        )
+        print(json.dumps(summary, ensure_ascii=False))
         return 0
     except (OSError, ValueError, KeyError, TypeError, ImportError) as error:
         print(

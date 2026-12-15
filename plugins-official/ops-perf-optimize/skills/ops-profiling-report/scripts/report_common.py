@@ -10,6 +10,8 @@
 
 """Tool-independent evidence and cost helpers."""
 
+from __future__ import annotations
+
 from datetime import datetime, timezone
 from decimal import Decimal
 import errno
@@ -195,50 +197,384 @@ def kernel_overview(data):
     }
 
 
-def roofline(duration_us, hbm_bytes=None, flops=None, peak_bw=None, peak_flops=None):
-    """Use caller-supplied, evidenced costs/peaks. Unknown values remain null."""
-    for name, value in [
+BANDWIDTH_CEILING_MBU = 0.90
+COMPUTE_CEILING_MFU = 0.70
+PIPELINE_TRAP_MTE2_UTIL = 0.90
+DEFAULT_STRUCTURAL_RATIO = 1.5
+CEILING_VERDICTS = ("NEAR-BANDWIDTH-CEILING", "NEAR-COMPUTE-CEILING", "MEMORY-CEILING")
+_OVERHEAD_KINDS = frozenset({"overhead", "pack", "pad", "cast", "compensation", "sync"})
+_COST_KEYS = frozenset(
+    {"hbm_bytes", "flops", "peak_bw", "peak_flops", "execution_flops", "mte2_util"}
+)
+
+
+def _nonnegative(value):
+    return type(value) in (int, float) and math.isfinite(value) and value >= 0
+
+
+def _classify_ceiling(complete, duration_us, cost_bound, mbu, mfu, mte2_util):
+    if not complete or duration_us is None:
+        return "UNKNOWN"
+    if cost_bound == "Memory-Bound" and mbu >= BANDWIDTH_CEILING_MBU:
+        return "NEAR-BANDWIDTH-CEILING"
+    if cost_bound == "Compute-Bound" and mfu >= COMPUTE_CEILING_MFU:
+        return "NEAR-COMPUTE-CEILING"
+    if (
+        mte2_util is not None
+        and mte2_util >= PIPELINE_TRAP_MTE2_UTIL
+        and mbu < BANDWIDTH_CEILING_MBU
+    ):
+        return "MEMORY-CEILING"
+    return "HEADROOM-OPEN"
+
+
+def _validate_roofline_inputs(
+    duration_us, hbm_bytes, flops, peak_bw, peak_flops, mte2_util, execution_flops
+):
+    pos_args = (
         ("duration_us", duration_us),
         ("peak_bw", peak_bw),
         ("peak_flops", peak_flops),
-    ]:
-        if value is not None and not positive(value):
-            raise ValueError(f"{name} must be finite and positive when supplied")
-    for name, value in [("hbm_bytes", hbm_bytes), ("flops", flops)]:
-        if value is not None and (
-            type(value) not in (int, float) or not math.isfinite(value) or value < 0
-        ):
-            raise ValueError(f"{name} must be finite and nonnegative when supplied")
-    sec = duration_us * 1e-6 if duration_us is not None else None
-    t_mem = (
-        hbm_bytes / peak_bw * 1e6
-        if hbm_bytes is not None and peak_bw is not None
-        else None
     )
-    t_compute = (
-        flops / peak_flops * 1e6
-        if flops is not None and peak_flops is not None
-        else None
+    for name, val in pos_args:
+        require(val is None or positive(val), f"{name} must be finite positive")
+    nn_args = (
+        ("hbm_bytes", hbm_bytes),
+        ("flops", flops),
+        ("execution_flops", execution_flops),
     )
+    for name, val in nn_args:
+        require(val is None or _nonnegative(val), f"{name} must be finite nonnegative")
+    ok_mte2 = mte2_util is None or (_nonnegative(mte2_util) and mte2_util <= 1.0)
+    require(ok_mte2, "mte2_util must be finite and within [0, 1]")
+    ok_exec = execution_flops is None or flops is None or execution_flops >= flops
+    require(ok_exec, "execution_flops cannot be less than effective flops")
+
+
+def _safe_lower_bound_us(work, peak):
+    if work is None or not peak:
+        return None
+    return work / peak * 1e6
+
+
+def _safe_utilization(work, sec, peak):
+    if not sec or work is None or not peak:
+        return None
+    return work / sec / peak
+
+
+def _roofline_headroom(duration_us, t_mem, t_cmp):
     # A missing compute term cannot establish a complete roofline or convergence.
-    complete = t_mem is not None and t_compute is not None
-    ceiling = max(t_mem, t_compute) if complete else None
+    if t_mem is None or t_cmp is None:
+        return False, None, "unknown", None, None
+    ceiling = max(t_mem, t_cmp)
+    bound = "Memory-Bound" if t_mem >= t_cmp else "Compute-Bound"
+    if not duration_us:
+        return True, ceiling, bound, None, None
+    headroom_us = max(0, duration_us - ceiling)
+    return True, ceiling, bound, headroom_us, headroom_us / duration_us * 100.0
+
+
+def roofline(
+    duration_us,
+    hbm_bytes=None,
+    flops=None,
+    peak_bw=None,
+    peak_flops=None,
+    mte2_util=None,
+    execution_flops=None,
+):
+    """Use caller-supplied, evidenced costs/peaks. Unknown values remain null."""
+    _validate_roofline_inputs(
+        duration_us, hbm_bytes, flops, peak_bw, peak_flops, mte2_util, execution_flops
+    )
+    sec = duration_us * 1e-6 if duration_us is not None else None
+    t_mem = _safe_lower_bound_us(hbm_bytes, peak_bw)
+    t_cmp = _safe_lower_bound_us(flops, peak_flops)
+    mbu = _safe_utilization(hbm_bytes, sec, peak_bw)
+    mfu = _safe_utilization(flops, sec, peak_flops)
+    exec_mfu = _safe_utilization(execution_flops, sec, peak_flops)
+    complete, ceiling, bound, headroom_us, headroom_pct = _roofline_headroom(
+        duration_us, t_mem, t_cmp
+    )
+    verdict = _classify_ceiling(complete, duration_us, bound, mbu, mfu, mte2_util)
     return {
-        "MBU": hbm_bytes / sec / peak_bw if sec and t_mem is not None else None,
-        "MFU": flops / sec / peak_flops if sec and t_compute is not None else None,
+        "MBU": mbu,
+        "MFU": mfu,
+        "effective_MFU": mfu,
+        "execution_MFU": exec_mfu,
+        "mte2_util": float(mte2_util) if mte2_util is not None else None,
         "memory_lower_bound_us": t_mem,
-        "compute_lower_bound_us": t_compute,
+        "compute_lower_bound_us": t_cmp,
         "ceiling_us": ceiling,
         "roofline_complete": complete,
-        "headroom_us": (
-            max(0, duration_us - ceiling) if complete and duration_us else None
-        ),
-        "cost_bound": (
-            ("Memory-Bound" if t_mem >= t_compute else "Compute-Bound")
-            if complete
-            else "unknown"
-        ),
+        "headroom_us": headroom_us,
+        "headroom_pct": headroom_pct,
+        "cost_bound": bound,
+        "ceiling_verdict": verdict,
+        "pipeline_trap": verdict == "MEMORY-CEILING",
         "verdict": "requires analysis against evidenced intrinsic and implementation costs",
+    }
+
+
+def _roofline_from_cost(duration_us, cost, name, mte2_override=None):
+    require(isinstance(cost, dict), f"{name} must be a mapping")
+    unknown = set(cost) - _COST_KEYS
+    require(not unknown, f"{name} unsupported keys: {sorted(unknown)}")
+    mte2 = mte2_override if mte2_override is not None else cost.get("mte2_util")
+    return roofline(
+        duration_us,
+        cost.get("hbm_bytes"),
+        cost.get("flops"),
+        cost.get("peak_bw"),
+        cost.get("peak_flops"),
+        mte2,
+        cost.get("execution_flops"),
+    )
+
+
+def _evaluate_intrinsic_gate(duration_us, intr, threshold, reasons):
+    intr_ceil = intr["ceiling_us"]
+    if not intr["roofline_complete"]:
+        reasons.append("intrinsic_roofline_incomplete")
+        return None, False
+    if not positive(intr_ceil):
+        reasons.append("intrinsic_ceiling_nonpositive")
+        return None, False
+    intr_ratio = duration_us / intr_ceil
+    if duration_us <= intr_ceil * threshold:
+        return intr_ratio, True
+    reasons.append("exceeds_intrinsic_ceiling_ratio")
+    return intr_ratio, False
+
+
+def _evaluate_dual_gates(duration_us, curr, intr, reference_us, threshold):
+    reasons = []
+    l1_met = curr["roofline_complete"] and curr["ceiling_verdict"] in CEILING_VERDICTS
+    if not curr["roofline_complete"]:
+        reasons.append("current_roofline_incomplete")
+    elif not l1_met:
+        reasons.append("current_headroom_open")
+    intr_ratio, within_intr = _evaluate_intrinsic_gate(
+        duration_us, intr, threshold, reasons
+    )
+    lags_ref = reference_us is not None and duration_us > reference_us
+    if lags_ref:
+        reasons.append("lags_reference_perf")
+    l2_met = within_intr and not lags_ref
+    if l1_met and l2_met:
+        reasons.append("two_level_ceiling_met")
+    return {
+        "l1_met": l1_met,
+        "l2_met": l2_met,
+        "intr_ratio": intr_ratio,
+        "within_intr": within_intr,
+        "lags_ref": lags_ref,
+        "reasons": reasons,
+    }
+
+
+def dual_roofline(
+    duration_us,
+    current_cost,
+    intrinsic_cost,
+    *,
+    mte2_util=None,
+    reference_us=None,
+    structural_ratio_threshold=DEFAULT_STRUCTURAL_RATIO,
+):
+    """Evaluate Level-1 current ceiling and Level-2 intrinsic ceiling gates."""
+    require(positive(duration_us), "duration_us must be finite positive")
+    require(
+        reference_us is None or positive(reference_us), "reference_us must be positive"
+    )
+    ok_thr = positive(structural_ratio_threshold) and structural_ratio_threshold >= 1.0
+    require(ok_thr, "structural_ratio_threshold must be >= 1.0")
+    curr = _roofline_from_cost(duration_us, current_cost, "current_cost", mte2_util)
+    intr = _roofline_from_cost(duration_us, intrinsic_cost, "intrinsic_cost")
+    gates = _evaluate_dual_gates(
+        duration_us, curr, intr, reference_us, structural_ratio_threshold
+    )
+    ref_ratio = duration_us / reference_us if reference_us is not None else None
+    structural = (intr["roofline_complete"] and not gates["within_intr"]) or gates[
+        "lags_ref"
+    ]
+    return {
+        "duration_us": float(duration_us),
+        "current": curr,
+        "intrinsic": intr,
+        "ceiling_verdict": curr["ceiling_verdict"],
+        "level1_current_ceiling_met": gates["l1_met"],
+        "level2_intrinsic_ceiling_met": gates["l2_met"],
+        "two_level_ceiling_met": gates["l1_met"] and gates["l2_met"],
+        "structural_direction_required": structural,
+        "structural_ratio_threshold": float(structural_ratio_threshold),
+        "intrinsic_ratio": gates["intr_ratio"],
+        "reference_us": float(reference_us) if reference_us is not None else None,
+        "reference_ratio": ref_ratio,
+        "lags_reference": gates["lags_ref"],
+        "reasons": gates["reasons"],
+    }
+
+
+def _stage_us(work: float, peak: float) -> float:
+    return work / peak * 1e6 if work else 0.0
+
+
+def _evaluate_stage(stage):
+    require(isinstance(stage, dict), "DAG stage must be a mapping")
+    name, engine = stage.get("name"), stage.get("engine")
+    kind = stage.get("kind", "compute")
+    for k, v in (("name", name), ("engine", engine), ("kind", kind)):
+        require(isinstance(v, str) and v.strip(), f"DAG stage needs {k}")
+    keys = ("hbm_bytes", "overhead_bytes", "flops", "overhead_flops", "sync_us")
+    vals = {k: stage.get(k, 0.0) for k in keys}
+    for k, v in vals.items():
+        require(_nonnegative(v), f"stage {name}.{k} must be nonnegative")
+    exec_f = stage.get("execution_flops")
+    if exec_f is not None:
+        ok = _nonnegative(exec_f) and exec_f >= vals["flops"]
+        require(ok, f"stage {name}.execution_flops invalid")
+    base_f = vals["flops"] if exec_f is None else exec_f
+    if kind in _OVERHEAD_KINDS:
+        eff_b, ovh_b = 0.0, float(vals["hbm_bytes"] + vals["overhead_bytes"])
+        eff_f, ovh_f = 0.0, float(base_f + vals["overhead_flops"])
+    else:
+        eff_b, ovh_b = float(vals["hbm_bytes"]), float(vals["overhead_bytes"])
+        eff_f = float(vals["flops"])
+        ovh_f = float(base_f - vals["flops"] + vals["overhead_flops"])
+    tot_b, tot_f = eff_b + ovh_b, eff_f + ovh_f
+    pbw, pf = stage.get("peak_bw"), stage.get("peak_flops")
+    require((tot_b == 0 and pbw is None) or positive(pbw), f"{name}.peak_bw invalid")
+    require((tot_f == 0 and pf is None) or positive(pf), f"{name}.peak_flops invalid")
+    lb = max(_stage_us(tot_b, pbw), _stage_us(tot_f, pf)) + float(vals["sync_us"])
+    eff_lb = max(_stage_us(eff_b, pbw), _stage_us(eff_f, pf))
+    return {
+        "name": name,
+        "engine": engine,
+        "kind": kind,
+        "effective_bytes": eff_b,
+        "overhead_bytes": ovh_b,
+        "effective_flops": eff_f,
+        "overhead_flops": ovh_f,
+        "sync_us": float(vals["sync_us"]),
+        "lower_bound_us": lb,
+        "effective_lower_bound_us": eff_lb,
+        "overhead_us": max(0.0, lb - eff_lb),
+    }
+
+
+def _evaluate_dag(dag, label):
+    require(isinstance(dag, dict), f"{label} must be a mapping")
+    raw = dag.get("stages")
+    require(isinstance(raw, list) and raw, f"{label}.stages must be non-empty")
+    overlap = dag.get("overlap", "serial")
+    require(overlap in ("serial", "pipeline"), f"{label}.overlap invalid")
+    stages = [_evaluate_stage(s) for s in raw]
+    eng_tot, eng_eff = {}, {}
+    for s in stages:
+        eng = s["engine"]
+        eng_tot[eng] = eng_tot.get(eng, 0.0) + s["lower_bound_us"]
+        eng_eff[eng] = eng_eff.get(eng, 0.0) + s["effective_lower_bound_us"]
+    if overlap == "pipeline":
+        lb, eff_lb = max(eng_tot.values()), max(eng_eff.values())
+        top = max(eng_tot, key=eng_tot.__getitem__)
+        pool = [s for s in stages if s["engine"] == top]
+    else:
+        lb = sum(s["lower_bound_us"] for s in stages)
+        eff_lb = sum(s["effective_lower_bound_us"] for s in stages)
+        pool = stages
+    eff_f = dag.get("effective_flops", sum(s["effective_flops"] for s in stages))
+    eff_b = dag.get("effective_bytes", sum(s["effective_bytes"] for s in stages))
+    require(_nonnegative(eff_f) and _nonnegative(eff_b), f"{label} effective invalid")
+    ovh_us = max(0.0, lb - eff_lb)
+    return {
+        "name": dag.get("name", label),
+        "overlap": overlap,
+        "lower_bound_us": lb,
+        "effective_lower_bound_us": eff_lb,
+        "overhead_us": ovh_us,
+        "overhead_ratio": ovh_us / lb if lb > 0 else 0.0,
+        "effective_flops": float(eff_f),
+        "overhead_flops": sum(s["overhead_flops"] for s in stages),
+        "effective_bytes": float(eff_b),
+        "overhead_bytes": sum(s["overhead_bytes"] for s in stages),
+        "engine_lower_bounds_us": eng_tot,
+        "dominant_stage": max(pool, key=lambda s: s["lower_bound_us"])["name"],
+        "stages": stages,
+    }
+
+
+def compare_engine_mapping(current_dag, candidate_dag):
+    """Compare net DAG lower bounds across engine mappings (e.g. Vector -> Cube)."""
+    curr = _evaluate_dag(current_dag, "current_dag")
+    cand = _evaluate_dag(candidate_dag, "candidate_dag")
+    key = "effective_flops" if curr["effective_flops"] > 0 else "effective_bytes"
+    preserved = cand[key] >= curr[key] * (1.0 - 1e-9)
+    cand_lb = cand["lower_bound_us"]
+    speedup = curr["lower_bound_us"] / cand_lb if cand_lb > 0 else None
+    ef, eb = cand["effective_flops"], cand["effective_bytes"]
+    return {
+        "current": curr,
+        "candidate": cand,
+        "effective_work_preserved": preserved,
+        "overhead_ratio": cand["overhead_ratio"],
+        "flops_overhead_ratio": cand["overhead_flops"] / ef if ef > 0 else None,
+        "bytes_overhead_ratio": cand["overhead_bytes"] / eb if eb > 0 else None,
+        "predicted_lower_bound_speedup": speedup,
+        "net_benefit": bool(preserved and speedup is not None and speedup > 1.0),
+        "dominant_stage": cand["dominant_stage"],
+    }
+
+
+def _normalize_verdict_evidence(evidence):
+    require(isinstance(evidence, list) and evidence, "non-empty evidence list required")
+    norm_ev = []
+    for item in evidence:
+        require(isinstance(item, dict), "verdict evidence entries must be objects")
+        path, sha = item.get("path"), item.get("sha256")
+        require(
+            isinstance(path, str) and path.startswith("/"), "evidence path absolute"
+        )
+        require(isinstance(sha, str) and sha, "evidence sha256 is required")
+        norm_ev.append({"path": path, "sha256": sha})
+    return norm_ev
+
+
+def build_case_verdict(case_id, dual_result, reference_identity, evidence):
+    """Build a case-verdict.json payload compatible with case_ledger.verdict_issues()."""
+    require(isinstance(case_id, str) and case_id.strip(), "case_id must be non-empty")
+    ok_ref = isinstance(reference_identity, str) and reference_identity.strip()
+    require(ok_ref, "reference_identity must be non-empty")
+    require(isinstance(dual_result, dict), "dual_result must be a mapping")
+    if not dual_result.get("two_level_ceiling_met"):
+        reasons = ", ".join(dual_result.get("reasons") or ["two_level_ceiling_not_met"])
+        raise ValueError(f"case {case_id} has not met two-level ceiling: {reasons}")
+    curr, intr = dual_result.get("current") or {}, dual_result.get("intrinsic") or {}
+    verdict = curr.get("ceiling_verdict")
+    require(verdict in CEILING_VERDICTS, f"verdict must be one of {CEILING_VERDICTS}")
+    measured_us, ceiling_us = dual_result.get("duration_us"), curr.get("ceiling_us")
+    require(positive(measured_us) and positive(ceiling_us), "positive us required")
+    norm_ev = _normalize_verdict_evidence(evidence)
+    return {
+        "schema_version": 1,
+        "case_id": case_id,
+        "verdict": verdict,
+        "measured_us": float(measured_us),
+        "ceiling_us": float(ceiling_us),
+        "headroom_us": curr.get("headroom_us"),
+        "headroom_pct": curr.get("headroom_pct"),
+        "mbu": curr.get("MBU"),
+        "mfu": curr.get("MFU"),
+        "effective_mfu": curr.get("effective_MFU"),
+        "execution_mfu": curr.get("execution_MFU"),
+        "mte2_util": curr.get("mte2_util"),
+        "intrinsic_ceiling_us": intr.get("ceiling_us"),
+        "intrinsic_ratio": dual_result.get("intrinsic_ratio"),
+        "reference_us": dual_result.get("reference_us"),
+        "two_level_ceiling_met": True,
+        "reference_identity": reference_identity,
+        "evidence": norm_ev,
     }
 
 

@@ -49,11 +49,11 @@
 
 ## 效率与理论上限
 
-逐 case 调用 `ops-profiling-report/scripts/compute_efficiency.py --duration-us ... --bytes ... --flops ... --peak-bw ... --peak-flops ... --json`，保存真实命令、工作量来源、当前 SoC 峰值依据和原始 JSON。带宽单位 bytes/s、算力 FLOP/s；当前实现成本与内在最小成本分别计算并列出双 roofline。后者以必要 IO、权重最小搬运和数学 FLOP 为依据，排除当前实现的中间往返与补偿开销；核对可行映射，不混用不同引擎/精度的峰值。没有可靠峰值就省略该参数，不能写默认值或填零。
+逐 case 调用 `ops-profiling-report/scripts/compute_efficiency.py --duration-us ... --bytes ... --flops ... --peak-bw ... --peak-flops ... --json`，保存真实命令、工作量来源、当前 SoC 峰值依据和原始 JSON。带宽单位 bytes/s、算力 FLOP/s；当前实现成本与内在最小成本分别计算并列出双 roofline（可一次传入 `--intrinsic-bytes ... --intrinsic-flops ... [--intrinsic-peak-bw ...] [--intrinsic-peak-flops ...] [--reference-us ...] [--mte2-util ...]` 输出两级门禁判定，两级同时满足时附加 `--emit-verdict <case-verdict.json> --case-id <id> --reference-identity <id> --evidence <path>` 直接生成供 `case-converge --verdict` 登记的凭证）。后者以必要 IO、权重最小搬运和数学 FLOP 为依据，排除当前实现的中间往返与补偿开销；核对可行映射，不混用不同引擎/精度的峰值。没有可靠峰值就省略该参数，不能写默认值或填零。
 
 记录 `MBU/MFU/cost_bound/ceiling_us/headroom_us/verdict`。缺项保持 null；缺 FLOP/算力时只能给访存下限，不能建立完整 ceiling 或宣称收敛。真实零与未知分开。Pipeline 和 PMU 解释委托外部专项 Skill，不对不兼容的 CSV 套旧解析参数。headroom 是模型空间，不等于可直接节省的端到端耗时；冻结目标仍从 `performance-targets.json` 读取。
 
-上限与实际引擎、精度及数据流绑定。更换映射时重算各引擎的工作量、匹配峰值和完整 DAG 成本，不能用当前 Vector 的计算上限排除 Cube。有效数学工作与 padding/补偿等执行开销分别记录；额外 FLOP 进入候选成本，不得用来声称有效工作利用率提高。
+上限与实际引擎、精度及数据流绑定。更换映射时重算各引擎的工作量、匹配峰值和完整 DAG 成本（可调用 `compute_efficiency.py --compare-mapping <mapping.json> --json` 量化净收益与开销比），不能用当前 Vector 的计算上限排除 Cube。有效数学工作与 padding/补偿等执行开销分别记录；额外 FLOP 进入候选成本，不得用来声称有效工作利用率提高。
 
 ## 方案
 
@@ -179,7 +179,7 @@ python3 "$WORKFLOW_SCRIPTS/search_round.py" \
 
 生成的 `scheme_id` 带轮次前缀，同一参数组合在后续轮次是新的决策；已登记的旧 ID 保持不变。`--state` 从原工作流读取已接受且未被重新打开的依赖，`candidate-space.depends_on` 只引用这些 ID；独立 `search_candidates.py` 入口使用同一参数。
 
-`--dry-run` 展开候选并执行所配置的模型预筛，不构建或实测候选。OpModel 提出的新 DAG、映射或调度方案须在展开前按上述规则进入空间，直接复用已有模型结果，不为登记重复建模。之后的 `search_prefilter.py` / `opmodel_rank.py` 只评估、映射和排序已有节点，不负责发现新方向。按上文理论建模的适用范围使用 L0/L1，`l0_roofline.py` 适配既有理论性能引擎；组合阶段也在本阶段确定。记录实际命令、生成参数、模型输入与结果，保持 unsupported 或缺证状态。
+`--dry-run` 展开候选并执行所配置的模型预筛，不构建或实测候选。OpModel 提出的新 DAG、映射或调度方案须在展开前按上述规则进入空间，直接复用已有模型结果，不为登记重复建模。之后的 `search_prefilter.py` / `opmodel_rank.py` 只评估、映射和排序已有节点，不负责发现新方向。按上文理论建模的适用范围使用 L0/L1，`l0_roofline.py` 适配既有理论性能引擎（可附 `--annotate-frontier [path]` 将 `lower_bound_us` 与 `prefilter.l0` 含 `dominant_pipe` 直接写回 frontier，仅标注不剪枝）；组合阶段也在本阶段确定。记录实际命令、生成参数、模型输入与结果，保持 unsupported 或缺证状态。
 
 L1 模型排序默认只提供建议。启用 `--prefilter-top-k` 前，复用 OpModel 的设备排序验证：同算子与模型在至少两个 shape（含一个 large-K、非方形或 skinny 压力场景）上，Spearman 显著为正且 top-3 重合至少 2/3。analysis 核对报告对应当前模型版本、参数映射、平台和候选适用域，通过后以 `--prefilter-validation <已有校准报告>` 传入。脚本检查报告存在并将 SHA 纳入原 L1 证据链；报告内容和适用性仍由 analysis 复核，原始实测依赖沿已有保存点登记。未附报告时保留全部候选并记录原因；未映射及 open 候选始终保留。
 
