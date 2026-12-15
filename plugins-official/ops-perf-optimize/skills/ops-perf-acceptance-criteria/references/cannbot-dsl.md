@@ -114,11 +114,11 @@ Python 签名、返回结构、shape/dtype/layout、输入检查、默认参数�
 
 ### 诊断与正式测量
 
-当前安装包提供 `CANNBOTDSL_DUMP_MLIR`、`CANNBOTDSL_DUMP_ASCENDC` 和 `CANNBOTDSL_DUMP_DIR`。相关 dump/print/reuse 开关可能旁路缓存。诊断产物须记录独立配置；正式候选关闭诊断开关，以正常编译/加载身份重新验证。只有源配置与生成结果建立对应后，诊断证据才能解释正式版本。
+当前安装包提供 `CANNBOTDSL_DUMP_MLIR`、`CANNBOTDSL_DUMP_ASCENDC` 和 `CANNBOTDSL_DUMP_DIR`。相关 dump/print/reuse 开关可能旁路缓存。诊断产物须记录独立配置；正式候选关闭诊断开关，以正常编译/加载身份重新验证。只有源配置与生成结果建立对应后，诊断证据才能解释正式版本。`dsl_evidence.py` 在环境采集和证据校验时强制拒绝开启 `CANNBOTDSL_DUMP_MLIR`、`CANNBOTDSL_DUMP_ASCENDC`、`CANNBOTDSL_REUSE_ASCENDC`、`CANNBOTDSL_DUMP_TENSOR`、`CANNBOTDSL_DUMP_REG`（`1`/`true`/`on`/`yes`/`enable`/`enabled`）的环境文件。
 
 `CANNBOTDSL_REUSE_ASCENDC` 可帮助验证后端假设，但手改 `.asc` 不是最终 DSL 交付。最终必须将优化落实到 DSL 或其明确授权的编译配置，并证明重新编译仍成立。
 
-Channel 路径依赖自动同步；不能通过关闭 `CANNBOTDSL_AUTO_BUFFER_SYNC` 获得看似更快的候选。调试屏障、`cbd.print`、dump_tensor/dump_reg 和设备周期插桩会改变行为，不能混入正式性能样本。数值开关、FTZ、HF32、累加/舍入位置沿原契约保持。
+Channel 路径依赖自动同步；不能通过关闭 `CANNBOTDSL_AUTO_BUFFER_SYNC` 获得看似更快的候选，`dsl_evidence.py` 会拒绝 `CANNBOTDSL_AUTO_BUFFER_SYNC` 为 `0`/`false`/`off`/`no`/`disable`/`disabled` 的环境身份（未设置或显式开启允许通过）。调试屏障、`cbd.print`、dump_tensor/dump_reg 和设备周期插桩会改变行为，不能混入正式性能样本。数值开关、FTZ、HF32、累加/舍入位置沿原契约保持。
 
 先编译/加载再开始稳态测量。分别保存首次编译成本、设备 Task Duration，以及原目标需要时的端到端耗时；不得相互替代。运行模式、缓存状态、预热与所有相关 kernel 的范围在比较前固定。
 

@@ -39,6 +39,31 @@ from validate_execution_identity import atomic_json, file_identity, read_json, v
 from workflow_backend import validate_backend
 
 
+_FALSE_VALUES = {"0", "false", "off", "no", "disable", "disabled"}
+_TRUE_VALUES = {"1", "true", "on", "yes", "enable", "enabled"}
+_DIAGNOSTIC_ENV_FLAGS = (
+    "CANNBOTDSL_DUMP_MLIR",
+    "CANNBOTDSL_DUMP_ASCENDC",
+    "CANNBOTDSL_REUSE_ASCENDC",
+    "CANNBOTDSL_DUMP_TENSOR",
+    "CANNBOTDSL_DUMP_REG",
+)
+
+
+def validate_compile_environment(compile_env: dict) -> None:
+    if not isinstance(compile_env, dict) or not all(
+        isinstance(key, str) and isinstance(value, str) for key, value in compile_env.items()
+    ):
+        raise ValueError("DSL compile_environment must be a string-to-string object")
+    sync = compile_env.get("CANNBOTDSL_AUTO_BUFFER_SYNC")
+    if sync is not None and sync.strip().lower() in _FALSE_VALUES:
+        raise ValueError("CANNBOTDSL_AUTO_BUFFER_SYNC must not be disabled for formal DSL evidence")
+    for flag in _DIAGNOSTIC_ENV_FLAGS:
+        value = compile_env.get(flag)
+        if value is not None and value.strip().lower() in _TRUE_VALUES:
+            raise ValueError(f"{flag} must be disabled for formal DSL evidence")
+
+
 def _compile_environment() -> dict:
     selected = {}
     for key, value in sorted(os.environ.items()):
@@ -46,6 +71,7 @@ def _compile_environment() -> dict:
             "ASCEND_HOME_PATH", "ASCEND_OPP_PATH", "ASCEND_AICPU_PATH"
         ):
             selected[key] = value
+    validate_compile_environment(selected)
     return selected
 
 
@@ -145,6 +171,7 @@ def _validate_environment(evidence: dict, manifest: dict, receipts: dict, deps: 
     package_files = environment.get("package_files")
     if environment.get("schema_version") != 1 or not environment.get("dsl_version") or not package_files:
         raise ValueError("missing DSL package identity")
+    validate_compile_environment(environment.get("compile_environment", {}))
     deps.extend(_checked_file(item, receipts) for item in package_files)
 
 
