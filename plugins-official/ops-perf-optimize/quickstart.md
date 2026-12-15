@@ -16,7 +16,7 @@
 npx @cannbot-plugin/cannbot@latest install ops-perf-optimize --tool opencode --target /path/to/your/tuning-project
 ```
 
-`--tool` 可选 `opencode`、`claude` 或 `codex`。
+`--tool` 可选 `opencode`、`claude`、`codex`、`dsh`、`pi` 或 `hermes`。
 
 ### 源码安装
 
@@ -25,11 +25,20 @@ git clone --recurse-submodules --shallow-submodules https://gitcode.com/cann/can
 bash /path/to/cannbot/plugins-official/ops-perf-optimize/init.sh project opencode /path/to/your/tuning-project
 ```
 
-`--tool` 可选 `opencode`、`claude` 或 `codex`。
+客户端参数可选 `opencode`、`claude`、`codex`、`dsh`、`pi` 或 `hermes`。
 
 ### 验证安装
 
-统一安装器输出类似 `Installed ops-perf-optimize@4.1.0 for <tool>`的信息、skills/agents 数量及 quickstart 路径即表示插件安装完成。也可在目标项目确认 `.agents/skills/`（opencode/codex）或 `.claude/skills/`（claude）下的 25 个插件 Skill、`.opencode/agents/perf-optimize.md`（claude/codex 为对应 agents 目录）中的主 Agent，以及 `.cannbot/plugins/ops-perf-optimize/` 下的 hooks 资产与 `quickstart.md`；工作流定义和脚本随 `ops-perf-optimize-workflow` Skill 的 `workflows/`、`scripts/` 目录安装。完成知识仓 consumer 安装后，另有两个知识消费 Skill 及 `.cannbot/knowledge.env`。
+在安装目标目录启动客户端，说“用 `ops-perf-install-check` 检查工作流安装”。
+
+Skill 的输出参考如下。
+
+> **OpenCode 工作流安装完整**
+>
+> - 找到了全部 31 个 Skills。
+> - `AGENTS.md` 和 `perf-optimize` Agent 入口都已就位。
+> - 知识库可用，索引中有 12,233 张卡片。
+> - OpModel 可用，版本为 `0.3.4.dev2`。
 
 ## 2. 发起任务
 

@@ -96,7 +96,12 @@ if [[ ! -f "$INSTALLER" ]]; then
   exit 0
 fi
 
-ARGS=(bash "$INSTALLER" "$TOOL" "$TARGET" consumer --skip-repository-update)
+# The knowledge installer accepts the portable layout as its Codex target.
+CONSUMER_TOOL="$TOOL"
+case "$TOOL" in
+  dsh|pi|hermes) CONSUMER_TOOL=codex ;;
+esac
+ARGS=(bash "$INSTALLER" "$CONSUMER_TOOL" "$TARGET" consumer --skip-repository-update)
 [[ "${CANNBOT_SKIP_KNOWLEDGE_RESOURCES:-0}" == "1" ]] && ARGS+=(--skip-resources)
 echo "  knowledge consumer: preparing runtime, resources and search index ..."
 if ! (cd "$DESTINATION" && "${ARGS[@]}"); then
@@ -120,6 +125,12 @@ if ! (cd "$DESTINATION" && "${ARGS[@]}"); then
     echo "cannbot: repair: ${FALLBACK_ARGS[*]}" >&2
     exit 0
   fi
+fi
+
+if [[ "$TOOL" == dsh ]] &&
+  ! node "${PLUGIN_DIR}/installer/link-dsh-knowledge-skills.mjs" "$TARGET" "$DESTINATION"; then
+  echo "cannbot: failed to link DSH knowledge Skills; knowledgeIndex=pending" >&2
+  exit 0
 fi
 
 QUERY="${TARGET}/.agents/skills/knowledge-query/scripts/knowledge_query.py"

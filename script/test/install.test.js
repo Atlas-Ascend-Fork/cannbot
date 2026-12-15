@@ -509,7 +509,8 @@ for (const source of sources) {
 
 for (const source of sources) {
   test(`${source} installs ops-perf-optimize workflow tools`, () => {
-    const { target, result: installResult } = installPlugin("ops-perf-optimize", "opencode", source);
+    const { target, result: installResult } = installPlugin("ops-perf-optimize", "opencode", source,
+      { CANNBOT_SKIP_OPMODEL_INSTALL: "1" });
     // Query is installed by the knowledge repository's consumer installer,
     // preserving its Contract dependencies and prepared index.
     assert.equal(existsSync(join(skillRoot(target, "opencode"), "knowledge-query")), false);

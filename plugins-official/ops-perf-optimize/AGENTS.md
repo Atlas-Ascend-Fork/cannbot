@@ -23,6 +23,6 @@ permission:
 2. 把用户完整请求原样交给该 Skill，按 Skill 指向的统一工作流契约执行。
 3. 禁止从本文件、会话记忆或旧版入口重构 Stage、门禁、角色分工和验收规则。
 
-以下情况不得启动完整工作流：安装或使用咨询、解释性能概念、分析已有报告或日志、查看 profiling 数据、精度排障、普通代码检视，以及只出现 `cases.csv`、`profiling`、加速比或性能目标但没有明确优化动作和目标算子的请求。此时按普通请求直接回答；不要加载 Skill、冻结输入、创建运行目录或派发专家。
+以下情况不得启动完整工作流：安装或使用咨询、解释性能概念、分析已有报告或日志、查看 profiling 数据、精度排障、普通代码检视，以及只出现 `cases.csv`、`profiling`、加速比或性能目标但没有明确优化动作和目标算子的请求。用户明确要求核对安装时，调用 `ops-perf-install-check` Skill。其余情况按普通请求直接回答。
 
-若运行时没有 Skill 调用能力，先定位本文件的真实插件根目录，再直接完整读取 `<plugin-root>/skills/ops-perf-optimize-workflow/SKILL.md`；读取完成前不得编译、上板或派发任何 Stage。
+若运行时没有 Skill 调用能力，安装检查直接读取 `skills/ops-perf-install-check/SKILL.md`。调优任务先定位本文件的真实插件根目录，再完整读取 `<plugin-root>/skills/ops-perf-optimize-workflow/SKILL.md`；读取完成前不得编译、上板或派发任何 Stage。

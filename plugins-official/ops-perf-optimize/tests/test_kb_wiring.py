@@ -63,9 +63,9 @@ def test_marketplace_does_not_reinstall_the_legacy_query_bundle() -> None:
     assert "ops-perf-optimize-kb-skills" not in entries
     assert entries["ops-perf-optimize"]["dependencies"] == manifest["dependencies"]
     quickstart = read(ROOT / "quickstart.md")
-    assert ".cannbot/knowledge.env" in quickstart
+    assert "ops-perf-install-check" in quickstart
     installer = read(ROOT / "installer" / "install-knowledge.sh")
-    assert '"$TOOL" "$TARGET" consumer' in installer
+    assert '"$TARGET" consumer --skip-repository-update' in installer
     assert "discover --json" in installer
 
 

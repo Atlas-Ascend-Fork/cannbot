@@ -19,10 +19,11 @@ install_opmodel() {
   local target="$1"
   local tool="$2"
   if ! bash "${PLUGIN_DIR}/installer/install-opmodel.sh" "$tool" "$target"; then
-    echo "cannbot: OpModel setup unavailable; plugin installation will continue" >&2
     if [[ "${CANNBOT_OPMODEL_STRICT:-0}" == "1" ]]; then
+      echo "cannbot: OpModel setup failed in strict mode" >&2
       return 1
     fi
+    echo "cannbot: OpModel setup unavailable; plugin installation will continue" >&2
   fi
 }
 
@@ -32,6 +33,9 @@ install_opmodel() {
 if [[ -n "${CANNBOT_INIT_CONTEXT:-}" ]]; then
   INIT_TOOL="${CANNBOT_TOOL:-opencode}"
   INIT_TARGET="${CANNBOT_TARGET_DIR:-${PWD}}"
+  if [[ "$INIT_TOOL" == claudecode ]]; then
+    INIT_TOOL=claude
+  fi
   if [[ "$INIT_TOOL" == codex ]]; then
     "${CANNBOT_PYTHON:-python3}" "${PLUGIN_DIR}/installer/enable_codex_form.py" "${INIT_TARGET}/.codex/config.toml"
   fi
@@ -55,30 +59,27 @@ resolve_source_install_context() {
     fi
     case "$argument" in
       --skills) skip_next=1 ;;
-      opencode|codex|claude|trae|dsh|codearts) SOURCE_TOOL="$argument" ;;
+      opencode|codex|claude|trae|dsh|pi|hermes|codearts) SOURCE_TOOL="$argument" ;;
+      claudecode) SOURCE_TOOL="claude" ;;
       --help|-h) SOURCE_HELP=1 ;;
       project|global|--*) ;;
       *) if [[ -z "$SOURCE_TARGET" ]]; then SOURCE_TARGET="$argument"; fi ;;
     esac
   done
-  if [[ -z "$SOURCE_TARGET" ]]; then
-    if [[ -f "${PLUGIN_DIR}/../../script/bin/source-plugin-init.sh" ]]; then
-      SOURCE_TARGET="$(cd "${PLUGIN_DIR}/../.." && pwd)"
-    else
-      SOURCE_TARGET="$(cd "${PLUGIN_DIR}/../../.." && pwd)"
-    fi
-  fi
+  SOURCE_TARGET="${SOURCE_TARGET:-$SOURCE_ROOT}"
 }
 
 if [[ -f "${PLUGIN_DIR}/../../script/bin/source-plugin-init.sh" ]]; then
   SOURCE_INIT="${PLUGIN_DIR}/../../script/bin/source-plugin-init.sh"
+  SOURCE_ROOT="$(cd "${PLUGIN_DIR}/../.." && pwd)"
 else
   SOURCE_INIT="${PLUGIN_DIR}/../../../bin/source-plugin-init.sh"
+  SOURCE_ROOT="$(cd "${PLUGIN_DIR}/../../.." && pwd)"
 fi
 
-bash "$SOURCE_INIT" "${PLUGIN_DIR}" "$@"
+# Keep the source entry point responsible for its own OpModel setup.
+CANNBOT_SKIP_OPMODEL_INSTALL=1 bash "$SOURCE_INIT" "${PLUGIN_DIR}" "$@"
 resolve_source_install_context "$@"
-if [[ "$SOURCE_HELP" == "1" ]]; then
-  exit 0
+if [[ "$SOURCE_HELP" == "0" ]]; then
+  install_opmodel "$SOURCE_TARGET" "$SOURCE_TOOL"
 fi
-install_opmodel "$SOURCE_TARGET" "$SOURCE_TOOL"

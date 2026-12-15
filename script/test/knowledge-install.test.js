@@ -9,6 +9,7 @@ import { spawnSync } from "node:child_process";
 import test from "node:test";
 
 const cli = resolve(import.meta.dirname, "../bin/cannbot.js");
+const perfPlugin = resolve(import.meta.dirname, "../../plugins-official/ops-perf-optimize");
 const sandboxes = new Set();
 test.afterEach(() => {
   for (const sandbox of sandboxes) rmSync(sandbox, { recursive: true, force: true });
@@ -17,7 +18,7 @@ test.afterEach(() => {
 
 // A local repository implements the public consumer/discover contract. No
 // network, Python packages or real knowledge resources are needed by these tests.
-function fixture() {
+function fixture({ perfInitializer = false } = {}) {
   const sandbox = mkdtempSync(join(tmpdir(), "cannbot-knowledge-"));
   sandboxes.add(sandbox);
   const repository = join(sandbox, "knowledge repository");
@@ -31,11 +32,12 @@ root = Path(__file__).resolve().parent if __file__ != '-' else Path.cwd()
 tool, target, mode, *options = sys.argv[1:]
 assert mode in ('consumer', 'contributor')
 if options[:1] == ['--knowledge-root']:
+    assert not Path(options[1]).is_symlink(), 'knowledge root is a symlink'
     assert options[1] == str(root)
     options = options[2:]
 assert set(options) <= {'--skip-repository-update', '--skip-resources'}
 (root / 'installer-args.json').write_text(json.dumps(sys.argv[1:]))
-if os.environ.get('FIXTURE_INSTALL_FAIL') or tool == 'dsh':
+if os.environ.get('FIXTURE_INSTALL_FAIL') or tool not in ('codex', 'opencode', 'claude', 'trae'):
     sys.exit('consumer installation refused')
 target = Path(target)
 for name in ['knowledge-query', 'ascendc-api-knowledge-query']:
@@ -98,8 +100,10 @@ else:
   }));
   write(join(plugin, "skills/demo/SKILL.md"), "---\nname: demo\ndescription: Demo\n---\n");
   write(join(plugin, "plugin-install.json"), JSON.stringify({
-    dependencies: [{ name: "cannbot-knowledge", repository }],
+    ...(perfInitializer ? { initializer: "installer/initialize.mjs" } : {}),
+    dependencies: [{ name: "cannbot-knowledge", repository, shared: perfInitializer }],
   }));
+  if (perfInitializer) cpSync(join(perfPlugin, "installer"), join(plugin, "installer"), { recursive: true });
   const target = join(sandbox, "项目 with spaces");
   mkdirSync(target);
   const checkout = join(target, ".cannbot/dependencies/knowledge-fixture/cannbot-knowledge");
@@ -114,27 +118,31 @@ else:
       CANNBOT_SKIP_CODEX_PLUGIN_ADD: "1", CANNBOT_SKIP_OPENCODE_PLUGIN_ADD: "1",
       CANNBOT_SKIP_DEPENDENCY_REPOS: "0", CANNBOT_SKIP_KNOWLEDGE_INDEX: "0",
       CANNBOT_SKIP_KNOWLEDGE_RESOURCES: "0", CANNBOT_PYTHON: "python3",
+      CANNBOT_SKIP_OPMODEL_INSTALL: "1",
       CANNBOT_KNOWLEDGE_ROOT: undefined,
       ...env,
     },
   });
-  const record = (tool) => JSON.parse(readFileSync(join(target, `.${tool}/cannbot-plugin.json`), "utf8"))
+  const record = (tool) => JSON.parse(readFileSync(
+    join(target, tool === "codearts" ? ".codeartsdoer" : `.${tool}`, "cannbot-plugin.json"), "utf8"))
     .plugins.find((entry) => entry.plugin === "knowledge-fixture");
   return { sandbox, repository, source, plugin, target, checkout, install, record };
 }
 
-for (const tool of ["opencode", "codex", "claude", "trae"]) {
+const portableClients = ["dsh", "pi", "hermes"];
+for (const tool of ["opencode", "codex", "claude", "trae", ...portableClients]) {
   test(`${tool} installs a usable knowledge consumer from the full checkout`, () => {
-    const f = fixture();
+    const f = fixture({ perfInitializer: tool !== "trae" });
     const result = f.install(tool);
     assert.equal(result.status, 0, result.stderr || result.stdout);
     assert.equal(f.record(tool).knowledgeIndex, "ready");
     assert.deepEqual(JSON.parse(readFileSync(join(f.checkout, "installer-args.json"), "utf8")),
-      [tool, f.target, "consumer", "--knowledge-root", f.checkout, "--skip-repository-update"]);
+      [portableClients.includes(tool) ? "codex" : tool, f.target, "consumer",
+        "--knowledge-root", realpathSync(f.checkout), "--skip-repository-update"]);
     for (const name of ["knowledge-query", "ascendc-api-knowledge-query"]) {
       assert.equal(realpathSync(join(f.target, ".agents/skills", name)),
         realpathSync(join(f.checkout, ".agents/skills", name)));
-      if (tool === "claude" || tool === "trae") {
+      if (["claude", "trae", "dsh"].includes(tool)) {
         assert.equal(realpathSync(join(f.target, `.${tool}/skills`, name)),
           realpathSync(join(f.checkout, ".agents/skills", name)));
       }
@@ -183,29 +191,43 @@ test("explicit knowledge or repository skipping does not run the consumer", () =
   }
 });
 
-test("an unsupported consumer client does not prevent plugin installation", () => {
-  const f = fixture();
-  const result = f.install("dsh");
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(f.record("dsh").knowledgeIndex, "pending");
-  assert.match(result.stderr, /consumer installation refused/);
+test("the common installer retains the default client for plugins without the adapter", () => {
+  for (const tool of portableClients) {
+    const f = fixture();
+    const result = f.install(tool);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(f.record(tool).knowledgeIndex, "pending");
+    assert.match(result.stderr, /consumer installation refused/);
+  }
 });
 
-test("a generic public initializer still installs the knowledge consumer", () => {
+test("the performance initializer preserves an existing DSH knowledge Skill", () => {
+  const f = fixture({ perfInitializer: true });
+  const existing = join(f.target, ".dsh/skills/knowledge-query");
+  mkdirSync(existing, { recursive: true });
+  const manifest = join(existing, "SKILL.md");
+  writeFileSync(manifest, "local configuration");
+  const result = f.install("dsh");
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.equal(f.record("dsh").knowledgeIndex, "pending");
+  assert.equal(readFileSync(manifest, "utf8"), "local configuration");
+  assert.match(result.stderr, /DSH Skill path is already in use/);
+});
+
+for (const tool of ["codex", ...portableClients]) test(`the public initializer installs knowledge for ${tool}`, () => {
   const f = fixture();
-  const realPlugin = resolve(import.meta.dirname, "../../plugins-official/ops-perf-optimize");
-  cpSync(join(realPlugin, "init.sh"), join(f.plugin, "init.sh"));
-  cpSync(join(realPlugin, "installer"), join(f.plugin, "installer"), { recursive: true });
+  cpSync(join(perfPlugin, "init.sh"), join(f.plugin, "init.sh"));
+  cpSync(join(perfPlugin, "installer"), join(f.plugin, "installer"), { recursive: true });
   const target = join(f.sandbox, "public init target");
   mkdirSync(target);
-  const result = spawnSync("bash", [join(f.plugin, "init.sh"), "project", "codex", target], {
+  const result = spawnSync("bash", [join(f.plugin, "init.sh"), "project", tool, target], {
     cwd: f.plugin,
     encoding: "utf8",
     env: {
       ...process.env,
       HOME: join(f.sandbox, "home"), XDG_CACHE_HOME: join(f.sandbox, "cache"),
-      CANNBOT_INIT_CONTEXT: JSON.stringify({ plugin: "knowledge-fixture", tool: "codex", target }),
-      CANNBOT_TOOL: "codex", CANNBOT_TARGET_DIR: target,
+      CANNBOT_INIT_CONTEXT: JSON.stringify({ plugin: "knowledge-fixture", tool, target }),
+      CANNBOT_TOOL: tool, CANNBOT_TARGET_DIR: target,
       CANNBOT_SKIP_KNOWLEDGE_RESOURCES: "1", CANNBOT_PYTHON: "python3",
       CANNBOT_SKIP_OPMODEL_INSTALL: "1",
     },
@@ -213,8 +235,10 @@ test("a generic public initializer still installs the knowledge consumer", () =>
   assert.equal(result.status, 0, result.stderr || result.stdout);
   const checkout = join(target, ".cannbot/dependencies/knowledge-fixture/cannbot-knowledge");
   assert.ok(existsSync(join(target, ".cannbot/knowledge.env")));
+  assert.equal(existsSync(join(target, ".codex/config.toml")), tool === "codex");
   for (const name of ["knowledge-query", "ascendc-api-knowledge-query"]) {
-    assert.equal(realpathSync(join(target, ".agents/skills", name)),
+    const clientSkills = tool === "dsh" ? ".dsh/skills" : ".agents/skills";
+    assert.equal(realpathSync(join(target, clientSkills, name)),
       realpathSync(join(checkout, ".agents/skills", name)));
   }
   assert.match(result.stdout, /knowledge index: ready/);

@@ -60,6 +60,7 @@ def installed_search(request, tmp_path_factory):
         CANNBOT_SKIP_OPENCODE_PLUGIN_ADD="1",
         CANNBOT_SKIP_DEPENDENCY_REPOS="1",
         CANNBOT_SKIP_OPMODEL_INSTALL="1",
+        HOME=str(root / "home"),
         XDG_CACHE_HOME=str(root / "cache"),
     )
     if request.param == "package":

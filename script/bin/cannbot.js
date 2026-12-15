@@ -39,6 +39,8 @@ const TOOL_DIRECTORIES = Object.freeze({
   claude: { configDirs: [".claude"], defaultConfigDir: ".claude" },
   trae: { configDirs: [".traecli", ".marscode", ".trae", ".trae-cn"], defaultConfigDir: ".trae" },
   dsh: { configDirs: [".dsh"], defaultConfigDir: ".dsh" },
+  pi: { configDirs: [".pi"], defaultConfigDir: ".pi" },
+  hermes: { configDirs: [".hermes"], defaultConfigDir: ".hermes" },
   codearts: { configDirs: [".codeartsdoer"], defaultConfigDir: ".codeartsdoer" },
 });
 const TOOL_NAMES = Object.keys(TOOL_DIRECTORIES);
@@ -50,6 +52,8 @@ const LAUNCH_COMMANDS = Object.freeze({
   claude: "claude",
   trae: "trae",
   dsh: "dsh",
+  pi: "pi",
+  hermes: "hermes",
   codearts: "CodeArts CLI / IDE",
 });
 const USAGE_GUIDES = Object.freeze({
@@ -178,7 +182,7 @@ function parseArgs(argv) {
       continue;
     }
     if (!value) fail(`missing value for ${key}`);
-    if (key === "--tool") options.tool = value;
+    if (key === "--tool") options.tool = value === "claudecode" ? "claude" : value;
     else if (key === "--target") options.target = resolve(value);
     else if (key === "--source" || key === "--repo") options.source = resolve(value);
     else if (key === "--plugin-dir") options.pluginDir = value;
@@ -1408,7 +1412,7 @@ function installNativeHooks(pluginDir, target, tool, assets) {
   return null;
 }
 
-function installKnowledgeConsumer(provisioned, target, tool) {
+function installKnowledgeConsumer(provisioned, target, tool, { client = tool, linkSkills, useResolvedRoot } = {}) {
   const knowledge = provisioned.find((entry) => entry.dependency.name === "cannbot-knowledge");
   if (!knowledge) return false;
   if (process.env.CANNBOT_SKIP_KNOWLEDGE_INDEX === "1") {
@@ -1417,10 +1421,10 @@ function installKnowledgeConsumer(provisioned, target, tool) {
   }
   // The knowledge repository owns its runtime, full-checkout Skill links,
   // project config and index lifecycle. Query itself remains read-only.
-  const root = knowledge.destination;
+  const root = useResolvedRoot ? realpathSync(knowledge.destination) : knowledge.destination;
   const installer = join(root, "install.sh");
   const profile = knowledge.knowledgeProfile ?? "consumer";
-  const args = [installer, tool, target, profile, "--knowledge-root", root, "--skip-repository-update"];
+  const args = [installer, client, target, profile, "--knowledge-root", root, "--skip-repository-update"];
   if (process.env.CANNBOT_SKIP_KNOWLEDGE_RESOURCES === "1") args.push("--skip-resources");
   const unavailable = (reason) => {
     console.warn(`  knowledge consumer: unavailable (${reason}); knowledgeIndex=pending`);
@@ -1461,6 +1465,7 @@ function installKnowledgeConsumer(provisioned, target, tool) {
         || coverage.cards < 0 || realpathSync(coverage.root) !== realpathSync(root)) {
       return unavailable("discover did not confirm the installed knowledge root");
     }
+    linkSkills?.(root);
     console.log(`  knowledge index: ready (${coverage.cards} cards; discover verified)`);
     return true;
   } catch (error) {
@@ -1669,7 +1674,8 @@ async function install(options, initializing = [], skipInitializer = false) {
     nativePlugin,
     unsupported: existsSync(join(pluginDir, "hooks")) && ["dsh", "codearts"].includes(options.tool) ? ["hooks"] : [],
   };
-  record.knowledgeIndex = installKnowledgeConsumer(provisioned, options.target, options.tool) ? "ready" : "pending";
+  record.knowledgeIndex = installKnowledgeConsumer(provisioned, options.target, options.tool,
+    options.knowledgeConsumer) ? "ready" : "pending";
   updateInstallRegistry(join(configDir, "cannbot-plugin.json"), record);
 
   // Initializers may defer the summary so it prints after their own steps.

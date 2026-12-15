@@ -79,13 +79,14 @@ TTK_STANDARD_SKILLS = (
     "ttk-how-write-plugin",
     "ttk-how-diagnose",
 )
-# Skill discovery dirs per client (mirrors init.sh):
-# opencode -> .opencode/skills, claude -> .claude/skills,
-# codex -> .agents/skills, codearts -> .codeartsdoer/skills
+# Include the project Skill directories used by the installer.
 SKILL_DIR_CANDIDATES = (
     Path.cwd() / ".opencode" / "skills",
     Path.cwd() / ".claude" / "skills",
     Path.cwd() / ".agents" / "skills",
+    Path.cwd() / ".dsh" / "skills",
+    Path.cwd() / ".pi" / "skills",
+    Path.cwd() / ".hermes" / "skills",
     Path.cwd() / ".codeartsdoer" / "skills",
     Path.home() / ".config" / "opencode" / "skills",
     Path.home() / ".claude" / "skills",
@@ -545,9 +546,8 @@ def link_ttk_skills(report: Report, ttk_root: Path) -> None:
     """Symlink the standard TTK skills into the client skill discovery dir.
 
     The TTK repo ships 4 standard skills under $TTK/.claude/skills/; link them into
-    whichever client is deployed (opencode/claude/codex/codearts, project- or
-    global-level) so they load as standalone skills. Downstream TTK work reads
-    these 4 skills directly.
+    installed client Skill directories so they load as standalone skills.
+    Downstream TTK work reads these 4 skills directly.
     """
     ttk_skills_dir = ttk_root / ".claude" / "skills"
     if not ttk_skills_dir.is_dir():
@@ -565,8 +565,8 @@ def link_ttk_skills(report: Report, ttk_root: Path) -> None:
             "ttk-skills",
             "ttk",
             "warn",
-            "no client skill dir found (looked for .opencode/.claude/.agents/"
-            ".codeartsdoer skills dirs, project- and global-level)",
+            "no client skill dir found in .opencode, .claude, .agents, .dsh, "
+            ".pi, .hermes or .codeartsdoer",
             "run init.sh first, then link $TTK/.claude/skills/* into the "
             "client's skills dir manually",
         )
