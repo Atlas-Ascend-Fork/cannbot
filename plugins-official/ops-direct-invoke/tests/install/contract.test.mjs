@@ -16,7 +16,7 @@ const packageRoot = join(repositoryRoot, "script");
 const cli = join(packageRoot, "bin", "cannbot.js");
 const installerPackage = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8"));
 const sourcePackage = `${installerPackage.name}@${installerPackage.version}`;
-const tools = ["opencode", "codex", "claude", "trae", "dsh", "codearts"];
+const tools = ["opencode", "codex", "claude", "trae", "dsh", "pi", "hermes", "codearts"];
 const sources = ["repository", "package"];
 process.env.CANNBOT_SKIP_DEPENDENCY_REPOS = "1";
 process.env.CANNBOT_SKIP_OPMODEL_INSTALL = "1";
@@ -175,14 +175,16 @@ for (const source of sources) {
   }
 }
 
-test("ops-direct-invoke source init uses the unified installer", () => {
-  const { target } = installWithSourceInit("ops-direct-invoke", "opencode");
-  const root = configRoot(target, "opencode");
-  assertUnifiedInstall(target, "opencode", "ops-direct-invoke");
-  assert.equal(existsSync(join(target, ".cannbot", "permissions", "PM.js")), false);
-  assert.equal(existsSync(join(skillRoot(target, "opencode"), "ops-direct-invoke", "SKILL.md")), true);
-  assert.equal(existsSync(join(target, ".cannbot/plugins/ops-direct-invoke/agents/ops-direct-invoke-verifier.md")), true);
-});
+for (const tool of ["opencode", "pi", "hermes"]) {
+  test(`ops-direct-invoke source init uses the unified installer for ${tool}`, () => {
+    const { target } = installWithSourceInit("ops-direct-invoke", tool);
+    assertUnifiedInstall(target, tool, "ops-direct-invoke");
+    assert.equal(existsSync(join(target, ".cannbot", "permissions", "PM.js")), false);
+    assert.equal(existsSync(join(skillRoot(target, tool), "ops-direct-invoke", "SKILL.md")), true);
+    const verifier = join(target, ".cannbot/plugins/ops-direct-invoke/agents/ops-direct-invoke-verifier.md");
+    assert.equal(existsSync(verifier), true);
+  });
+}
 
 test("multiple plugins keep independent instructions and install records", () => {
   const first = installPlugin("ops-direct-invoke", "dsh", "package");

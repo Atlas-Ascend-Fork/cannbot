@@ -273,6 +273,9 @@ export async function initialize({ options, pluginDir, sourceRepositoryRoot, sou
     report("安装性能优化插件 ops-perf-optimize");
     performance = await install({ ...options, pluginId: "ops-perf-optimize", pluginDir: undefined,
       overrideSkills: undefined, target: config.performance_root, registerNative: false, summary: false,
+      // The knowledge installer uses its generic .agents layout for these clients.
+      knowledgeConsumer: ["pi", "hermes"].includes(options.tool)
+        ? { client: "codex", useResolvedRoot: true } : undefined,
       skills: shared?.root ?? options.skills });
     report("准备性能插件资源与 OpModel 运行时");
     const { findPluginDirectory } = await import(pathToFileURL(join(installerRoot, "lib/plugin-bundle.js")).href);
@@ -404,9 +407,17 @@ export async function initialize({ options, pluginDir, sourceRepositoryRoot, sou
     }
     console.log(green(`安装目录：${options.target}`));
     console.log(green("使用方法："));
-    console.log(green(`1. cd ${options.target}`));
-    console.log(green("2. 启动客户端"));
-    console.log(green("3. 描述算子开发需求"));
+    console.log(green(`1. cd ${shellQuoted(options.target)}`));
+    if (options.tool === "pi") {
+      console.log(green("2. 运行 pi --skill .pi/skills"));
+      console.log(green("3. 输入 /skill:ops-direct-invoke 并描述算子开发需求"));
+    } else if (options.tool === "hermes") {
+      console.log(green("2. 运行 hermes"));
+      console.log(green("3. 输入「请读取 .hermes/skills/ops-direct-invoke/SKILL.md 并按其流程开发」，再描述算子需求"));
+    } else {
+      console.log(green("2. 启动客户端"));
+      console.log(green("3. 描述算子开发需求"));
+    }
     if (options.tool === "dsh") {
       const warning = dshWorkflowWarning();
       if (warning) {

@@ -344,9 +344,11 @@ def launch(args):
         str(workflow),
         "--work-dir",
         str(work),
-        "--provider",
-        args.provider,
     ]
+    # A context-free simulation uses the public harness without our Hermes adapter.
+    # Its dry-run engine needs no CLI provider.
+    if context is not None or args.provider != "hermes":
+        command += ["--provider", args.provider]
     if prompt is not None:
         command += ["--prompt", prompt]
     if args.dry_run:

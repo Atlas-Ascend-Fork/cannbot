@@ -54,7 +54,8 @@ LANGUAGE_SPEC_SKILLS = {
 SKILL_DIRS = {"codex": ".agents/skills", "opencode": ".agents/skills",
               "cannbot": ".agents/skills", "claude": ".claude/skills",
               "dsh": ".dsh/skills", "pi": ".pi/skills", "trae": ".trae/skills",
-              "trae-cn": ".trae-cn/skills", "codearts": ".codeartsdoer/skills"}
+              "trae-cn": ".trae-cn/skills", "codearts": ".codeartsdoer/skills",
+              "hermes": ".hermes/skills"}
 
 
 def read_json(path):
@@ -290,6 +291,11 @@ def register_performance_skills(performance, registry):
                 raise ValueError("performance Skill path escapes installed workspace")
             name = metadata(path)["name"]
             perf_skills[name] = str(path)
+        # The knowledge installer publishes these separately from plugin Skills.
+        # Bind them only to delegated phases, where auto-discovery is not reliable.
+        if record.get("tool") in {"pi", "hermes"} and record.get("knowledgeIndex") == "ready":
+            for name in ("knowledge-query", "ascendc-api-knowledge-query"):
+                perf_skills.setdefault(name, str(performance / ".agents/skills" / name))
     if "ops-perf-optimize-workflow" not in perf_skills:
         raise ValueError("performance workflow is not completely installed")
     return perf_skills
@@ -685,9 +691,9 @@ def link(source, destination):
 
 
 def mount_performance_configuration(perf, cwd, roots):
+    client_dirs = {Path(path).parts[0] for path in SKILL_DIRS.values()} | {".opencode", ".codex"}
     for path in perf.iterdir():
-        if path.name not in {".agents", ".opencode", ".claude", ".codex", ".dsh",
-                             ".trae", ".trae-cn", ".codeartsdoer"}:
+        if path.name not in client_dirs:
             continue
         # Configuration must stay phase-local; skills themselves remain frozen.
         destination = cwd / path.name
@@ -828,6 +834,9 @@ def phase_environment(work, context, cwd, sandbox, skills):
            "EXTERNAL_SKILLS_DIR": context["external_skills_root"],
            "DOC_TEMPLATES_DIR": context["skills"][PREFIX + "doc-templates"],
            "HARNESS_SKILL_DIR": context["skills"]["workflow-orchestrator"]}
+    if context["provider"] == "hermes":
+        # A parent Hermes terminal may still point at the PM's project directory.
+        env["TERMINAL_CWD"] = str(cwd)
     if "ascendc-docs-search" in skills and "asc_devkit_dir" in context:
         env["ASC_DEVKIT_DIR"] = context["asc_devkit_dir"]
     return env

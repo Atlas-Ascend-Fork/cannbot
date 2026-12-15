@@ -108,6 +108,8 @@ def _bind_flash_graph(testcase, graph, front_ids, bindings, context):
 
 
 class WorkspaceTests(unittest.TestCase):
+    stage_clients = (("pi", ".pi/skills"), ("hermes", ".hermes/skills"))
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="direct-invoke-context-")
         self.addCleanup(self.temp.cleanup)
@@ -125,27 +127,37 @@ class WorkspaceTests(unittest.TestCase):
             skill(external / name, name)
         shutil.copytree(REPO / "harness/workflow-orchestrator", external / "workflow-orchestrator",
                         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-        performance = self.root / "performance"
+        self.config = self.root / ".cannbot/ops-direct-invoke.json"
+        self.config.parent.mkdir()
+        self.install_client("codex", ".agents/skills", self.root / "performance")
+        self.work = self.root / "project with spaces" / "workflow1"
+
+    def install_client(self, tool, skill_dir, performance):
         names = ["ops-perf-optimize-workflow", "perf-stage"]
-        for name in names + ["knowledge-query"]:
+        for name in names:
+            skill(performance / skill_dir / name, name)
+        for name in ["knowledge-query", "ascendc-api-knowledge-query"]:
             skill(performance / ".agents/skills" / name, name)
-        (performance / ".codex").mkdir()
-        write_json(performance / ".codex/cannbot-plugin.json", {
-            "schemaVersion": 2, "plugins": [{"plugin": "ops-perf-optimize",
-            "skills": [".agents/skills/" + name for name in names]}]})
+        registry = performance / f".{tool}/cannbot-plugin.json"
+        registry.parent.mkdir(exist_ok=True)
+        plugin = {
+            "plugin": "ops-perf-optimize",
+            "tool": tool,
+            "knowledgeIndex": "ready",
+            "skills": [f"{skill_dir}/{name}" for name in names],
+        }
+        write_json(registry, {"schemaVersion": 2, "plugins": [plugin]})
         (performance / ".cannbot").mkdir()
         (performance / ".cannbot/knowledge.env").write_text(f"KB_ROOT={performance}/knowledge\n")
         identity = performance / ".cannbot/plugins/ops-perf-optimize/AGENTS.md"
         identity.parent.mkdir(parents=True)
         shutil.copy2(REPO / "plugins-official/ops-perf-optimize/AGENTS.md", identity)
-        self.config = self.root / ".cannbot/ops-direct-invoke.json"
-        self.config.parent.mkdir()
-        write_json(self.config, {"schema_version": 1, "repo": "common", "platform": "ascend",
-            "chip": "Ascend950", "preferences": {"interaction": "confirm", "review_points": []},
-            "tool": "codex", "asset_root": str(self.source), "external_skills_root": str(external),
-            "performance_root": str(performance),
-            "performance_registry": str(performance / ".codex/cannbot-plugin.json")})
-        self.work = self.root / "project with spaces" / "workflow1"
+        write_json(self.config, {
+            "schema_version": 1, "repo": "common", "platform": "ascend", "chip": "Ascend950",
+            "preferences": {"interaction": "confirm", "review_points": []},
+            "tool": tool, "asset_root": str(self.source), "external_skills_root": str(self.root / "external"),
+            "performance_root": str(performance), "performance_registry": str(registry),
+        })
 
     def freeze(self, **kwargs):
         engineering = kwargs.get("engineering", "common")
@@ -593,7 +605,37 @@ class WorkspaceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "ops-perf-optimize-workflow"):
             self.bind(names=["ops-perf-optimize-workflow"])
 
+    def test_pi_and_hermes_stage_only_their_declared_skills(self):
+        for tool, skill_dir in self.stage_clients:
+            with self.subTest(tool=tool):
+                self.install_client(tool, skill_dir, self.root / f"performance-{tool}")
+                self.work = self.root / tool / "workflow1"
+                context = self.freeze(provider=tool)
+                self.assertEqual(context["provider"], tool)
+                self.bind()
+                self.assert_phase_skill(context, skill_dir, "execute", "fixture-executor")
+                self.assert_phase_skill(context, skill_dir, "verify", "fixture-verifier")
+
+    def assert_phase_skill(self, context, skill_dir, phase, name):
+        result = prepare_phase(self.entry(phase), self.work)
+        cwd = Path(result["cwd"])
+        self.assertEqual((cwd / "AGENTS.md").resolve(), Path(result["identity"]))
+        self.assertIn(str(cwd / skill_dir), result["prompt"])
+        for root in (cwd, Path(result["sandbox"])):
+            visible = root / skill_dir
+            self.assertEqual({p.name for p in visible.iterdir()}, {name})
+            self.assertTrue((visible / name).is_symlink())
+            self.assertEqual((visible / name).resolve(), Path(context["skills"][name]))
+
     def test_performance_mount_preserves_original_skills_and_dependencies(self):
+        self.assert_performance_mount("codex", ".agents/skills")
+        for tool, skill_dir in self.stage_clients:
+            with self.subTest(tool=tool):
+                self.install_client(tool, skill_dir, self.root / f"performance-{tool}")
+                self.work = self.root / tool / "workflow1"
+                self.assert_performance_mount(tool, skill_dir)
+
+    def assert_performance_mount(self, tool, skill_dir):
         context = self.freeze()
         self.bind(names=["ops-perf-optimize-workflow"], verify=[], role="perf-optimize")
         entry = self.entry()
@@ -603,8 +645,15 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(Path(result["identity"]).read_bytes(),
                          (REPO / "plugins-official/ops-perf-optimize/AGENTS.md").read_bytes())
         self.assertEqual((cwd / "AGENTS.md").resolve(), Path(result["identity"]))
-        for name in ["ops-perf-optimize-workflow", "perf-stage", "knowledge-query"]:
-            path = cwd / ".agents/skills" / name
+        client = cwd / f".{tool}"
+        self.assertFalse(client.is_symlink())
+        self.assertTrue((client / "cannbot-plugin.json").is_file())
+        for name, source in context["performance_skills"].items():
+            view = Path(result["sandbox"]) / skill_dir / name
+            self.assertTrue(view.is_symlink())
+            self.assertEqual(view.resolve(), Path(source).resolve())
+        for name in ["ops-perf-optimize-workflow", "perf-stage", "knowledge-query", "ascendc-api-knowledge-query"]:
+            path = cwd / skill_dir / name
             self.assertTrue(path.is_symlink(), name)
             # The performance plugin keeps its own installation; phases mount it in place.
             self.assertTrue(path.resolve().is_relative_to(context["performance_root"]))
@@ -617,6 +666,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(prepare_phase(entry, self.work), result)
         verifier = prepare_phase(self.entry("verify"), self.work)
         self.assertNotIn("ops-perf-optimize-workflow", verifier["skills"])
+        self.assertFalse((Path(verifier["cwd"]) / skill_dir / "ops-perf-optimize-workflow").exists())
 
     def test_performance_plugin_is_used_in_place(self):
         """The performance plugin keeps its own installation; phases mount it wherever it is."""
@@ -718,10 +768,10 @@ class WorkspaceTests(unittest.TestCase):
         (self.work / "child-input.json").write_text(json.dumps(child))
         return workflow
 
-    def install_fixture_codex(self):
+    def install_fixture_cli(self, provider):
         binary = self.root / "bin"
-        binary.mkdir()
-        cli = binary / "codex"
+        binary.mkdir(exist_ok=True)
+        cli = binary / provider
         cli.write_text(f"#!{sys.executable}\n" + r'''
 import json, os, pathlib, subprocess, sys
 import yaml
@@ -731,8 +781,16 @@ work = pathlib.Path(os.environ['WORK_DIR'])
 assert os.environ['PWD'] == str(cwd)
 uses_executor = (phase['phase'] == 'execute') != (phase['task_id'] == 'static/child')
 expected = 'fixture-executor' if uses_executor else 'fixture-verifier'
-assert {p.name for p in (cwd / '.agents/skills').iterdir()} == {expected}
+client = pathlib.Path(sys.argv[0]).name
+skills = cwd / ('.agents' if client == 'codex' else '.' + client) / 'skills'
+assert {p.name for p in skills.iterdir()} == {expected}
 prompt = sys.argv[-1]
+if client == 'pi':
+    assert sys.argv[1:-1] == ['-p', '--mode', 'json', '--no-session', '--no-skills', '--skill', str(skills)]
+if client == 'hermes':
+    assert sys.argv[1:-1] == ['chat', '-Q', '-q']
+    assert os.environ['TERMINAL_CWD'] == str(cwd)
+    assert str(skills / expected / 'SKILL.md') in prompt
 assert ('EXECUTOR_ONLY' in prompt) == (phase['phase'] == 'execute')
 assert ('VERIFIER_ONLY' in prompt) == (phase['phase'] == 'verify')
 if phase['task_id'] == 'producer' and phase['phase'] == 'execute':
@@ -769,11 +827,57 @@ if phase['phase'] == 'verify':
         self.assertFalse((self.work / ".workflow/status.json").exists())
 
     def test_public_harness_static_and_dynamic_nodes_get_distinct_contexts(self):
+        self.check_harness_dispatch("codex")
+
+    def test_pi_and_hermes_dry_run_without_workspace(self):
+        for provider, _ in self.stage_clients:
+            with self.subTest(provider=provider):
+                self.work = self.root / provider
+                self.work.mkdir()
+                graph = self.write_harness_graph()
+                # The simulated producer does not write its dynamic child.
+                shutil.copyfile(self.work / "static.yaml", self.work / "generated.yaml")
+                result = subprocess.run(
+                    [sys.executable, str(PLUGIN / "tools/run_workflow.py"), "--yaml", str(graph),
+                     "--work-dir", str(self.work), "--provider", provider, "--prompt", "fixture",
+                     "--foreground", "--dry-run", "--harness-skill", str(REPO / "harness/workflow-orchestrator")],
+                    capture_output=True, text=True, timeout=30, check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertTrue((self.work / ".workflow/status.json").is_file())
+
+    def test_pi_and_hermes_dispatch_and_resume(self):
+        for provider, skill_dir in self.stage_clients:
+            with self.subTest(provider=provider):
+                self.install_client(provider, skill_dir, self.root / ("performance-" + provider))
+                self.work = self.root / ("project " + provider) / "workflow1"
+                self.check_harness_dispatch(provider)
+
+    def test_missing_pi_or_hermes_does_not_start_a_task(self):
+        binary = self.root / "bin"
+        binary.mkdir()
+        (binary / "env").symlink_to(shutil.which("env"))
+        for provider, skill_dir in self.stage_clients:
+            with self.subTest(provider=provider):
+                self.install_client(provider, skill_dir, self.root / ("performance-" + provider))
+                self.work = self.root / provider / "workflow1"
+                self.freeze()
+                graph = self.write_harness_graph()
+                result = subprocess.run(
+                    [sys.executable, str(PLUGIN / "tools/run_workflow.py"), "--yaml", str(graph),
+                     "--work-dir", str(self.work), "--provider", provider, "--prompt", "fixture", "--foreground"],
+                    env={**os.environ, "PATH": str(binary)}, capture_output=True, text=True, timeout=30, check=False,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"找不到 {provider} 命令", result.stderr)
+                self.assertFalse((self.work / ".workflow/status.json").exists())
+
+    def check_harness_dispatch(self, provider):
         context = self.freeze()
         workflow = self.write_harness_graph()
-        binary = self.install_fixture_codex()
+        binary = self.install_fixture_cli(provider)
         command = [sys.executable, str(PLUGIN / "tools/run_workflow.py"), "--yaml", str(workflow),
-                   "--work-dir", str(self.work), "--provider", "codex", "--foreground"]
+                   "--work-dir", str(self.work), "--provider", provider, "--foreground"]
         env = {**os.environ, "PATH": str(binary) + os.pathsep + os.environ["PATH"]}
         result = subprocess.run(command + ["--prompt", "fixture request"], env=env, text=True,
                                 capture_output=True, timeout=60)

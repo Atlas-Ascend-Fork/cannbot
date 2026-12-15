@@ -216,7 +216,7 @@ function fixture(t) {
 }
 
 for (const packaged of [false, true]) {
-  for (const tool of ["codex", "opencode", "claude", "trae", "dsh", "codearts"]) {
+  for (const tool of ["codex", "opencode", "claude", "trae", "dsh", "pi", "hermes", "codearts"]) {
     test(`${packaged ? "package" : "source"} initializes selected Skills and isolated performance for ${tool}`, (t) => {
       const f = fixture(t);
       let root = f.source;
@@ -228,6 +228,9 @@ for (const packaged of [false, true]) {
       assert.equal(result.status, 0, result.stdout + result.stderr);
       const config = JSON.parse(readFileSync(join(f.target, ".cannbot/ops-direct-invoke.json")));
       assert.equal(config.repo, "common");
+      assert.equal(config.tool, tool);
+      if (tool === "pi") assert.match(result.stdout, /pi --skill \.pi\/skills[\s\S]*\/skill:ops-direct-invoke/);
+      if (tool === "hermes") assert.match(result.stdout, /\.hermes\/skills\/ops-direct-invoke\/SKILL\.md/);
       assert.equal(config.language, "unspecified");
       const configDir = tool === "codearts" ? ".codeartsdoer" : `.${tool}`;
       const skillsDir = tool === "codex" || tool === "opencode" ? ".agents/skills" : `${configDir}/skills`;

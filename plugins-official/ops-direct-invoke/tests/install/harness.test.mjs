@@ -146,7 +146,7 @@ function assertSkillResources(visible, expected) {
 }
 
 for (const source of ['repository', 'package']) {
-  for (const tool of ['codex', 'opencode', 'claude', 'trae', 'dsh']) {
+  for (const tool of ['codex', 'opencode', 'claude', 'trae', 'dsh', 'pi', 'hermes']) {
     test(`harness installs complete ${source} assets for ${tool} and exposes only main Skills`, (t) => {
       const box = sandbox(t);
       const skills = install(box, tool, source);

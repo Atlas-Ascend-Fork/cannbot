@@ -15,6 +15,8 @@ description: 主会话承接用户的直调算子开发、修复、已有算子�
 
 ## 需求与启动准备
 
+使用 Pi 或 Hermes 时，工作区准备和流程启动的 `--provider` 都使用当前客户端名（`pi` 或 `hermes`），并核对它与项目配置的 `tool` 一致。若客户端未自动发现项目 Skill，直接读取项目内 `.pi/skills/<技能名>/SKILL.md` 或 `.hermes/skills/<技能名>/SKILL.md`。不要为加载 Skill 修改用户的全局信任设置。
+
 先读取已有说明和项目 `.cannbot/ops-direct-invoke.json` 中的 `preferences`，按其中的交互偏好和自主范围完成需求对齐。具体交互规则由需求 Skill 维护；本次用户明确要求优先于初始化偏好。
 
 必须加载 `ops-direct-invoke-requirement` 和 `ops-direct-invoke-repo-guide` Skill，按其中的要求执行。具体仓库与平台的检查方法由这些能力维护，本入口不复制其分支规则。安装时已确定语言且与本轮一致时，可从主工作区加载 `ops-direct-invoke-env-check` 做前置摸底，所声明的外部依赖从配置的 `external_skills_root/<技能名>/SKILL.md` 读取。语言、工程和代码目录一经确定，先按下节生成本轮工作区，再从 `context.json` 的 `pm_skills_root` 读取 `ops-direct-invoke-env-check/SKILL.md`，在启动 harness 前完成环境检查。该目录也提供本轮工程 Skill 和所需依赖；语言暂未指定或本轮改用另一语言时，以本轮入口为准。

@@ -14,13 +14,39 @@
 import logging
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
-from workspace import load_context, prepare_phase, validate_graph_context
+from workspace import SKILL_DIRS, load_context, prepare_phase, validate_graph_context
 
 sys.dont_write_bytecode = True
 LOGGER = logging.getLogger(__name__)
+
+
+class HermesProvider:
+    name = "hermes"
+
+    def build_command(self, agent, prompt):
+        return [self.name, "chat", "-Q", "-q", prompt]
+
+
+def phase_command(provider, prepared):
+    role, prompt = prepared["role"], prepared["prompt"]
+    if provider.name == "pi":
+        # Only expose the bound phase Skills, never those of a parent project.
+        command = ["pi", "-p", "--mode", "json", "--no-session", "--no-skills"]
+        if prepared["skills"]:
+            command.extend(["--skill", str(Path(prepared["cwd"]) / SKILL_DIRS["pi"])])
+        return [*command, prompt]
+    if provider.name == "hermes":
+        # A phase directory isn't a trusted Git root. Use the bound files even
+        # when Hermes cannot discover project skills or sees an ancestor's PM.
+        directory = Path(prepared["cwd"]) / SKILL_DIRS["hermes"]
+        files = [str(directory / name / "SKILL.md") for name in sorted(prepared["skills"])]
+        prompt = ("先读取当前阶段的 AGENTS.md，按该角色执行。需要技能时直接读取下列阶段文件，"
+                  "不要按名称从父项目加载。\n" + "\n".join(files) + "\n" + prompt)
+    return provider.build_command(role, prompt)
 
 
 def main():
@@ -29,7 +55,11 @@ def main():
     sys.path.insert(0, str(harness / "scripts"))
     import orchestrator
 
+    # Register the CLI only in this direct-invoke process.
+    orchestrator.PROVIDERS.setdefault("hermes", HermesProvider())
     args = orchestrator.parse_args()
+    if args.provider in {"pi", "hermes"} and not args.dry_run and not shutil.which(args.provider):
+        raise ValueError(f"找不到 {args.provider} 命令，请在工作流运行环境中安装该客户端并检查 PATH。")
     context = load_context(args.work_dir)
     if context["provider"] != args.provider:
         raise ValueError("provider differs from the frozen run")
@@ -53,8 +83,9 @@ def main():
         prepared = prepare_phase(entry, work_dir, context)
         with open(session_path, "wb") as output:
             result = subprocess.run(
-                provider.build_command(prepared["role"], prepared["prompt"]),
+                phase_command(provider, prepared),
                 cwd=prepared["cwd"], env={**os.environ, **prepared["env"]},
+                stdin=subprocess.DEVNULL if args.provider in {"pi", "hermes"} else None,
                 stdout=output, stderr=subprocess.PIPE,
             )
         if result.returncode:
