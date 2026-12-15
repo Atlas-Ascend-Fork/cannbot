@@ -1,22 +1,10 @@
-# 安装 CANNBot工作台
+# 在 Windows 上安装 CANNBot工作台
 
-在 CANNBot 下载页的 **整包安装** 中选择对应平台。默认安装客户端版。
+1. 打开 [CANNBot 官网](https://gitcode.com/org/cann/cannbot/)，在「本地部署」中选择「整包安装」，点击「Windows 版」下的「x64」下载安装包。
+2. 双击下载的 `.exe` 文件，阅读协议并勾选同意。
+3. 在「安装位置」页面，根据本机是否已安装 DeepSeek Harness（DSH）选择相应操作。
+   - **首次安装 DSH** 时，选择空文件夹或输入新路径，点击「继续下载」。
+   - **已安装 DSH** 时，勾选「我同意在现有 DeepSeek Harness 中安装 CANNBot工作台插件」，点击「开始安装」。
+4. 安装完成后，从桌面快捷方式或开始菜单打开 CANNBot工作台。首次使用时，按界面提示配置模型账号。
 
-| 系统 | 安装 | 启动 |
-| --- | --- | --- |
-| Windows x64 | 双击 `CANNBot-Setup.exe`，阅读协议并勾选同意。首次安装 DSH 时，在「安装位置」选择空文件夹或输入新路径，点击「继续下载」。已有 DSH 时勾选插件安装确认，点击「开始安装」 | 从桌面快捷方式或开始菜单打开 |
-| Linux x64 / arm64 | 在终端运行 `sh CANNBot-Setup.sh`，阅读协议并输入 `AGREE` | 运行 `~/.local/share/cannbot/bin/cannbot` |
-| macOS Intel / Apple 芯片 | 双击 `CANNBot-Setup.pkg`，阅读并确认协议 | 从个人“应用程序”打开 CANNBot |
-
-Windows 安装依赖时优先使用本机 PATH 中可用的 npm，缺少时使用随运行环境提供或由安装器下载的 npm。
-
-首次使用按界面提示配置模型账号。客户端可在 **服务器** 中建立 SSH 连接，使用与当前客户端匹配的服务器版。
-
-**单独部署 Linux 服务器版**
-
-```sh
-sh CANNBot-Setup.sh --edition server
-~/.local/share/cannbot/bin/cannbot-cannbot-server
-```
-
-默认安装到 `cannbot-server` profile。指定其他专用 profile 可加 `--profile <名称>`，启动命令以安装器输出为准。
+安装依赖时，安装程序优先使用本机 `PATH` 中的 npm。如果没有可用的 npm，安装程序会使用运行环境自带的 npm 或自动下载 npm。
