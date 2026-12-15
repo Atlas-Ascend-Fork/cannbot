@@ -578,12 +578,11 @@ bash prepare.sh <model_id> [--mode all_static|all_dynamic|custom]
 | `--batch N` | `prepare_model.py --batch-size` |
 | `--force` | 覆盖已有 `shape_config.json` |
 | `--gen-input` | `prepare_input.py --gen-input`；**要求 `input_data/` 为空**，自动构造全部输入（不允许混用） |
-
-`prepare.sh --gen-input` 不单独暴露 `--input-shape`；若模型存在非 batch 动态维，请先设置
-`GEN_INPUT_SHAPE="name=d0,d1,...;name2=..."` 再执行，否则 `prepare_input.py` 会明确报错并给出命令。
-`run.sh --batch` 同样继承该环境变量。
+| `--input-shape NAME=D0,D1,...` | `prepare_input.py --input-shape`（可重复）；模型存在非 batch 动态维时**必须显式给出**，否则直接报错（不会静默填 1）；也可用环境变量 `GEN_INPUT_SHAPE="name=d0,d1,...;name2=..."` |
 | `--config-only` | 只跑 `prepare_model.py`，便于编辑 `shape_config.json` |
 | `--input-only` | 只跑 `prepare_input.py`（编辑策略后重跑） |
+
+`run.sh --batch` 同样继承 `GEN_INPUT_SHAPE` 环境变量。
 
 ```bash
 # 有真实输入
@@ -643,10 +642,18 @@ python3 tools/verify.py <id> [--run] [--golden-source auto|user|ort]
 python3 tools/check_provenance.py <id> --write          # 记录指纹到 config/provenance.json
 python3 tools/check_provenance.py <id>                  # 与已记录指纹比对，不一致 exit 1
 python3 tools/check_provenance.py <id> --baseline FILE  # 与指定指纹文件比对
+python3 tools/check_provenance.py <id> --merge FILE     # 把当前指纹并入 FILE 的 fingerprints 段（保留其余字段），同时写 config/provenance.json
+python3 tools/check_provenance.py <id> --declare F1,F2  # 声明本轮预期改动后再比对
 ```
 
 对模型、`input_data/`、`reference/`、`shape_config.json`、`io_config.json` 做 sha256 聚合指纹，
 用于确认优化前后是同一口径。默认比对 `models/M<id>/config/provenance.json`；首次使用先 `--write`。
+
+指纹分两域：**frozen**（`input_sha256`、`golden_sha256`，非实验变量，变化即视为换题，只能重建基线）
+与 **declared**（`model_sha256`、`shape_config_sha256`、`io_config_sha256`，预期实验变量，变化须先用
+`--declare` 声明，工具输出 `declared_change: <字段> <before> -> <now>`）。退出码：0 通过；1 口径漂移
+（frozen 变化，或 declared 变化但未声明）；2 尚未建立基线指纹。`--merge` 与无参比对共用同一份记录
+（merge 同步写 `config/provenance.json`），不存在“写了基线但复查读不到”的情况。
 
 ### sweep.py
 
@@ -664,6 +671,10 @@ batch 测试（`--batches`）。每配置重复 3 次，单次取稳定段平均
 
 多设备按单设备推荐场景处理：`--devices` 顺序执行，不做并行优化；缓存键包含 device，避免串结果。
 产物 `models/M<id>/sweep/{logs, sweep_<ts>.csv, report_<ts>.md}`。
+
+`analyze_ops` 提供 AIC 算子集合口径（`AIC_OPS`：MatMul/MatMulV2/BatchMatMul/V2/Gemm/Conv/Conv2D/
+Conv3D/DepthwiseConv2D/Conv2DBackprop*），供算子构成统计与 AIC/AIV 归属判定复用；限核寻优前内置
+设备占用检测，可直接复用其占用判断逻辑。
 
 ---
 
