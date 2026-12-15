@@ -636,6 +636,7 @@ class ResourceRate:
             "gm_read",
             "gm_write",
             "gm_mixed",
+            "gm_mixed_2r1w",
             "gm_bytes_ceiling",
             compute,
         }:

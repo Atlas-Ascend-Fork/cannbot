@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, field, replace
+from itertools import groupby
 from math import isfinite
 
 from .evaluate import (
@@ -26,6 +27,7 @@ from .lowering import Action, InvalidPlan, Tile
 from .matmul import DenseMatmul
 from .operations import (
     CORE_PIPES,
+    ELEMENTWISE,
     LOCAL_ALIGNMENT,
     PIPES,
     TRANSFERS,
@@ -72,6 +74,7 @@ class WorkGroup:
     cores: int = 1
     slots: int = 1
     tail_steps: tuple[Step, ...] = ()
+    independent_io_queues: bool = False
 
 
 @dataclass(frozen=True)
@@ -432,6 +435,32 @@ class _StepOperands:
                 self.operand(span, space, key.dtype, key.elements, alignment)
 
 
+def _dma_allocations(steps, op):
+    buffers = set()
+    for step in steps:
+        if step.primitive.op == op:
+            buffers.update(span.buffer for span in (*step.reads, *step.writes))
+    return buffers
+
+
+def _check_io_queues(group, actions):
+    if not isinstance(group.independent_io_queues, bool):
+        raise InvalidPlan("independent_io_queues must be boolean")
+    if not group.independent_io_queues:
+        return
+    stages = tuple(pipe for pipe, _ in groupby(action.pipe for action in actions))
+    if stages != ("MTE2", "Vector", "MTE3"):
+        raise InvalidPlan("independent IO queues require consecutive load, vector and store stages")
+    inputs = _dma_allocations(group.steps, "GM->UB")
+    outputs = _dma_allocations(group.steps, "UB->GM")
+    disjoint = inputs and outputs and inputs.isdisjoint(outputs)
+    if not disjoint or any(
+        step.primitive.op not in ("GM->UB", "UB->GM") and step.primitive.op not in ELEMENTWISE
+        for step in group.steps
+    ):
+        raise InvalidPlan("independent IO queues require disjoint input/output allocations and pointwise steps")
+
+
 def lower_group(
     group: WorkGroup, device: Device, core_type: str, *, pipelined_series=frozenset()
 ) -> Tile:
@@ -467,7 +496,8 @@ def lower_group(
             prior[name].append((lo, hi, write, index))
             if write:
                 written[name].append((lo, hi))
-    return Tile(tuple(actions), occupancy.pop("UB", 0), dict(occupancy))
+    _check_io_queues(group, actions)
+    return Tile(tuple(actions), occupancy.pop("UB", 0), dict(occupancy), group.independent_io_queues)
 
 
 def _insert_pipe_waits(dependencies, actions, pipelined_series, pipe, key):
@@ -715,6 +745,12 @@ def _validate_launch(used, limit, phase):
 
 
 def _schedule_work_group(group, profile, phase, groups):
+    if group.independent_io_queues and group.tail_steps:
+        # A different tail may reassign an old output allocation as an input.
+        old_outputs = _dma_allocations(group.steps, "UB->GM")
+        new_inputs = _dma_allocations(group.tail_steps, "GM->UB")
+        if old_outputs & new_inputs:
+            raise InvalidPlan("independent IO queue roles cannot alias across the tail")
     tile = lower_group(
         group,
         profile.device,

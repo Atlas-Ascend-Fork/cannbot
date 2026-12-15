@@ -8,10 +8,6 @@
 
 """Production role and CANN Bench adapters behind the CycleSteps contract."""
 
-try:
-    import fcntl
-except ImportError:
-    from .role_prompts import role_prompt as _role_prompt
 import hashlib
 import json
 import re
@@ -27,6 +23,7 @@ from .build_cache import build_packages, cache_key, restore_packages, store_pack
 from .operator_identity import operator_source_dir, operator_symbol
 from .preflight import make_plan
 from .process import DirtyEnvironment, ProcessRunner
+from .role_prompts import role_prompt as _role_prompt
 from .state import _digest
 
 

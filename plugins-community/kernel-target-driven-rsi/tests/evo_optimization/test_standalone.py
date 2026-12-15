@@ -151,6 +151,18 @@ def _check_offline_selection(standalone, profile, batch):
     )
     assert offline["evaluation"]["ranking_metric"] == "official_score"
     assert offline["selected_idea_id"] == "two-cores"
+    winner = next(
+        variant
+        for variant in offline["evaluation"]["variants"]
+        if variant["name"] == "two-cores"
+    )
+    contributions = [
+        (70_000 - 2_000) / (case["time_ns"] + 70_000 - 2 * 2_000)
+        for case in winner["cases"]
+    ]
+    assert winner["predicted_official_score"] == pytest.approx(
+        50 + 50 * sum(contributions) / len(contributions)
+    )
 
 
 def _standalone_alternative_settings(tmp_path, proposal, alt):
@@ -175,6 +187,9 @@ def _standalone_alternative_settings(tmp_path, proposal, alt):
 
 def _assert_standalone_winner(result, alt, tmp_path, cli, root):
     assert result["evaluation_backend"] == "standalone"
+    assert result["official_score"] == pytest.approx(
+        50 + 50 * (70 - 2) / (10 + 70 - 2 * 2)
+    )
     assert result["accepted_candidates"] == [1, 2]
     assert result["winner_restored"] and result["realization"]["source_files"] == {
         "kernel.asc": file_digest(alt / "kernel.asc")
@@ -292,6 +307,13 @@ def test_pinned_adapter_and_cases(tmp_path, standalone):
         StandaloneConfig(**{**asdict(cfg), "cases": [cfg.cases[0]] * 2})
 
 
+def test_standalone_target_must_be_faster_than_scoring_baseline(standalone):
+    data = json.loads(standalone.read_text())
+    data["cases"][0]["target_us"] = 70
+    with pytest.raises(ValueError, match=r"0\.7 \* baseline_us > target_us"):
+        load_optimization_campaign(write(standalone, data))
+
+
 def test_agent_uses_project_layout(tmp_path, standalone):
     from campaign_foundation.execution import _role_prompt
 
@@ -301,6 +323,25 @@ def test_agent_uses_project_layout(tmp_path, standalone):
         prompt = _role_prompt(campaign, role, tmp_path)
         assert cfg.adapter in prompt and cfg.description in prompt
         assert "csrc/ops" not in prompt
+
+
+def test_310p3_projection_uses_plan_roles_only_when_requested(tmp_path, standalone):
+    from campaign_foundation.execution import _role_prompt
+    from campaign_foundation.staged import OptimizationConfig, _supported_stage_config
+
+    raw = json.loads(standalone.read_text())
+    raw.update(soc="Ascend310P3", dsl="ascend-c", projection_310p3_platform="platform")
+    cfg = load_optimization_campaign(write(standalone, raw))
+    assert Path(cfg.projection_310p3_platform) == standalone.parent / "platform"
+    campaign = Campaign(tmp_path / "model-run", cfg)
+    assert "complete execution plan objects" in _role_prompt(campaign, "explore", tmp_path)
+    plugin = Path(__file__).resolve().parents[2]
+    opt = OptimizationConfig.load(plugin / "config/optimization.json")
+    assert not _supported_stage_config(opt, cfg.soc, cfg.dsl, cfg.projection_310p3_platform).code_first
+    assert _supported_stage_config(opt, cfg.soc, cfg.dsl).code_first
+    raw["dsl"] = "triton"
+    with pytest.raises(ValueError, match="Ascend C"):
+        load_optimization_campaign(write(standalone, raw))
 
 
 def _seal_python_reference(tmp_path, standalone, baseline):

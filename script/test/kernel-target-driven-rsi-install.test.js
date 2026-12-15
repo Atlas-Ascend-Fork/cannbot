@@ -34,6 +34,7 @@ for (const { source, tool } of installations) {
     const assets = join(target, record.assets);
     for (const path of [
       "scripts/run_optimization.py", "scripts/run_workflow.py", "cost_model/contracts.py", "quickstart.md",
+      "scripts/standalone_baseline.py", "examples/README.md",
       "config/campaign.standalone.example.json", "config/standalone.agent_settings.json",
       "examples/evaluate_add.py", "docs/standalone.md", "cost_model/standalone.py", "evo_optimization/src/campaign_foundation/standalone_steps.py",
       "cost_model/initialize.py", "tests/cost_model/test_initialization_recovery.py",

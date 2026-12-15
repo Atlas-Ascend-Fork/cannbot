@@ -1,0 +1,101 @@
+{
+  "evaluation_backend": "standalone",
+  "campaign_id": "310p3-rms-norm",
+  "operator": "rms_norm",
+  "soc": "Ascend310P3",
+  "cann_version": "9.2.0",
+  "device": "1",
+  "dsl": "ascend-c",
+  "adapter": "evaluate_rms_norm.py",
+  "adapter_sha256": "9d66f3428ea9ca38642437edd0ec6397f1b1be272c61c529be2ff30b8d44dfb0",
+  "description": "Compute out[row, col] = x[row, col] * gamma[col] / sqrt(mean(x[row, :] ** 2) + epsilon) for contiguous FP32 rows. Preserve launch_rms_norm and the row-major FP32 output. Widths are multiples of 8 up to 4096. Epsilon is positive. The external harness checks every element, including zero and near-zero rows.\n\nFor this short tutorial, make one small change in the current stage and\nleave compilation, correctness and timing to CRC. Read the parent source\nonce. Use the existing API patterns and avoid repeated header searches.\nWrite the requested handoff or source promptly. Never change the harness.\n\n- Math. Try replacing Rsqrt and its Newton step with\n  `AscendC::Sqrt(mean, mean, 1)` after adding epsilon. Keep the existing\n  V_S event pair, then use `const float invRms = 1.0f / mean.GetValue(0);`\n  and `AscendC::Muls(result, input, invRms, width);`. Muls takes a scalar.\n  Remove unused tensors. This variant is buildable on CANN 9.2.0.\n- Dataflow. Try prefetching the next input row using a two-slot input queue.\n  Keep the shared gamma resident. Check first and last rows and UB usage.\n- Tiling. Try assigning each block a balanced contiguous row range instead\n  of a strided loop. Cover every row once including uneven partitions.\n\nThese are hypotheses. Use the accepted parent and measure each change.",
+  "target_score": 90,
+  "max_candidates": 4,
+  "max_cycles": 12,
+  "cases": [
+    {
+      "case_id": "fp32-1x4096",
+      "input_shape": [
+        [
+          1,
+          4096
+        ],
+        [
+          4096
+        ]
+      ],
+      "dtype": [
+        "float32",
+        "float32"
+      ],
+      "attrs": {
+        "epsilon": 1e-05
+      },
+      "baseline_us": 8.97395015,
+      "target_us": 3.1408825525
+    },
+    {
+      "case_id": "fp32-13x776",
+      "input_shape": [
+        [
+          13,
+          776
+        ],
+        [
+          776
+        ]
+      ],
+      "dtype": [
+        "float32",
+        "float32"
+      ],
+      "attrs": {
+        "epsilon": 1e-06
+      },
+      "baseline_us": 9.25104022,
+      "target_us": 3.237864077
+    },
+    {
+      "case_id": "fp32-17x1024",
+      "input_shape": [
+        [
+          17,
+          1024
+        ],
+        [
+          1024
+        ]
+      ],
+      "dtype": [
+        "float32",
+        "float32"
+      ],
+      "attrs": {
+        "epsilon": 1e-05
+      },
+      "baseline_us": 9.33072984,
+      "target_us": 3.265755444
+    },
+    {
+      "case_id": "fp32-64x4096",
+      "input_shape": [
+        [
+          64,
+          4096
+        ],
+        [
+          4096
+        ]
+      ],
+      "dtype": [
+        "float32",
+        "float32"
+      ],
+      "attrs": {
+        "epsilon": 1e-05
+      },
+      "baseline_us": 16.4591205,
+      "target_us": 5.760692175
+    }
+  ]
+}

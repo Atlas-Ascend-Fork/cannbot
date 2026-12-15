@@ -1,0 +1,219 @@
+{
+  "inputs": {
+    "campaign_sha256": "18c41cff817abde451fa6a37912c14d30c8cbcc5c6434f8cd149865085929f76",
+    "reference_sha256": "34de6ab7991fa90ef057ef510e07f919edb68a5035086f06523e26f461436d0f",
+    "profile_sha256": "68cdc12e4a006e6bc9135b2ef9998b36ee5895221e80076466717d2eea4a7675",
+    "ideas_sha256": "db1a609b94a7074acedd2bf7512687b08b6f8c2f8b0b5eced67620ffe77e0f30",
+    "baseline_sha256": "b42f35ddc8883c1b5577c599d5767fe2e16ac3b869fb9443a03fd94f9f1de6db",
+    "engine_sha256": "83e50175e73d0bec0c10ea34ccb77fc04f2060bb451ceb250c281779e5a05f67",
+    "config": {
+      "max_cycles": 3,
+      "max_codex_tokens": 1000000,
+      "planned_role_tokens": {
+        "contract": 100000,
+        "explore": 100000,
+        "implement": 200000
+      },
+      "ideas_per_stage": {
+        "math": 1,
+        "dataflow": 1,
+        "tiling": 1
+      },
+      "convergence_cycles": 0,
+      "selection_policy": "model_only",
+      "calibrate_from_reports": false,
+      "ub_capacity_fraction": 0.8,
+      "min_score_improvement": 0.05,
+      "improvement_repeats": 1,
+      "require_realization": true,
+      "stage_mode": "isolated",
+      "restrict_stage_changes": false,
+      "max_implementation_repairs": 1,
+      "device_profile_cases": 0,
+      "device_profile_timeout_s": 30,
+      "measurement_scenarios": 0,
+      "measurement_timeout_s": 15,
+      "architecture_on_plateau": false,
+      "profiled_alternative": null,
+      "residual_model": null,
+      "pointwise_model": null,
+      "matmul_model": null,
+      "cost_model": "crc",
+      "code_first": true
+    },
+    "agent_backend": {
+      "provider": "opencode",
+      "executable": "opencode",
+      "model": null
+    }
+  },
+  "baseline": {
+    "submission": {
+      "seq": 1,
+      "sha256": "b42f35ddc8883c1b5577c599d5767fe2e16ac3b869fb9443a03fd94f9f1de6db"
+    }
+  },
+  "cycles": [
+    {
+      "parent": "ca813f0085f74b798644110fde9a36ca",
+      "architecture": false,
+      "stages": [
+        "math"
+      ],
+      "stage_status": {
+        "math": "code_first_selected"
+      },
+      "submission": {
+        "seq": 2,
+        "sha256": "af9794e567567f32ed91edf137513c309461d226658e6cf771aa6cdc2355ad34"
+      },
+      "candidate": "de347d5fccac4ca195bce5195bbfb986",
+      "contract": "/tmp/rsi-e2e.25gSsStR/guided/crc-campaign/optimization/cycle-1/crc-selected-contract.json",
+      "contract_sha256": "5340a61e2821c3862c564336433254e591f2a2e4993c6c371bcbd533dd051403",
+      "candidate_state": "succeeded",
+      "official_score": 66.55570367180337,
+      "confirmation": {
+        "parent_start": 1,
+        "candidate_start": 1,
+        "required_reports": 2
+      },
+      "acceptance": {
+        "status": "unconfirmed_improvement",
+        "scores": {
+          "parent": [
+            66.4438617185421,
+            67.35841284329612
+          ],
+          "candidate": [
+            66.67250775643456,
+            66.55570367180337
+          ]
+        },
+        "conservative_gain": -0.8027091714927508,
+        "minimum_gain": 0.05
+      },
+      "improved": false
+    },
+    {
+      "parent": "ca813f0085f74b798644110fde9a36ca",
+      "architecture": false,
+      "stages": [
+        "dataflow"
+      ],
+      "stage_status": {
+        "dataflow": "code_first_selected"
+      },
+      "submission": {
+        "seq": 3,
+        "sha256": "a60b331a38e80124b6d10e80d66694bb71a40081285a1c79827ffcb59e4a6d82"
+      },
+      "candidate": "0d63ad66cc8d4bcf8ba46880eebdb371",
+      "contract": "/tmp/rsi-e2e.25gSsStR/guided/crc-campaign/optimization/cycle-2/crc-selected-contract.json",
+      "contract_sha256": "7135edc264804eb7a0404d79bcfa797f56fce5d9b87cf3977f052826e178dcaf",
+      "candidate_state": "succeeded",
+      "official_score": 67.16155942073114,
+      "acceptance": {
+        "status": "not_improved"
+      },
+      "improved": false
+    },
+    {
+      "parent": "ca813f0085f74b798644110fde9a36ca",
+      "architecture": false,
+      "stages": [
+        "tiling"
+      ],
+      "stage_status": {
+        "tiling": "code_first_selected"
+      },
+      "submission": {
+        "seq": 4,
+        "sha256": "dc7a06cf7cf00ac2fe04563c33233529668995b4b8d199c32c5610f0ed852a40"
+      },
+      "candidate": "f88210939e5a44c39038933ff0c783a6",
+      "contract": "/tmp/rsi-e2e.25gSsStR/guided/crc-campaign/optimization/cycle-3/crc-selected-contract.json",
+      "contract_sha256": "f3c0eb1ddcb1478f10e58db2b99d39327b772ade46d5bca16c78ede9b7a85d2e",
+      "candidate_state": "succeeded",
+      "official_score": 66.32841562699846,
+      "acceptance": {
+        "status": "not_improved"
+      },
+      "improved": false
+    }
+  ],
+  "roles": [
+    {
+      "name": "explore",
+      "workspace": "/tmp/rsi-e2e.25gSsStR/guided/crc-campaign/optimization/cycle-1/math",
+      "planned_tokens": 100000,
+      "logdir": "/tmp/rsi-e2e.25gSsStR/guided/crc-campaign/commands/e74cd063ebaa45aab41d4ac8063992d6",
+      "usage": {
+        "input_tokens": 97965,
+        "output_tokens": 6897,
+        "cached_input_tokens": 81792
+      },
+      "completed": true
+    },
+    {
+      "name": "implement",
+      "workspace": "/tmp/rsi-e2e.25gSsStR/guided/crc-campaign/optimization/cycle-1/source",
+      "planned_tokens": 200000,
+      "logdir": "/tmp/rsi-e2e.25gSsStR/guided/crc-campaign/commands/a1d8b0d9ec7b4b11b95f60ece5e61e2d",
+      "usage": {
+        "input_tokens": 93568,
+        "output_tokens": 1978,
+        "cached_input_tokens": 78848
+      },
+      "completed": true
+    },
+    {
+      "name": "explore",
+      "workspace": "/tmp/rsi-e2e.25gSsStR/guided/crc-campaign/optimization/cycle-2/dataflow",
+      "planned_tokens": 100000,
+      "logdir": "/tmp/rsi-e2e.25gSsStR/guided/crc-campaign/commands/75b6031962eb47959aed9eac780648bc",
+      "usage": {
+        "input_tokens": 72552,
+        "output_tokens": 3738,
+        "cached_input_tokens": 60160
+      },
+      "completed": true
+    },
+    {
+      "name": "implement",
+      "workspace": "/tmp/rsi-e2e.25gSsStR/guided/crc-campaign/optimization/cycle-2/source",
+      "planned_tokens": 200000,
+      "logdir": "/tmp/rsi-e2e.25gSsStR/guided/crc-campaign/commands/aa04d7aef7ee42eaa99ba01644ba2329",
+      "usage": {
+        "input_tokens": 112763,
+        "output_tokens": 11737,
+        "cached_input_tokens": 79416
+      },
+      "completed": true
+    },
+    {
+      "name": "explore",
+      "workspace": "/tmp/rsi-e2e.25gSsStR/guided/crc-campaign/optimization/cycle-3/tiling",
+      "planned_tokens": 100000,
+      "logdir": "/tmp/rsi-e2e.25gSsStR/guided/crc-campaign/commands/08edb8a5503b41be8a213252b3cc6795",
+      "usage": {
+        "input_tokens": 174924,
+        "output_tokens": 8682,
+        "cached_input_tokens": 150016
+      },
+      "completed": true
+    },
+    {
+      "name": "implement",
+      "workspace": "/tmp/rsi-e2e.25gSsStR/guided/crc-campaign/optimization/cycle-3/source",
+      "planned_tokens": 200000,
+      "logdir": "/tmp/rsi-e2e.25gSsStR/guided/crc-campaign/commands/312e23edc0b34c9faf2d30b26af9c7b6",
+      "usage": {
+        "input_tokens": 95897,
+        "output_tokens": 3241,
+        "cached_input_tokens": 82560
+      },
+      "completed": true
+    }
+  ],
+  "tokens": 683942
+}

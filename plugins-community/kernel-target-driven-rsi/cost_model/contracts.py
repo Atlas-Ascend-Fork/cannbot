@@ -20,14 +20,16 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from cost_model.bench import read_cases
-from cost_model.cli import add_pointwise_options, pointwise_option, read_plan_case
+from cost_model.cli import (
+    add_pointwise_options, add_projection_options, plan_profile, pointwise_option, read_plan_case,
+)
 from cost_model.cli_output import write_json_line
 from cost_model.evaluate import CostModel, Evaluation, PlanCostModel
 from cost_model.plan import GraphPlan, OperatorPlan
-from cost_model.profile import Profile, digest, file_digest
+from cost_model.profile import digest, file_digest
 from cost_model.residual import ResidualModel
 from cost_model.residual import features as residual_features
-from cost_model.standalone import case_definitions, score_anchors_ns
+from cost_model.standalone import case_definitions, score_anchors_ns, validate_projection_platform
 
 SCHEMA = "crc-idea-contracts-v1"
 SELECTED_SCHEMA = "crc-selected-idea-contract-v1"
@@ -43,12 +45,17 @@ class Campaign:
     task_hashes: dict[str, str]
     cases_path: Path
     score_anchors_ns: dict[str, tuple[float, float]] | None = None
+    projection_310p3_platform: Path | None = None
 
 
 def _read_inline_campaign(cases_path, data, config, campaign_path):
     if cases_path is not None:
         raise ValueError("standalone campaigns define cases inline")
     indexed = case_definitions(data["cases"])
+    platform = data.get("projection_310p3_platform")
+    validate_projection_platform(platform, data["soc"], data.get("dsl", "ascend-c"))
+    if platform is not None:
+        platform = (campaign_path.resolve().parent / platform).resolve()
     identity = {
         key: data[key]
         for key in ("operator", "soc", "cann_version", "evaluation_backend")
@@ -68,6 +75,7 @@ def _read_inline_campaign(cases_path, data, config, campaign_path):
         {"adapter": data["adapter_sha256"]},
         campaign_path,
         score_anchors_ns(data["cases"]),
+        platform,
     )
 
 
@@ -558,6 +566,7 @@ def _contract_arguments():
     parser.add_argument("--profile", type=Path, required=True)
     parser.add_argument("--residual-model", type=Path)
     add_pointwise_options(parser)
+    add_projection_options(parser)
     parser.add_argument(
         "--model-only",
         action="store_true",
@@ -572,14 +581,43 @@ def _contract_arguments():
     return parser, args
 
 
+def _check_output_path(args, campaign, projection):
+    inputs = (args.campaign, args.contracts, args.profile, campaign.cases_path)
+    if projection is not None:
+        platform = args.project_to_310p3 or campaign.projection_310p3_platform
+        inputs += tuple(
+            platform / f"{projection[name]}.ini"
+            for name in ("source_soc", "target_soc")
+        )
+        if args.project_to_310p3 is None:
+            from cost_model.projection import WARM_DMA_SERVICE
+
+            inputs += (WARM_DMA_SERVICE,)
+        elif args.projection_dma_service is not None:
+            inputs += (args.projection_dma_service,)
+    if args.residual_model:
+        inputs += (args.residual_model,)
+    if args.pointwise_model:
+        inputs += (args.pointwise_model,)
+    output = args.selected_contract_out
+    if output.resolve() in {path.resolve() for path in inputs}:
+        raise ValueError(
+            "selected contract output must differ from input paths"
+        )
+
+
 def main():
     parser, args = _contract_arguments()
     try:
         campaign = read_campaign(args.campaign, args.cases)
         docs = json.loads(args.contracts.read_text(encoding="utf-8"))
         contracts = parse_contracts(docs, campaign)
+        profile, projection = plan_profile(
+            args, (contracts.reference, *contracts.ideas),
+            campaign_platform=campaign.projection_310p3_platform,
+        )
         model = CostModel(
-            Profile.load(args.profile),
+            profile,
             residual_model=ResidualModel.load(args.residual_model),
             pointwise_model=pointwise_option(args),
         )
@@ -590,24 +628,17 @@ def main():
             score_anchors=campaign.score_anchors_ns,
         )
         if args.selected_contract_out is not None:
-            inputs = (args.campaign, args.contracts, args.profile, campaign.cases_path)
-            if args.residual_model:
-                inputs += (args.residual_model,)
-            if args.pointwise_model:
-                inputs += (args.pointwise_model,)
-            output = args.selected_contract_out
-            if output.resolve() in {path.resolve() for path in inputs}:
-                raise ValueError(
-                    "selected contract output must differ from input paths"
-                )
-            write_selected_contract(
-                output, selected_contract(campaign, contracts, result)
-            )
+            _check_output_path(args, campaign, projection)
+            selected = selected_contract(campaign, contracts, result)
+            if projection is not None:
+                selected["selection"]["projection"] = projection
+            write_selected_contract(args.selected_contract_out, selected)
     except (ValueError, KeyError, OSError, TypeError, csv.Error) as exc:
         parser.exit(2, f"contract evaluation failed: {exc}\n")
-    write_json_line(
-        asdict(result), sys.stdout, indent=2, ensure_ascii=False, allow_nan=False
-    )
+    document = asdict(result)
+    if projection is not None:
+        document["projection"] = projection
+    write_json_line(document, sys.stdout, indent=2, ensure_ascii=False, allow_nan=False)
 
 
 if __name__ == "__main__":

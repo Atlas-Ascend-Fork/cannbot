@@ -678,6 +678,60 @@ def _plan_alternatives(case):
     return items
 
 
+def test_undefined_prediction_uses_latency_only_for_selection(run_inputs):
+    from campaign_foundation.staged_plans import rank_stage
+    from cost_model.scoring import official_score
+
+    optimization = StagedOptimization(*run_inputs)
+    reference = optimization.reference
+    case = reference.cases[0]
+    ideas = _plan_alternatives(case)[:1]
+
+    def rank(anchors):
+        return rank_stage(
+            "tiling", ideas, 2, reference, optimization.identity, optimization.model,
+            model_only=True, scales=None, ub_capacity_fraction=0.8, score_anchors=anchors,
+        )
+
+    normal = {c.name: (200, 100) for c in reference.cases}
+    evidence, selected = rank(normal)
+    assert "latency_fallback" not in evidence
+    assert selected["selection"]["predicted_official_score"] is not None
+    timing = selected["selection"]["predictions"][0]["device_time_ns"]
+    anchors = {**normal, case.name: (timing * 3, timing * 2)}
+    assert official_score({case.name: timing}, {case.name: anchors[case.name]}) is None
+    evidence, selected = rank(anchors)
+    assert evidence["latency_fallback"]["variants"] == ["long"]
+    assert evidence["evaluation"]["evaluation"]["ranking_metric"] == "latency"
+    assert selected["idea"]["id"] == "long"
+    assert selected["selection"]["predicted_official_score"] is None
+    assert evidence["measurement_requests"] == []
+
+    ideas.append(dict(ideas[0], id="missing", cases=[asdict(replace(case, tile_elements=32))]))
+    evidence, selected = rank(anchors)
+    assert selected is None
+    assert evidence["status"] == "incomplete_coverage"
+    assert "latency_fallback" not in evidence
+    assert evidence["measurement_requests"]
+
+
+def test_ascend_compile_notes_apply_to_910_cann_90_implementation_only(run_inputs):
+    from campaign_foundation.execution import _role_prompt
+
+    campaign = run_inputs.campaign
+    work = campaign.root
+    assert "DataCopyPad" not in _role_prompt(campaign, "implement", work)
+    campaign.config = replace(campaign.config, cann_version="9.0.0")
+    for extra in ("Selected CostModel contract", "Repair the implementation"):
+        prompt = _role_prompt(campaign, "implement", work, extra)
+        assert "q.template AllocTensor<T>()" in prompt
+        assert "q.EnQue(t)" in prompt and "q.template EnQue" not in prompt
+        assert "DataCopyPad(global, local, params)" in prompt
+    assert "DataCopyPad" not in _role_prompt(campaign, "contract", work)
+    campaign.config = replace(campaign.config, soc="Ascend310P3")
+    assert "DataCopyPad" not in _role_prompt(campaign, "implement", work)
+
+
 def test_measurement_policy_exports_unmeasured_plans_even_if_renamed(run_inputs):
     from campaign_foundation.staged_plans import (
         plan_fingerprint,

@@ -314,8 +314,8 @@ def _should_retry_architecture(optimization, trial):
     )
 
 
-def _supported_stage_config(config, soc, dsl):
-    if not full_support(soc, dsl):
+def _supported_stage_config(config, soc, dsl, projection_310p3_platform=None):
+    if not full_support(soc, dsl, projection_310p3_platform):
         # One measured candidate per cycle, rotating through exploration stages.
         config = replace(
             config,
@@ -365,7 +365,8 @@ class StagedOptimization:
     ):
         self.campaign = campaign
         self.dsl = getattr(campaign.config, "dsl", "ascend-c")
-        config = _supported_stage_config(config, campaign.config.soc, self.dsl)
+        self.platform_310p3 = getattr(campaign.config, "projection_310p3_platform", None)
+        config = _supported_stage_config(config, campaign.config.soc, self.dsl, self.platform_310p3)
         self.config = config
         self.standalone = isinstance(campaign.config, StandaloneConfig)
         self.source_operator = None if self.standalone else campaign.config.operator
@@ -390,26 +391,14 @@ class StagedOptimization:
         self.explicit_plan = any(
             isinstance(case, CasePlan) for case in self.reference.cases
         )
-        self._verify_baseline_source(baseline_source, reference_file)
+        self.reference_hashes = self._verify_baseline_source(
+            baseline_source, reference_file
+        )
         self.root = campaign.root / "optimization"
         self.state_path = self.root / "state.json"
         self.state = None
         self.result_path = campaign.root / "optimization-result.json"
-        self.inputs = {
-            "campaign_sha256": self.identity.config_sha256,
-            "reference_sha256": file_digest(reference_file),
-            "profile_sha256": file_digest(profile_file),
-            "ideas_sha256": _digest(IDEAS),
-            "baseline_sha256": _digest(self.baseline_source),
-            "engine_sha256": _engine_digest(),
-            "config": asdict(config),
-        }
-        for name, path in self.backend.calibration_files.items():
-            self.inputs[f"{name}_sha256"] = file_digest(path)
-        if self.profiled_alternative:
-            self.inputs["profiled_alternative"] = self.profiled_alternative.pins
-        elif campaign.agent_backend:
-            self.inputs["agent_backend"] = asdict(campaign.agent_backend)
+        self._pin_inputs(campaign, reference_file, profile_file)
 
     @staticmethod
     def _coverage_blocked(trial):
@@ -463,6 +452,8 @@ class StagedOptimization:
         document = self._winner_document(winner, reason)
         if self.standalone:
             document["evaluation_backend"] = "standalone"
+        if self.platform_310p3:
+            document["projection_310p3"] = self.projection_310p3
         # The final measurement can belong to a rejected source. Leave the
         # host running the accepted snapshot before announcing success.
         if not self.campaign.restore_install(
@@ -475,6 +466,25 @@ class StagedOptimization:
         write_selected_contract(self.result_path, document)
         self.campaign.write_status()
         return document
+
+    def _pin_inputs(self, campaign, reference_file, profile_file):
+        self.inputs = {
+            "campaign_sha256": self.identity.config_sha256,
+            "reference_sha256": file_digest(reference_file),
+            "profile_sha256": file_digest(profile_file),
+            "ideas_sha256": _digest(IDEAS),
+            "baseline_sha256": _digest(self.baseline_source),
+            "engine_sha256": _engine_digest(),
+            "config": asdict(self.config),
+        }
+        for name, path in self.backend.calibration_files.items():
+            self.inputs[f"{name}_sha256"] = file_digest(path)
+        if self.platform_310p3:
+            self.inputs["projection_310p3"] = self.projection_310p3
+        if self.profiled_alternative:
+            self.inputs["profiled_alternative"] = self.profiled_alternative.pins
+        elif campaign.agent_backend:
+            self.inputs["agent_backend"] = asdict(campaign.agent_backend)
 
     def _save(self):
         write_selected_contract(self.state_path, self.state)
@@ -702,7 +712,7 @@ class StagedOptimization:
 
     def _measure_missing(self, folder, requests):
         limit = self.config.measurement_scenarios
-        if not limit or "measurement_recovery" in self.state:
+        if self.platform_310p3 or not limit or "measurement_recovery" in self.state:
             return False
         eligible = []
         for request in requests:
@@ -1031,6 +1041,12 @@ class StagedOptimization:
         self.identity = read_campaign(campaign_file)
         self.reference = read_reference(_read_json(reference_file), self.identity)
         self.base_profile = Profile.load(profile_file)
+        if self.platform_310p3:
+            from cost_model.projection import project_310p3_campaign
+
+            self.base_profile, self.projection_310p3 = project_310p3_campaign(
+                self.base_profile, Path(self.platform_310p3), (self.reference,),
+            )
         self.model, self.ub_budget, self.backend = prepare_stage_model(
             self.base_profile, config
         )
@@ -1044,17 +1060,23 @@ class StagedOptimization:
         # Prepared references bind the modeled implementation to its build inputs.
         # Fail before compiling or launching agents if a stale source is supplied.
         bound = _read_json(reference_file).get("source", {}).get("files_sha256", {})
-        if (self.explicit_plan or self.standalone) and not source_hashes(
+        require_pins = self.explicit_plan or self.standalone
+        if not require_pins and not bound:
+            return {}
+        inventory = source_hashes(
             self.baseline_source, self.source_operator, dsl=self.dsl
-        ).keys() <= bound.keys():
+        )
+        if require_pins and not inventory.keys() <= bound.keys():
             raise ValueError("the baseline plan must bind all operator source hashes")
         for relative, expected in bound.items():
             path = (self.baseline_source / relative).resolve(strict=True)
-            if (
-                not path.is_relative_to(self.baseline_source)
-                or file_digest(path) != expected
-            ):
+            if not path.is_relative_to(self.baseline_source):
                 raise ValueError(f"reference baseline source mismatch: {relative}")
+            actual = inventory[relative] if relative in inventory else file_digest(path)
+            if actual != expected:
+                raise ValueError(f"reference baseline source mismatch: {relative}")
+        # Only inherit verified computational inputs, never unrelated build pins.
+        return {name: bound[name] for name in inventory if name in bound}
 
     def _winner_document(self, winner, reason):
         trial = next(
@@ -1300,6 +1322,7 @@ class StagedOptimization:
                 file_digest(contract_path),
                 self.model,
                 self.identity,
+                reference_hashes=self.reference_hashes,
             )
 
     def _repair_trial_implementation(self, folder, repairs, source, contract_path, exc):
@@ -1487,6 +1510,14 @@ class StagedOptimization:
             ],
             "reference": [asdict(case) for case in current.cases],
         }
+        if self.platform_310p3:
+            elements = self.projection_310p3["dma_service"]["transfer_bytes"] // 4
+            stage_input["projection_scope"] = (
+                f"Use explicit single-core Vector phases and contiguous FP32 GM/UB transfers of {elements} elements. "
+                "Use the vector primitives and flag pairs in profile_coverage. Keep the kernel and compiler "
+                "target on Ascend310P3. Independent input/output queues can use one or two slots. "
+                "Return an empty ideas list if this stage has no feasible change inside the projection scope."
+            )
         return stage_input
 
     def _stage_confirmation(self, confirmation, parent, candidate):
@@ -1598,8 +1629,9 @@ class StagedOptimization:
     def _explore_stage(self, stage_input, reference, measured_ns, folder):
         if self.explicit_plan:
             stage_input["allowed_changed_fields"].append("phases")
+            phase_types = "Vector" if self.platform_310p3 else "Vector or Cube"
             stage_input["guidance"] += (
-                " For explicit plans, describe each Vector or Cube phase and its groups, "
+                f" For explicit plans, describe each {phase_types} phase and its groups, "
                 "allocations and ordered steps. Preserve case weights and benchmark semantics. "
                 "Restricted explicit tiling changes only group cores or tiles_per_core. "
                 "Restricted explicit dataflow changes only group slots."
@@ -1625,6 +1657,7 @@ class StagedOptimization:
             "profile_ub_bytes": self.ub_budget["profile_ub_bytes"],
             "restrict_stage_changes": restrict_scope,
             "measured_plans": measured_plans,
+            "projection": getattr(self, "projection_310p3", None),
         }
 
 
@@ -1645,6 +1678,8 @@ def _eligible_candidates(passing, result, campaign, row):
         if file_digest(state_path) != result.get("optimization_state_sha256"):
             raise ValueError("published optimization state hash differs")
         state = _read_json(state_path)
+        if "projection_310p3" in result and result["projection_310p3"] != state["inputs"].get("projection_310p3"):
+            raise ValueError("published 310P3 projection differs from optimization state")
         calibration = state["baseline"].get("calibration")
         if result.get("baseline_calibration") != calibration or (
             calibration

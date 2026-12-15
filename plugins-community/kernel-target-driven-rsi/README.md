@@ -15,24 +15,20 @@ The controller sends the final `crc-selected-idea-contract-v1` to the implementa
 
 ## Install and run
 
+For a complete CannBot run on Ascend310P3, start with the
+[RMSNorm walkthrough](examples/ascend310p3/rms_norm/e2e/README.md).
+One command installs the plugin in a fresh project, measures the baseline,
+submits a prompt to OpenCode and verifies the published kernel and report.
+
 For an operator with its own build and test harness, use a standalone campaign.
 Supply a project evaluator and your cases to the same optimization runner.
 See the [standalone operator guide](docs/standalone.md).
+For Ascend310P3, the guide covers donor profiling, warm projected ranking,
+and code-first exploration. See the [example campaigns](examples/README.md)
+for complete sample inputs and launch commands.
 
-For a controlled Exp run, select `workflows/exp-smoke.yaml` as the harness
-workflow. Its `optimization` node calls CRC directly; it does not route through
-the stock `ops-direct-invoke` performance task. The same controller can build an
-ACLNN source tree or a direct-launch CANN Bench wheel from an existing baseline.
-
-`scripts/prepare_exp_smoke.py --campaign <campaign.json> --scaffold <ACLNN-Exp-source>
---output <new-baseline> --reference <new-reference.json>` prepares a fresh
-single-slot, 4096-element Exp baseline with whole-tile core partitioning and
-rollback DMA tails, together with matching GraphPlans for the pinned task.
-The scaffold supplies the existing Exp API, registration and build files;
-the helper replaces the kernel and host partition. The reference binds those
-files by hash and the controller checks them before execution. Use fresh output
-paths, a profile covering the plans, and a local optimization config to bound
-the cycles and role token budget. Preserve the full official case set.
+CANN Bench campaigns can use an ACLNN source tree or a direct-launch wheel
+from an existing baseline.
 
 Install into a project from the CannBot checkout. Set `provider` to `codex`, `claude`, or `opencode`.
 
@@ -115,6 +111,8 @@ To register your own evaluator, follow the [custom cost model integration guide]
 
 Set `selection_policy` to `measurement` to spend the campaign budget on fully priced candidates in the measurement queue. This policy alternates predicted performance and uncertainty among contenders and skips plans already measured under another name. Read the calibration and measurement section of the [CostModel guide](docs/cost_model/README.md).
 
+If every feasible plan has complete timings but a predicted official score has a nonpositive denominator, the controller compares the whole stage by weighted mean latency. It records the affected plans under `latency_fallback` in `ranking.json`. This changes which plan goes to measurement. Official report validation and the score required for promotion stay the same. Missing timings still trigger coverage recovery.
+
 The default `model_only` policy admits a unique, fully compared modeled winner for CANN Bench evaluation even when the model reports uncertain ranking. Set `selection_policy` to `calibrated` to require CostModel's ranked status. Per-stage `ranking.json` records missing primitive `measurement_requests`. The bundled config allows one CPU msKPP recovery per run, limited to `measurement_scenarios: 4` and a simulator timeout budget of `measurement_timeout_s: 15`. The controller checkpoints the supplemental profile and reranks the same ideas when it obtains usable timings. Uncovered proposals have status `incomplete_coverage` and coverage-blocked cycles do not advance convergence. Set `measurement_scenarios: 0` to use only the supplied profile. For a larger grid use `cost_model.initialize --campaign ... --contracts ... --cache <cache-root> --mskpp-sync` with the stage's contracts bundle. Imported exact-device measurements can use `--calibration`. msKPP family estimates remain labeled uncertain.
 
 Profile initialization defaults to four isolated simulator processes, a 30-second limit per process, and a 300-second overall simulation/lock budget. Adjust these with `--workers`, `--scenario-timeout`, and `--timeout`. Progress goes to stderr; the final JSON stays on stdout. Successful primitives are checkpointed immediately and reused across grids with the same device, simulator and schema identity. Interrupted or incomplete grids retry missing measurements automatically. `--refresh` forces remeasurement. Timeouts produce explicit coverage gaps, never invented timing values.
@@ -127,7 +125,15 @@ The bundled optimization and search budgets are 10,000,000 agent tokens. Planned
 
 `ub_capacity_fraction` is applied once to the profile capacity and aligned down. Prompts and contracts identify the resulting usable limit explicitly. Do not apply that fraction again in generated host code. Exp references with fixed input/output queues and FP32 scratch must use `buffer_policy: "exp_fixed"` and the concrete `fp32_scratch_buffers` count (two for half/BF16). Fixed storage is reserved for the full configured tile, including on short tensors. `graph_liveness` is appropriate only when the source implements that allocation reuse.
 
-By default `require_realization` is true. The implementation role must emit `implementation.json` with schema `crc-implementation-realization-v1`, the selected contract SHA256, the actual complete `plan`, hashes of every computational C/C++ source file, and one `cases` entry per case. Each entry enumerates all reserved buffers (`name`, `dtype`, `elements`, `slots`) and executable-line `source_checks` (`kind`, `path`, `contains`) for graph, tiling, allocation and synchronization. Each `contains` value must be a single executable-line substring with no newline characters; split multiline blocks into separate checks. Exp fixed buffers are named `input`, `output`, `scratch0` and, when present, `scratch1`. The controller rejects plan/resource mismatches, stale hashes and comment-only evidence before submission. On validation failure it requests at most `max_implementation_repairs` repairs (default one), providing the validator error and retaining the selected plan. Repairs use the normal implementation token reservation and accounting; set the limit to zero to reject immediately. A repair must pass the full validation before submission. This is a structural handoff check; device profiling is still required to establish realized overlap. Setting `require_realization: false` explicitly opts out for older adapters.
+For plan-based runs, `require_realization` defaults to true. The implementation role writes `implementation.json` with schema `crc-implementation-realization-v1`, the selected contract SHA256, the complete realized `plan`, a `files_sha256` map and one `cases` entry per case.
+
+Include every new or changed computational source file, including edits inherited from earlier cycles. You can omit a file only if its current hash matches a verified hash in the original reference. Without reference hashes, supply the full inventory. The controller checks the combined manifest against the files on disk.
+
+Each case lists all reserved buffers (`name`, `dtype`, `elements`, `slots`). Explicit plans also require `space` and zero-based `phase` and `group` indices. The aliases `phase_index` and `group_index` are accepted if they agree with any corresponding short names. Exp fixed buffers are named `input`, `output`, `scratch0` and, when present, `scratch1`.
+
+Provide executable-line `source_checks` (`kind`, `path`, `contains`) for graph, tiling, allocation and synchronization. Each `contains` value must be a substring of one executable line. Split multiline blocks into separate checks. The controller rejects plan or resource mismatches, stale hashes and comment-only evidence before submission. Device profiling is still required to establish realized overlap.
+
+On validation failure the controller requests at most `max_implementation_repairs` repairs (default one). Each repair receives the error, keeps the selected plan, uses the ordinary implementation token budget and must pass full validation. Set the limit to zero to reject immediately. Older adapters can opt out with `require_realization: false`.
 
 The bundled configuration uses `improvement_repeats: 1` and `min_score_improvement: 0.05`. For each apparent improvement, both parent and candidate are re-evaluated; the lowest candidate score must exceed the highest parent score by more than 0.05 points. Insufficient confirmation budget retains the parent. This conservative finite-repeat rule is not a statistical significance test. Allow at least `1 + cycles * (1 + 2 * improvement_repeats)` evaluations, plus target confirmation/recovery headroom, and `1 + cycles` candidate slots. The two budgets are separate. `stage_mode: "isolated"` rotates one stage per cycle for attributable experiments; combined mode remains available. Use at least three cycles to explore all stages in isolated mode.
 

@@ -203,10 +203,12 @@ class StandaloneConfig:
     adapter_sha256: str
     codex_model: str | None = None
     dsl: str = "ascend-c"
+    projection_310p3_platform: str | None = None
 
     def __post_init__(self):
-        from cost_model.standalone import case_definitions
+        from cost_model.standalone import case_definitions, validate_projection_platform
 
+        validate_projection_platform(self.projection_310p3_platform, self.soc, self.dsl)
         if not all(_identity_fields(self)):
             raise ValueError(
                 "standalone campaign identity and description must be nonempty strings"
@@ -234,19 +236,13 @@ def load_optimization_campaign(path):
     if data.get("evaluation_backend") == "standalone":
         del data["evaluation_backend"]
         data["adapter"] = str((path.resolve().parent / data["adapter"]).resolve())
+        platform = data.get("projection_310p3_platform")
+        if isinstance(platform, str) and platform.strip():
+            data["projection_310p3_platform"] = str((path.resolve().parent / platform).resolve())
         return StandaloneConfig(**data)
     return CampaignConfig.from_dict(data)
 
 
-def full_support(soc: str, dsl: str) -> bool:
-    """Whether the full CostModel + primitive-plan path supports a target.
-
-    Only Ascend C kernels on an Ascend 910 SoC support both the primitive
-    execution plan and the CostModel (msKPP + bundled calibrations). Any other
-    target (310P, other hardware, Triton/PyTorch DSL, ...) skips both: the agent
-    writes source directly and the runner measures on-device performance.
-
-    This is the single place to extend when a new primitive vocabulary or cost
-    model makes another target fully supported.
-    """
-    return dsl == "ascend-c" and "910" in soc
+def full_support(soc: str, dsl: str, projection_310p3_platform=None) -> bool:
+    """Use plan-based roles for native 910 or an explicitly projected 310P3 campaign."""
+    return dsl == "ascend-c" and ("910" in soc or (soc == "Ascend310P3" and bool(projection_310p3_platform)))

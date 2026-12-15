@@ -37,6 +37,7 @@ class Tile:
     actions: tuple[Action, ...]
     ub_bytes: int
     local_bytes: dict[str, int] | None = None
+    independent_io_queues: bool = False
 
     @cached_property
     def entry_pipes(self):

@@ -15,11 +15,11 @@ The user may supply complete campaign inputs, or only a minimal request. Resolve
 - **Complete input** — the user provides the campaign JSON, adapter, reference, profile, and baseline source. Use them as-is.
 - **Minimal input** — the user provides only an operator name and a baseline source path. Complete the rest yourself:
 
-  1. Read the baseline source to learn its build system, operator interface, and representative case shapes.
-  2. Write the standalone adapter (`build` / `install` / `evaluate`) for that operator per `docs/standalone.md`; reuse a bundled example adapter when the operator matches it.
-  3. Generate the campaign JSON with the kernel DSL for standalone projects, the operator name, auto-detected SoC / CANN version / device, and default cases with timing anchors.
-  4. Seal the reference with `scripts/prepare_reference.py`. Supply `--plan` for Ascend C on Ascend 910. Other targets can omit it.
-  5. Generate the device profile with `python -m cost_model.initialize` (`--mskpp-sync` for Ascend C on Ascend 910, `--device-only` for other targets).
+  1. Read the supplied baseline and project tests to identify the build system, operator interface, and representative cases.
+  2. Use the project's build and correctness checks to prepare a standalone adapter (`build` / `install` / `evaluate`) following `docs/standalone.md`.
+  3. Generate the campaign JSON with the requested operator, kernel DSL, detected SoC / CANN version / device, and project cases. Measure baseline times with the adapter and record target times in the same scope.
+  4. Seal the reference with `scripts/prepare_reference.py`. Supply `--plan` for native Ascend C on Ascend 910 and for compatible standalone Ascend310P3 campaigns that enable `projection_310p3_platform`. Use the baseline's actual execution plan and check it against the projection constraints in `docs/standalone.md`. Code-first targets can omit the plan.
+  5. Generate the device profile with `python -m cost_model.initialize`. For projected Ascend310P3 campaigns, derive vector primitive and flag pair coverage from the execution plans and pass the original Ascend910B1 donor profile to the runner. Use a native profile for native model-driven campaigns or `--device-only` for code-first targets.
 
 - **Feedback checkpoint** — after completing any missing input, report back before running the search: list every generated file, every assumed default (SoC, device, case shapes, timing anchors), and any uncertainty in the adapter or campaign. Wait for the user's confirmation before invoking the runner.
 

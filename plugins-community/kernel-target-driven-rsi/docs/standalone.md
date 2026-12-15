@@ -2,11 +2,11 @@
 
 Start with a buildable project and an evaluator that can check correctness and measure latency for each workload. The project can use its existing directory layout and build system. Run the staged controller on Linux with the toolchain and device required by the project.
 
-Copy the [standalone campaign example](../config/campaign.standalone.example.json). Set the operator contract, device, and complete list of cases. Each case has a unique string ID, a shape and dtype per input, optional attributes, and two timing anchors in microseconds. Record a representative baseline time in `baseline_us` and a faster target in `target_us`. Measure both at the same timing scope as the evaluator. The example numbers are illustrative.
+Copy the [standalone campaign example](../config/campaign.standalone.example.json). Set the operator contract, device, and complete list of cases. Each case has a unique string ID, a shape and dtype per input, optional attributes, and two timings in microseconds. Record the measured baseline time in `baseline_us` and choose a positive `target_us` below 70% of that time. Use the same timing scope as the evaluator. The example numbers are illustrative.
 
 ## Connect the evaluator
 
-Set `adapter` to a trusted Python script, relative to the campaign JSON or absolute. Record its digest from `sha256sum evaluate_add.py` in `adapter_sha256`. Keep golden data and the correctness check outside the candidate tree. CRC calls the script with the same Python interpreter as the runner. Each stage runs in a writable copy of the candidate project, with build outputs available to subsequent stages.
+Set `adapter` to a trusted Python script, relative to the campaign JSON or absolute. Record its digest from `sha256sum /path/to/adapter.py` in `adapter_sha256`. Keep golden data and the correctness check outside the candidate tree. CRC calls the script with the same Python interpreter as the runner. Each stage runs in a writable copy of the candidate project, with build outputs available to subsequent stages.
 
 | Invocation | Responsibility |
 | --- | --- |
@@ -23,20 +23,50 @@ Set `adapter` to a trusted Python script, relative to the campaign JSON or absol
 }
 ```
 
-CRC requires every case to pass with a finite, positive duration. It computes the campaign score from the pinned anchors using the same formula for modeled and measured times. For each case with elapsed time E, baseline B and target T, the contribution is `(B - T) / (E + B - 2*T)`. The denominator must be positive. The published `official_score` field contains 50 plus 50 times the mean contribution. A time of T on every case gives 100. Standalone publications carry `evaluation_backend: "standalone"`.
+CRC requires every case to pass with a finite, positive duration. It computes the campaign score from the pinned anchors using the same formula for modeled and measured times. For each case, set B to `0.7 * baseline_us` and T to `target_us`. With elapsed time E, the contribution is `(B - T) / (E + B - 2*T)`. The denominator must be positive. The published `official_score` field contains 50 plus 50 times the mean contribution. A time of T on every case gives 100. Standalone publications carry `evaluation_backend: "standalone"`.
+
+When choosing a target, a value at or below half of B gives a positive denominator for every positive elapsed time. The bundled Ascend310P3 preparation scripts set their target ratios relative to B and record the original measured latency in `baseline_us`.
 
 The [Add evaluator](../examples/evaluate_add.py) is a working adapter for the `ops/ascendc-direct-invoke-template/references/add_custom` project in CannBot's skills checkout. It builds the CMake target `add_custom_ops`, loads the resulting library, checks the output against CPU addition and times a warmed invocation with NPU events. To use it, copy `examples/evaluate_add.py` next to the campaign and record its SHA256. The example uses PyTorch and torch_npu. For a different project, adapt the build command, invocation, golden comparison and timing scope to that operator.
 
-## Prepare, run and verify
+## Prepare an Ascend310P3 campaign
 
-Use a clean source tree without build outputs, Git metadata or symlinks. Keep the run root outside that tree. Author a reference device execution plan with the case IDs in the campaign. The [Add plan](../examples/standalone_add_plan.json) matches the example workload of 32,768 FP32 elements on eight Vector cores. To initialize its profile with msKPP, run the following command from the plugin root and use the emitted profile path.
+For a single-core FP32 Ascend C campaign on Ascend310P3, set
+`"projection_310p3_platform": "platform"` in the standalone campaign.
+The directory is relative to the campaign and must contain the CANN
+`Ascend910B1.ini` and `Ascend310P3.ini` files. Supply a sealed explicit
+baseline plan and the original 910B1 msKPP donor profile to the runner.
+CRC projects the donor using warm L2 and the bundled 16 KiB DMA service
+calibration. The reference and proposals use explicit single-core Vector phases
+on an AI Core, contiguous 4,096-element FP32 GM/UB transfers, and covered
+vector primitives and flag pairs. Match the baseline and candidate timing scope
+and keep the same device, compiler and CANN version throughout the campaign.
+The runner records the projection provenance in its rankings and publication.
+Standalone 310P3 campaigns without this setting use code-first exploration.
+
+From the plugin root, initialize the donor from the project's execution plan.
+Use a plan bundle that also covers any anticipated proposal primitives and
+flag pairs. For an existing contracts bundle, replace `--plan` with
+`--campaign /path/to/campaign.json --contracts /path/to/contracts.json`.
+Pass the emitted `profile` path to the runner. Prepare the donor before
+starting the run. The controller's in-run msKPP recovery applies to native
+profiles.
 
 ```bash
-python -m cost_model.initialize --soc Ascend910B4 --cache /path/to/profile-cache \
-  --plan examples/standalone_add_plan.json --mskpp-sync
+python -m cost_model.initialize --soc Ascend910B1 --cache /path/to/profile-cache \
+  --platform-config /path/to/platform --plan /path/to/baseline-plan.json --mskpp-sync
 ```
 
-Use `python -m cost_model.contracts --campaign campaign.json --contracts ideas.json --profile /path/to/profile.json --model-only` for offline ranking with the same case anchors. Point the staged runner at a compatible device profile. CRC checks realization evidence against the project's C/C++ and Ascend C files using project-relative paths.
+## Prepare, run and verify a campaign
+
+Use a clean source tree without build outputs, Git metadata or symlinks. Keep the run root outside that tree. For a model-driven campaign, author a reference device execution plan with the case IDs in the campaign. For native CostModel support, set `soc` to the campaign's SoC, run the following command from the plugin root, and use the emitted profile path.
+
+```bash
+python -m cost_model.initialize --soc "$soc" --cache /path/to/profile-cache \
+  --plan /path/to/baseline-plan.json --mskpp-sync
+```
+
+Use `python -m cost_model.contracts --campaign campaign.json --contracts ideas.json --profile /path/to/profile.json --model-only` for offline ranking with the same case anchors. It automatically uses the campaign's warm 310P3 projection when configured. Live comparisons can also apply measured parent timing scales, which are recorded in `ranking.json`. CRC checks realization evidence against the project's C/C++ and Ascend C files using project-relative paths.
 
 ```bash
 plugin=/path/to/kernel-target-driven-rsi
@@ -48,6 +78,6 @@ python "$plugin/scripts/run_optimization.py" --campaign campaign.json \
 python "$plugin/scripts/run_optimization.py" --verify --campaign campaign.json --root ./run
 ```
 
-For Ascend 310P or a standalone DSL such as `"dsl": "triton"` or `"dsl": "pytorch"`, initialize the profile with `--device-only` and omit `--plan` when preparing the reference. For these Python DSLs the reference also binds the project's `.py` sources. Each code-first cycle explores up to the stage's idea budget. The agent recommends one idea using the current stage, measured bottlenecks, feasibility and numerical risk. If the handoff lacks a usable recommendation, the runner picks the idea whose named cases have the most remaining score headroom. Proposal order breaks ties. The selected contract records the reason, and the runner measures that implementation against the current winner. Subsequent cycles rotate through the exploration stages.
+For a code-first Ascend 310P campaign or a standalone DSL such as `"dsl": "triton"` or `"dsl": "pytorch"`, initialize the profile with `--device-only` and omit `--plan` when preparing the reference. For these Python DSLs the reference also binds the project's `.py` sources. Each code-first cycle explores up to the stage's idea budget. The agent recommends one idea using the current stage, measured bottlenecks, feasibility and numerical risk. If the handoff lacks a usable recommendation, the runner picks the idea whose named cases have the most remaining score headroom. Proposal order breaks ties. The selected contract records the reason, and the runner measures that implementation against the current winner. Subsequent cycles rotate through the exploration stages.
 
 The same campaign works with the bundled workflow launcher and its provider options. Device evaluation uses the project adapter for the baseline, candidate and repeat runs. CRC rebuilds and runs the install stage for the accepted winner before publication. The optional CANN Bench callable profiler and CANN Bench capture helpers apply only to CANN Bench campaigns. Project-specific profiling can run in the adapter.

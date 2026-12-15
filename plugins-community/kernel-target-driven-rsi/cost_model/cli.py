@@ -221,11 +221,62 @@ def parse_handoff(data, expected_case_ids=None):
     return tuple(plans)
 
 
+def add_projection_options(parser):
+    parser.add_argument("--projection-dma-service", type=Path, metavar="JSON",
+                        help="use measured warm 310P3 DMA service at the calibrated command size")
+    parser.add_argument(
+        "--projection-dma-overlap", action="store_true",
+        help="model DMA completion latency separately from the transfer issue interval",
+    )
+    parser.add_argument(
+        "--project-to-310p3", type=Path, metavar="PLATFORM_CONFIG",
+        help="reschedule a 910B1 msKPP profile on one 310P3 AI Core using CANN SoC .ini files",
+    )
+    parser.add_argument(
+        "--projection-vector-scale", type=float, metavar="FACTOR",
+        help="assumed target/source FP32 elementwise vector cycle ratio (default 1)",
+    )
+    parser.add_argument(
+        "--projection-l2-hit-rate", type=float, metavar="FRACTION",
+        help="assumed fraction of both read and write bytes served at L2 on 310P3 (0..1, default 0)",
+    )
+
+
+def plan_profile(args, plans, *, campaign_platform=None):
+    profile = cost_model.Profile.load(args.profile)
+    if args.project_to_310p3 is not None:
+        from cost_model.projection import project_310p3
+
+        scale = args.projection_vector_scale
+        hit_rate = args.projection_l2_hit_rate
+        return project_310p3(
+            profile, args.project_to_310p3, plans,
+            vector_scale=1.0 if scale is None else scale,
+            l2_hit_rate=0.0 if hit_rate is None else hit_rate,
+            dma_overlap=args.projection_dma_overlap,
+            dma_service=args.projection_dma_service,
+        )
+    if args.projection_dma_service is not None:
+        raise ValueError("--projection-dma-service requires --project-to-310p3")
+    if args.projection_dma_overlap:
+        raise ValueError("--projection-dma-overlap requires --project-to-310p3")
+    if args.projection_vector_scale is not None:
+        raise ValueError("--projection-vector-scale requires --project-to-310p3")
+    if args.projection_l2_hit_rate is not None:
+        raise ValueError("--projection-l2-hit-rate requires --project-to-310p3")
+    if campaign_platform is not None:
+        from cost_model.projection import project_310p3_campaign
+
+        return project_310p3_campaign(profile, campaign_platform, plans)
+    return profile, None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", type=Path, required=True)
     parser.add_argument("--plan", type=Path, required=True)
     parser.add_argument("--device")
+    add_projection_options(parser)
     add_measurement_options(parser)
     group = parser.add_mutually_exclusive_group()
     group.add_argument(
@@ -246,14 +297,17 @@ def main():
         matmul_model = (
             DenseMatmulModel.load(args.matmul_model) if args.matmul_model else ...
         )
+        profile, projection = plan_profile(args, plans)
         model = cost_model.CostModel(
-            cost_model.Profile.load(args.profile),
+            profile,
             residual_model=ResidualModel.load(args.residual_model),
             pointwise_model=pointwise_option(args),
             matmul_model=None if args.no_matmul_model else matmul_model,
         )
         result = model.evaluate_plans(plans, device_id=args.device)
         document = evaluation_document(result, args)
+        if projection is not None:
+            document["projection"] = projection
     except (OSError, ValueError, KeyError, TypeError, csv.Error) as exc:
         parser.exit(2, f"evaluation failed: {exc}\n")
     write_json_line(document, sys.stdout, indent=2, allow_nan=False)

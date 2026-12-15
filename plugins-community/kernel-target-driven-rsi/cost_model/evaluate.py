@@ -155,6 +155,11 @@ def _boundary_syncs(current, previous):
 
 
 def slot_reuse_keys(previous, current, use_generic: bool):
+    if current.independent_io_queues:
+        return (
+            ("MTE2", Primitive("Sync", path="Vector->MTE2")),
+            ("Vector", Primitive("Sync", path="MTE3->Vector")),
+        )
     last = previous.actions[-1].key
     if last.op == "ScalarControl" and last.path == "barrier_all":
         return ()
@@ -196,6 +201,7 @@ class _RunScheduler:
         self.durations, self.issue_ticks, self.ticks_per_ns = _cost_ticks(self.costs)
         self.ready = {}
         self.slots = [0] * self.buffers
+        self.inputs_free = [0] * self.buffers
         self.previous_tiles = [None] * self.buffers
         self.busy = Counter()
         self.cursor = 0
@@ -227,10 +233,12 @@ class _RunScheduler:
             index += 1
 
     def _skip_repeated(self, seen, count, index):
-        base = min(self.slots)
+        independent = self.previous_tiles[0].independent_io_queues
+        base = min(self.inputs_free if independent else self.slots)
         state = (
             self.cursor,
             tuple(at - base for at in self.slots),
+            tuple(at - base for at in self.inputs_free) if independent else (),
             tuple(
                 sorted((pipe, max(base, at) - base) for pipe, at in self.ready.items())
             ),
@@ -242,6 +250,8 @@ class _RunScheduler:
             if cycles:
                 delta = cycles * (base - old_base)
                 self.slots = [at + delta for at in self.slots]
+                if independent:
+                    self.inputs_free = [at + delta for at in self.inputs_free]
                 self.ready = {
                     pipe: max(base, at) + delta for pipe, at in self.ready.items()
                 }
@@ -255,12 +265,13 @@ class _RunScheduler:
 
     def _schedule_one(self, tile):
         slot = self.cursor
-        start = self.slots[slot]
+        start = self.inputs_free[slot] if tile.independent_io_queues else self.slots[slot]
         previous = self.previous_tiles[slot]
         if previous is not None:
             for pipe, key in slot_reuse_keys(previous, tile, REUSE in self.costs):
                 reuse = self.durations[key]
-                self.ready[pipe] = max(start, self.ready.get(pipe, 0)) + reuse
+                released = self.slots[slot] if tile.independent_io_queues and pipe == "Vector" else start
+                self.ready[pipe] = max(released, self.ready.get(pipe, 0)) + reuse
                 self.busy[pipe] += reuse
         ends = _schedule_tile_actions(
             tile,
@@ -272,6 +283,12 @@ class _RunScheduler:
             self.busy,
         )
         self.slots[slot] = max(ends)
+        if tile.independent_io_queues:
+            # Input UB is free once reads and vector consumers have retired.
+            # Output UB still belongs to MTE3 until the full slot completes.
+            self.inputs_free[slot] = max(
+                end for action, end in zip(tile.actions, ends) if action.pipe != "MTE3"
+            )
         self.previous_tiles[slot] = tile
         self.cursor = (self.cursor + 1) % self.buffers
 
@@ -810,11 +827,37 @@ def _describe_vector_calibration(uses, reasons):
 def _describe_calibration_limits(uses, device, reasons):
     borrowed = _modeled_socs(uses, device)
     for modeled_soc in sorted(borrowed):
+        if device.soc == "Ascend310P3" and modeled_soc == "Ascend910B1":
+            reasons.add("cross-SoC projection from Ascend910B1 to Ascend310P3 has unvalidated timing and overlap")
+            continue
         reasons.add(
             f"{device.soc_family} family estimate: simulator {modeled_soc} for target {device.soc}"
         )
     _describe_transfer_calibration(uses, reasons)
     _describe_vector_calibration(uses, reasons)
+
+
+def calibrated_phase_resources(profile, phase, counts):
+    """Apply the measured mixed bandwidth only to phases with two read bytes per write byte."""
+    stats = phase_resources(profile, phase, counts)
+    reads, writes = stats["gm_read_bytes"], stats["gm_write_bytes"]
+    if not writes or reads != 2 * writes:
+        return stats
+    key = (phase.core_type, phase.active_cores, "gm_mixed_2r1w")
+    rate = profile.resource_rates.get(key)
+    if rate is None or any(primitive.cache_regime for primitive in counts):
+        return stats
+    duration = (reads + writes) / rate.units_per_ns
+    stats["gm_bandwidth_ns"] = duration
+    limits = stats["rates_used"]
+    limits.pop("gm_mixed", None)
+    limits[rate.resource] = {
+        "ns": duration,
+        "units": reads + writes,
+        "units_per_ns": rate.units_per_ns,
+        "source": rate.source,
+    }
+    return stats
 
 
 def _collect_phase_costs(starts, schedules, profile):
@@ -830,7 +873,7 @@ def _collect_phase_costs(starts, schedules, profile):
             phase_counts.update({key: n * group.cores for key, n in single.items()})
         counts.update(phase_counts)
         group_counts.append(per_core)
-        resources.append(phase_resources(profile, phase, phase_counts))
+        resources.append(calibrated_phase_resources(profile, phase, phase_counts))
     costs = {key: profile.lookup(key) for key in counts}
     uses = tuple(CostUse(key, counts[key], costs[key]) for key in sorted(costs))
     return counts, uses, costs, resources, group_counts

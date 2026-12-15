@@ -13,6 +13,21 @@ import json
 from .config import StandaloneConfig, full_support
 
 
+def _ascend_compile_notes(cfg):
+    if getattr(cfg, "dsl", "ascend-c") != "ascend-c" or "910" not in cfg.soc:
+        return ""
+    if cfg.cann_version.split(".")[:2] != ["9", "0"]:
+        return ""
+    return (
+        "For a dependent Ascend C queue type, use q.template AllocTensor<T>() "
+        "and q.template DeQue<T>(). With deduced arguments use q.EnQue(t) and "
+        "q.FreeTensor(t). For DataCopyPad with DataCopyParams, blockLen counts bytes. "
+        "Use DataCopyPad(local, global, params, padParams) for GM to UB and "
+        "DataCopyPad(global, local, params) for UB to GM. Check device support in "
+        "the installed headers.\n"
+    )
+
+
 def _common_instructions(campaign, role):
     cfg = campaign.config
     resources = campaign.agent_settings.resources(
@@ -35,7 +50,7 @@ def _common_instructions(campaign, role):
     target = campaign.agent_settings.target_result(cfg)
     standalone = isinstance(cfg, StandaloneConfig)
     dsl = getattr(cfg, "dsl", "ascend-c")
-    code_first = not full_support(cfg.soc, dsl)
+    code_first = not full_support(cfg.soc, dsl, getattr(cfg, "projection_310p3_platform", None))
     kernel_language = "Ascend C" if dsl == "ascend-c" else dsl
     evaluator = (
         f"Standalone project evaluator {cfg.adapter}. Contract: {cfg.description}. Cases: {json.dumps(cfg.cases)}"
@@ -99,7 +114,8 @@ def _implementation_prompt(common, workspace, extra, standalone, code_first):
             f"Input: {workspace}/CONTRACT.md and example project in {workspace}. "
             f"Implement the operator inside {location}. "
             "Keep the project buildable and honor any selected CostModel contract supplied below. "
-            "Permitted outputs: candidate source files and IMPLEMENTATION.md. Do not install or evaluate.\n"
+            "Permitted outputs: candidate source files, IMPLEMENTATION.md and implementation.json "
+            "when requested by the handoff. Do not install or evaluate.\n"
         )
         + extra
     )
@@ -310,6 +326,7 @@ def role_prompt(campaign, role, workspace, extra=""):
     if role == "contract":
         return _contract_prompt(common, workspace, extra)
     if role == "implement":
+        common += _ascend_compile_notes(campaign.config)
         return _implementation_prompt(common, workspace, extra, standalone, code_first)
     if role == "explore":
         return _exploration_prompt(common, workspace, extra, code_first)

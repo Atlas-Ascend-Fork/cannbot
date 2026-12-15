@@ -11,6 +11,7 @@ nodes:
       - Read the kernel-target-driven-rsi skill for the installed runner path and required inputs.
       - Follow the optimization runner's phase scope and budgets. Consider mathematical reformulations, alternative algorithms and intermediate precision where the phase permits them, while preserving the benchmark interface and numerical requirements.
       - Run scripts/run_optimization.py with the campaign, baseline source, reference, profile and optimization configuration supplied in the workflow prompt.
+      - For a standalone Ascend310P3 campaign with projection_310p3_platform, pass the sealed explicit reference and original Ascend910B1 donor profile. CRC projects the timings and runs the pinned evaluator on the configured Ascend310P3 device.
       - Set the runner root to crc-campaign inside the workflow working directory. Wait for the runner and keep the campaign directory for a resume.
     acceptance:
       - The runner exits successfully and crc-campaign/optimization-result.json exists.

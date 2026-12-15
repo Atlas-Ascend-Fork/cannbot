@@ -13,6 +13,9 @@ from math import isfinite
 from .graph import DTYPE_BYTES
 
 
+SCORING_BASELINE_RATIO = 0.7
+
+
 def _is_supported_standalone_case(shapes, dtypes, case):
     if (
         not isinstance(shapes, list)
@@ -50,15 +53,28 @@ def case_definitions(cases):
                 type(v) not in (int, float) or not isfinite(v) or v <= 0
                 for v in (baseline, target)
             )
-            or baseline <= target
+            or SCORING_BASELINE_RATIO * baseline <= target
         ):
-            raise ValueError(f"{name}: require finite baseline_us > target_us > 0")
+            raise ValueError(
+                f"{name}: require finite 0.7 * baseline_us > target_us > 0"
+            )
         indexed[name] = case
     return indexed
 
 
 def score_anchors_ns(cases):
     return {
-        case["case_id"]: (case["baseline_us"] * 1000, case["target_us"] * 1000)
+        case["case_id"]: (
+            SCORING_BASELINE_RATIO * case["baseline_us"] * 1000,
+            case["target_us"] * 1000,
+        )
         for case in cases
     }
+
+
+def validate_projection_platform(platform, soc, dsl):
+    if platform is None:
+        return
+    supported = soc == "Ascend310P3" and dsl == "ascend-c"
+    if not supported or not isinstance(platform, str) or not platform.strip():
+        raise ValueError("projection_310p3_platform requires a platform directory and Ascend C on Ascend310P3")

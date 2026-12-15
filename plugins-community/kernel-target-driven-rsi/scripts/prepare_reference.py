@@ -46,6 +46,22 @@ def reference_document(campaign, plan, files, *, plan_sha256=None):
     return document
 
 
+def _baseline_plan(path, campaign, config):
+    platform = getattr(config, "projection_310p3_platform", None)
+    if path is None:
+        if full_support(config.soc, getattr(config, "dsl", "ascend-c"), platform):
+            raise ValueError("--plan is required for a model-driven campaign")
+        return None, None
+    plans = read_handoff(path, campaign.case_ids)
+    if len(plans) != 1:
+        raise ValueError("supply one baseline plan covering every campaign case")
+    if platform:
+        from cost_model.projection import check_projection_plans
+
+        check_projection_plans(plans)
+    return plans[0], file_digest(path)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--campaign", required=True, type=Path)
@@ -61,20 +77,7 @@ def main():
         config = load_optimization_campaign(args.campaign)
         config.verify_sources()
         campaign = read_campaign(args.campaign)
-        plan = None
-        plan_sha256 = None
-        if args.plan is not None:
-            plans = read_handoff(args.plan, campaign.case_ids)
-            if len(plans) != 1:
-                raise ValueError(
-                    "supply one baseline plan covering every campaign case"
-                )
-            plan = plans[0]
-            plan_sha256 = file_digest(args.plan)
-        elif full_support(config.soc, getattr(config, "dsl", "ascend-c")):
-            raise ValueError(
-                "--plan is required for a fully supported target (Ascend C + 910)"
-            )
+        plan, plan_sha256 = _baseline_plan(args.plan, campaign, config)
         if args.output.resolve().is_relative_to(
             args.baseline_source.resolve(strict=True)
         ):

@@ -12,11 +12,57 @@ import json
 
 import pytest
 
-from campaign_foundation.realization import SCHEMA, source_hashes, validate
+from campaign_foundation.realization import (
+    SCHEMA,
+    _validate_explicit_buffers,
+    _verify_source_manifest,
+    source_hashes,
+    validate,
+)
 from campaign_foundation.staged import StagedOptimization, verify_result
+from cost_model.plan import Buffer, CasePlan, Phase, WorkGroup
 from test_staged import Agent, report_with_first_time
 from test_staged import staged_run_inputs as staged_run_inputs
 from test_foundation import FakeSteps, valid_report
+
+
+def test_explicit_buffer_aliases_require_consistent_integer_indices():
+    group = WorkGroup((Buffer("x", "float32", 8),), ())
+    case = CasePlan("example", (Phase((group, group)),))
+    buf = dict(name="x", space="UB", dtype="float32", elements=8, slots=1)
+    first = dict(buf, phase_index=0, group_index=0)
+    second = dict(buf, phase=0, group_index=1, group=1)
+    _validate_explicit_buffers(case, [first, second])
+    assert "phase" not in first
+    for bad in (
+        dict(buf, phase=0), dict(buf, group=0), dict(first, phase=1),
+        dict(first, group=True), dict(first, phase_index=False), dict(first, group=2),
+    ):
+        with pytest.raises(ValueError, match="index"):
+            _validate_explicit_buffers(case, [bad, second])
+    with pytest.raises(ValueError, match="inventory"):
+        _validate_explicit_buffers(case, [first, second, dict(first, phase=0)])
+
+
+def test_partial_manifest_requires_verified_unchanged_files(tmp_path):
+    kernel, header = tmp_path / "kernel.asc", tmp_path / "constants.h"
+    kernel.write_text("before")
+    header.write_text("unchanged")
+    pinned = source_hashes(tmp_path, None)
+    kernel.write_text("after")
+    actual = source_hashes(tmp_path, None)
+    doc = {"files_sha256": {kernel.name: actual[kernel.name]}}
+    assert _verify_source_manifest(tmp_path, None, doc, pinned)[2] == actual
+    assert pinned[kernel.name] != actual[kernel.name]
+    with pytest.raises(ValueError, match="source hashes differ"):
+        _verify_source_manifest(tmp_path, None, doc)
+    header.write_text("undeclared change")
+    with pytest.raises(ValueError, match="constants.h"):
+        _verify_source_manifest(tmp_path, None, doc, pinned)
+    header.write_text("unchanged")
+    (tmp_path / "extra.cpp").write_text("new")
+    with pytest.raises(ValueError, match="source hashes differ"):
+        _verify_source_manifest(tmp_path, None, doc, pinned)
 
 
 def _bound_realization_document(host, source, contract, kernel, plan, estimates):
@@ -222,6 +268,10 @@ def _write_implementation(workspace, extra, contract, malformed_first):
         ],
     )
     if malformed_first:
+        # Send only the two edited files. Other hashes come from the reference.
+        document["files_sha256"] = {
+            path: document["files_sha256"][path] for path in (host_rel, kernel_rel)
+        }
         for row in document["cases"]:
             row["source_checks"][0]["contains"] += "\nPipeBarrier<PIPE_V>();"
     (workspace / "implementation.json").write_text(json.dumps(document))
@@ -253,6 +303,11 @@ def test_valid_source_bound_realization_is_published_and_verified(
             return log
 
     campaign, campaign_file, settings, *rest = run_inputs
+
+    if malformed_first:
+        reference = json.loads(run_inputs.reference.read_text())
+        reference["source"] = {"files_sha256": source_hashes(run_inputs.baseline, "Exp")}
+        run_inputs.reference.write_text(json.dumps(reference))
 
     def factory(candidate_id):
         row = next(r for r in campaign.candidates() if r["id"] == candidate_id)
@@ -292,5 +347,6 @@ def test_valid_source_bound_realization_is_published_and_verified(
         optimization.state["cycles"][0].get("implementation_repairs", [])
     ) == int(malformed_first)
     assert result["realization"]["sha256"]
+    assert result["realization"]["source_files"] == source_hashes(result["source"], "Exp")
     assert result["realization"]["path"].startswith(result["source"])
     assert verify_result(campaign, optimization.result_path) == result

@@ -1,0 +1,17 @@
+{
+  "schema": "310p3-warm-dma-service-v1",
+  "soc": "Ascend310P3",
+  "transfer_bytes": 16384,
+  "capture_sha256": "ea73fa1c66215807efca5cd728e4c13687938c22c2987dfa88f5af27c3191535",
+  "paths": {
+    "GM->UB": {
+      "fenced_pipe_ns": 389.79464285714283,
+      "stream_interval_ns": 329.9107142857143
+    },
+    "UB->GM": {
+      "fenced_pipe_ns": 598.9464285714287,
+      "stream_interval_ns": 407.4107142857143
+    }
+  },
+  "mixed_2r1w_bytes_per_ns": 80.55346795434592
+}

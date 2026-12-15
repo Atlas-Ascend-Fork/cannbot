@@ -1,0 +1,32 @@
+{
+  "status": "succeeded",
+  "stop_reason": "token_budget",
+  "candidate": "209467cb0ebf491687c2ca90697e4bb1",
+  "source": "/tmp/rsi-e2e.25gSsStR/demo/crc-campaign/snapshots/209467cb0ebf491687c2ca90697e4bb1",
+  "source_sha256": "b42f35ddc8883c1b5577c599d5767fe2e16ac3b869fb9443a03fd94f9f1de6db",
+  "report": "/tmp/rsi-e2e.25gSsStR/demo/crc-campaign/reports/209467cb0ebf491687c2ca90697e4bb1-1.json",
+  "report_sha256": "3afb86bf052e3b4ea4fe41d843766e73022573551387edc4c47f386141e456bd",
+  "official_score": 67.03869927472613,
+  "selected_contract": null,
+  "selected_contract_sha256": null,
+  "optimization_cycles": 1,
+  "evaluation_cycles": 2,
+  "codex_tokens": 1622472,
+  "target_score": 90,
+  "target_achieved": false,
+  "target_gap": 22.961300725273873,
+  "resource_budget": {
+    "profile_ub_bytes": 262144,
+    "usable_ub_bytes": 209696,
+    "fraction_applied": 0.8,
+    "instruction": "usable_ub_bytes is final; do not apply the fraction again"
+  },
+  "selection_objective": "official_score",
+  "realization": null,
+  "accepted_candidates": [
+    1
+  ],
+  "optimization_state_sha256": "775e6d9ccfc29f3eb3179ec255cbe2c8c8519848f2b2c34501cdbe9db8c05107",
+  "evaluation_backend": "standalone",
+  "winner_restored": true
+}

@@ -1,0 +1,16 @@
+{
+  "workflow": "/tmp/rsi-e2e.25gSsStR/guided/.cannbot/plugins/kernel-target-driven-rsi/workflows/kernel-target-driven-rsi.yaml",
+  "work_dir": "/tmp/rsi-e2e.25gSsStR/guided",
+  "user_prompt": "/tmp/rsi-e2e.25gSsStR/guided/.workflow/user_prompt.md",
+  "seq": 0,
+  "rollbacks_used": 0,
+  "tasks": {
+    "kernel-target-driven-rsi": {
+      "status": "fail",
+      "retries": 1,
+      "exhausted": true
+    }
+  },
+  "subgraph_members": {},
+  "checkpoint_targets": []
+}

@@ -11,10 +11,6 @@
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
-try:
-    import fcntl
-except ImportError:
-    from ._fcntl_compat import fcntl, try_campaign_locks
 import hashlib
 import json
 from pathlib import Path
@@ -24,6 +20,7 @@ import tempfile
 import uuid
 from typing import Protocol
 
+from ._fcntl_compat import fcntl, try_campaign_locks
 from .config import CampaignConfig, StandaloneConfig
 from .report import validate_success_report
 from .process import DirtyEnvironment, recover_process

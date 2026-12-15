@@ -1,0 +1,13 @@
+{
+  "max_cycles": 3,
+  "max_codex_tokens": 1000000,
+  "planned_role_tokens": {"contract": 100000, "explore": 100000, "implement": 200000},
+  "ideas_per_stage": {"math": 1, "dataflow": 1, "tiling": 1},
+  "stage_mode": "isolated",
+  "convergence_cycles": 0,
+  "selection_policy": "model_only",
+  "calibrate_from_reports": false,
+  "ub_capacity_fraction": 0.8,
+  "min_score_improvement": 0.05,
+  "improvement_repeats": 1
+}

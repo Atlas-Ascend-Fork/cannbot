@@ -1,0 +1,25 @@
+{
+  "operator": "rms_norm",
+  "cases": [
+    {
+      "case_id": "fp32-1x4096",
+      "passed": true,
+      "elapsed_us": 8.54687989
+    },
+    {
+      "case_id": "fp32-13x776",
+      "passed": true,
+      "elapsed_us": 10.4953098
+    },
+    {
+      "case_id": "fp32-17x1024",
+      "passed": true,
+      "elapsed_us": 8.86952996
+    },
+    {
+      "case_id": "fp32-64x4096",
+      "passed": true,
+      "elapsed_us": 16.7229104
+    }
+  ]
+}

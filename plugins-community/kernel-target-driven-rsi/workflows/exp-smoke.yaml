@@ -18,7 +18,7 @@ nodes:
       - The run contains fresh math, dataflow and tiling handoffs and CostModel rankings across its cycles, and at least one new implementation was submitted for official evaluation. With isolated stages, allow at least three optimization cycles. A verified baseline alone does not pass this smoke workflow.
     procedure:
       - Independently run scripts/run_optimization.py --verify with the campaign and crc-campaign root from the prompt, preserving the supplied agent settings.
-      - Check optimization/state.json and per-stage ranking.json files to report whether fresh ideas, model selection, implementation and device evaluation actually occurred; report a baseline-only result explicitly.
+      - Check optimization/state.json and per-stage ranking.json files across all cycles for fresh math, dataflow and tiling ideas, model selection, implementation and device evaluation. Report a baseline-only result explicitly.
       - Report target_achieved and target_gap from optimization-result.json. Successful publication does not establish target attainment.
     out_of_scope:
       - Changes to benchmark tasks, golden, scoring protocol or the sealed CostModel profile.

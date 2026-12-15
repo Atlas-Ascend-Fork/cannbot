@@ -212,7 +212,7 @@ def _stage_bundle(
 
 
 def _admit_stage_ideas(
-    reference, ideas, bundle, identity, stage, restrict_stage_changes
+    reference, ideas, bundle, identity, stage, restrict_stage_changes, projection, device
 ):
     accepted = []
     seen = set()
@@ -221,6 +221,13 @@ def _admit_stage_ideas(
     for idea in ideas:
         try:
             parsed = parse_contracts({**bundle, "ideas": [idea]}, identity).ideas[0]
+            if projection is not None:
+                from cost_model.projection import check_projection_plans
+
+                check_projection_plans(
+                    (parsed,), dma_elements=projection["dma_service"]["transfer_bytes"] // 4,
+                    alignment=device.dma_alignment_bytes,
+                )
             _check_changes(
                 stage, reference, parsed, restrict_stage_changes=restrict_stage_changes
             )
@@ -265,6 +272,15 @@ def _unpriced_stage_variants(result, score_anchors):
         if objective is None:
             incomplete.append(variant)
     return incomplete
+
+
+def _score_outside_domain(variant, anchors):
+    if variant.score_ns is None or any(c.status != "estimated" for c in variant.cases):
+        return False
+    times = {case.name: case.time_ns for case in variant.cases}
+    return all(t is not None and isfinite(t) and t > 0 for t in times.values()) and (
+        official_score(times, anchors) is None
+    )
 
 
 def _missing_stage_primitives(queue, incomplete):
@@ -328,6 +344,7 @@ def rank_stage(
     restrict_stage_changes=False,
     measured_plans=None,
     cost_model_name=DEFAULT_COST_MODEL,
+    projection=None,
 ):
     if not isinstance(ideas, list) or len(ideas) > limit:
         raise ValueError(f"{stage} handoff must contain up to {limit} ideas")
@@ -340,8 +357,11 @@ def rank_stage(
         profile_ub_bytes,
         model,
     )
+    if projection is not None:
+        bundle["source"]["projection_310p3"] = projection
     accepted, rejected = _admit_stage_ideas(
-        reference, ideas, bundle, identity, stage, restrict_stage_changes
+        reference, ideas, bundle, identity, stage, restrict_stage_changes,
+        projection, model.profile.device,
     )
     bundle["ideas"] = accepted
     evidence = {
@@ -360,6 +380,19 @@ def rank_stage(
         case_scales=scales,
         score_anchors=score_anchors,
     )
+    # Compare the entire batch in one unit. Missing costs still require recovery.
+    unpriced = _unpriced_stage_variants(result, score_anchors)
+    if score_anchors is not None and unpriced and all(
+        _score_outside_domain(variant, score_anchors) for variant in unpriced
+    ):
+        evidence["latency_fallback"] = {
+            "reason": "official score undefined for complete timings",
+            "variants": [variant.name for variant in unpriced],
+        }
+        score_anchors = None
+        result = evaluate_contracts(
+            model, contracts, model_only=model_only, case_scales=scales
+        )
     return _rank_stage_evidence(
         result, measured_plans, contracts, limit, evidence, score_anchors, identity
     )

@@ -56,10 +56,12 @@ def request(contract, contract_sha256, budget, *, standalone=False):
         "resource_budget": budget,
         "instructions": (
             "Write implementation.json after editing source. Include schema, selected_contract_sha256, "
-            "the actually realized complete plan, files_sha256 for every C/C++ file under the operator, "
+            "the actually realized complete plan, files_sha256 for all computational source files, "
             "and cases (one per plan case). Each case needs name, buffers (name/dtype/elements/slots "
-            "for every reserved allocation), and source_checks. For explicit plans, include zero-based "
-            "phase and group indices and space for every allocation, including Cube local memories. "
+            "for every reserved allocation), and source_checks. You may omit only files unchanged "
+            "from the sealed reference hashes. Include new files and changes inherited from earlier cycles. "
+            "For explicit plans, include zero-based phase and group (aliases phase_index and group_index) "
+            "and space for every allocation, including Cube local memories. "
             "Each check has kind, path and contains. "
             "contains must be a single executable-line substring with no newline characters; "
             "split multiline blocks into separate checks instead of embedding a whole block. "
@@ -92,16 +94,30 @@ def _allocation_signatures(case):
     return values
 
 
+def _buffer_index(buffer, key, case_name):
+    alias = key + "_index"
+    value = buffer.get(key, buffer.get(alias))
+    alias_value = buffer.get(alias, value)
+    valid = isinstance(value, int) and not isinstance(value, bool) and value >= 0
+    same_index = isinstance(alias_value, int) and not isinstance(alias_value, bool) and alias_value == value
+    if not valid or not same_index:
+        raise ValueError(f"{case_name}: missing, invalid or conflicting {key} index")
+    return value
+
+
 def _validate_explicit_buffers(case, buffers):
     fields = ("phase", "group", "name", "space", "dtype", "elements", "slots")
     expected = _allocation_signatures(case)
+    actual = set()
     for buffer in buffers:
-        if any(
-            type(buffer.get(key)) is not int
-            for key in ("phase", "group", "elements", "slots")
+        if not isinstance(buffer, dict) or any(
+            type(buffer.get(key)) is not int for key in ("elements", "slots")
         ):
             raise ValueError(f"{case.name}: invalid explicit buffer indices or extents")
-    actual = {tuple(buf[key] for key in fields) for buf in buffers}
+        normalized = dict(buffer)
+        for key in ("phase", "group"):
+            normalized[key] = _buffer_index(buffer, key, case.name)
+        actual.add(tuple(normalized[key] for key in fields))
     if len(actual) != len(buffers) or actual != expected:
         raise ValueError(
             f"{case.name}: explicit buffer inventory differs from the selected plan"
@@ -182,10 +198,13 @@ def _has_source_evidence(relative, hashes, operator, locations, token, code):
     return any((token.strip() in line for line in code.get(Path(relative), [])))
 
 
-def _verify_source_manifest(source, operator, document):
+def _verify_source_manifest(source, operator, document, reference_hashes=None):
     hashes = source_hashes(source, operator)
     declared = document.get("files_sha256")
-    if not isinstance(declared, dict) or not hashes.keys() <= declared.keys():
+    if not isinstance(declared, dict):
+        raise ValueError("implementation source hashes differ from realization")
+    declared = {**(reference_hashes or {}), **declared}
+    if not hashes.keys() <= declared.keys():
         raise ValueError("implementation source hashes differ from realization")
     # Shared dispatch/runtime helpers are legitimate computational inputs too.
     # Require the complete operator inventory, and verify any additional C/C++
@@ -241,7 +260,17 @@ def _verify_case_realizations(
                 )
 
 
-def validate(source, operator, contract, contract_sha256, model, identity):
+def _realized_cases(document, plan):
+    rows = document.get("cases", [])
+    by_name = {row["name"]: row for row in rows}
+    if len(rows) != len(plan.cases) or set(by_name) != {c.name for c in plan.cases}:
+        raise ValueError("implementation realization must cover every case exactly")
+    return by_name
+
+
+def validate(
+    source, operator, contract, contract_sha256, model, identity, *, reference_hashes=None
+):
     from .staged_plans import plan_from_contract
 
     path = Path(source) / "implementation.json"
@@ -257,17 +286,16 @@ def validate(source, operator, contract, contract_sha256, model, identity):
         raise ValueError(
             "realized plan differs from the selected plan; reprice it before evaluation"
         )
-    source_root, suffixes, hashes = _verify_source_manifest(source, operator, document)
+    source_root, suffixes, hashes = _verify_source_manifest(
+        source, operator, document, reference_hashes
+    )
     plan = plan_from_contract(contract, identity)
     estimates = model.evaluate_plans(
         (plan,), device_id=identity.identity["soc"]
     ).variants[0]
     if estimates.score_ns is None:
         raise ValueError("realized plan lacks a complete CostModel estimate")
-    rows = document.get("cases", [])
-    by_name = {row["name"]: row for row in rows}
-    if len(rows) != len(plan.cases) or set(by_name) != {c.name for c in plan.cases}:
-        raise ValueError("implementation realization must cover every case exactly")
+    by_name = _realized_cases(document, plan)
     code = dict(
         _code_lines(
             source, directory="." if operator is None else "csrc/ops", suffixes=suffixes
