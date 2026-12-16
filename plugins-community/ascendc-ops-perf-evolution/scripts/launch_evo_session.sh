@@ -22,6 +22,8 @@
 #     --device 1 [--model 'deepseek-v4-flash[1m]'] [--round 1] [--variant parallel_0] \
 #     [--session-id <uuid>] [--foreground]
 #
+# 注意: 所有带值选项要求值非空，且不能直接紧跟另一个已知选项（如 --foreground）。
+#
 # 已有 launcher 只需加两行：
 #   eval "$(python3 .claude/skills/ascendc-evolution-strategies/scripts/knowledge_sig.py env --prompt "$PROMPT")"
 #   export CANNBOT_KNOWLEDGE_EVENT_LOG="$EVO_DIR/knowledge_events.jsonl"
@@ -43,16 +45,36 @@ usage() {
     awk '/^# 用法:/{p=1} p && /^set -euo/{exit} p{sub(/^# ?/, ""); print}' "$0"
 }
 
+is_known_option() {
+    case "$1" in
+        --workdir|--prompt|--evo-dir|--device|--model|--round|--variant|--session-id|--foreground|-h|--help)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+require_option_value() {
+    local opt="$1"
+    if [[ $# -lt 2 || -z "$2" ]] || is_known_option "$2"; then
+        echo "error: ${opt} requires a non-empty value" >&2
+        usage >&2
+        exit 2
+    fi
+}
+
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --workdir) WORKDIR="$2"; shift 2 ;;
-        --prompt) PROMPT="$2"; shift 2 ;;
-        --evo-dir) EVO_DIR="$2"; shift 2 ;;
-        --device) DEVICE="$2"; shift 2 ;;
-        --model) MODEL="$2"; shift 2 ;;
-        --round) ROUND="$2"; shift 2 ;;
-        --variant) VARIANT="$2"; shift 2 ;;
-        --session-id) SESSION_ID="$2"; shift 2 ;;
+        --workdir) require_option_value "$@"; WORKDIR="$2"; shift 2 ;;
+        --prompt) require_option_value "$@"; PROMPT="$2"; shift 2 ;;
+        --evo-dir) require_option_value "$@"; EVO_DIR="$2"; shift 2 ;;
+        --device) require_option_value "$@"; DEVICE="$2"; shift 2 ;;
+        --model) require_option_value "$@"; MODEL="$2"; shift 2 ;;
+        --round) require_option_value "$@"; ROUND="$2"; shift 2 ;;
+        --variant) require_option_value "$@"; VARIANT="$2"; shift 2 ;;
+        --session-id) require_option_value "$@"; SESSION_ID="$2"; shift 2 ;;
         --foreground) FOREGROUND=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) echo "unknown arg: $1" >&2; usage >&2; exit 2 ;;
@@ -78,7 +100,14 @@ if [[ -n "$SESSION_ID" && ! "$SESSION_ID" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9
     exit 2
 fi
 
-cd "$WORKDIR"
+if [[ "$PROMPT" != /* ]]; then
+    PROMPT="$PWD/$PROMPT"
+fi
+if [[ "$EVO_DIR" != /* ]]; then
+    EVO_DIR="$PWD/$EVO_DIR"
+fi
+
+cd -- "$WORKDIR"
 
 # 1) 从 prompt 提取策略签名（可选；模板本身也会用 --sig，双重保障）
 SIG_HELPER="$WORKDIR/.claude/skills/ascendc-evolution-strategies/scripts/knowledge_sig.py"
@@ -91,19 +120,19 @@ if [[ -n "$SIG" ]]; then
 fi
 
 # 2) 事件日志与会话上下文
-mkdir -p "$EVO_DIR"
+mkdir -p -- "$EVO_DIR"
 export CANNBOT_KNOWLEDGE_EVENT_LOG="$EVO_DIR/knowledge_events.jsonl"
-export CANNBOT_SESSION_ID="${SESSION_ID:-$(basename "$EVO_DIR")}"
+export CANNBOT_SESSION_ID="${SESSION_ID:-$(basename -- "$EVO_DIR")}"
 export CANNBOT_EVO_ROUND="$ROUND"
 export CANNBOT_EVO_VARIANT="$VARIANT"
 export CANNBOT_AGENT_ROLE="${CANNBOT_AGENT_ROLE:-lingxi-evo}"
 export ASCEND_RT_VISIBLE_DEVICES="$DEVICE"
 export CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0
-touch "$CANNBOT_KNOWLEDGE_EVENT_LOG"
+touch -- "$CANNBOT_KNOWLEDGE_EVENT_LOG"
 
 # 3) 启动
 LOG="${EVO_DIR}/run.log"
-CMD=("$CLAUDE_BIN" -p "$(cat "$PROMPT")" --permission-mode bypassPermissions --model "$MODEL" --output-format stream-json --verbose)
+CMD=("$CLAUDE_BIN" -p "$(cat -- "$PROMPT")" --permission-mode bypassPermissions --model "$MODEL" --output-format stream-json --verbose)
 if [[ -n "$SESSION_ID" ]]; then
     CMD+=(--session-id "$SESSION_ID")
 fi
