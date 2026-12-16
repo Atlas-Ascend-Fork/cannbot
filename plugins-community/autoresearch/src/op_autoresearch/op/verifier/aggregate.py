@@ -97,10 +97,16 @@ def geomean_ratio(numer: Sequence[float], denom: Sequence[float]) -> Optional[fl
     """THE speedup aggregate: geomean of per-shape ``numer[i] / denom[i]``.
 
     Only strictly-positive aligned pairs contribute, so one shape that failed
-    to time (0 / inf) is skipped rather than voiding the whole ratio.
+    to time (0 / inf) is skipped rather than voiding the whole ratio. Case-count
+    mismatches are rejected instead of being silently truncated by ``zip``.
     Returns ``None`` when no valid pair remains — caller falls back to a
     scalar mean-ratio.
     """
+    if len(numer) != len(denom):
+        raise ValueError(
+            "per-shape case count mismatch: baseline and candidate must contain "
+            f"the same cases (got {len(numer)} and {len(denom)})"
+        )
     ratios = []
     for numerator, denominator in zip(numer, denom):
         finite_numerator = _finite(numerator)

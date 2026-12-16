@@ -46,6 +46,9 @@ from op_autoresearch.op.verifier.adapters.factory import (
     get_dsl_adapter,
     get_framework_adapter,
 )
+from op_autoresearch.op.verifier.baseline_cache import (
+    load_baseline_profile_section,
+)
 from op_autoresearch.op.verifier.config_verifier import (
     ConfigVerificationRequest,
     has_autotune_configs,
@@ -58,9 +61,7 @@ from op_autoresearch.op.verifier.data_cache import (
     build_baseline_cache_payload,
     build_reference_cache_key,
     build_sol_problem_cache_identity,
-    delete_baseline_result_from_cache,
     delete_reference_data_from_cache,
-    extract_baseline_time_us,
     get_baseline_cache_file_path,
     get_reference_cache_file_path,
     get_verifier_data_cache_key_id,
@@ -72,7 +73,6 @@ from op_autoresearch.op.verifier.data_cache import (
     write_reference_data_to_cache,
 )
 from op_autoresearch.op.verifier.profile_project import ProfileProjectSpec
-from op_autoresearch.op.verifier.profiler_utils import make_profile_section
 
 # 模板路径
 TEMPLATE_PATH = os.path.join(
@@ -1340,11 +1340,11 @@ class KernelVerifier:
         run_times = resolve_run_times(settings.get("run_times"))
         warmup_times = resolve_warmup_times(settings.get("warmup_times"))
         if settings.get("override_base_section") is None:
-            cached_time = self._get_cached_baseline_time_us(warmup_times, run_times)
-            if cached_time is not None:
-                settings["override_base_section"] = make_profile_section(
-                    cached_time, method="override"
-                )
+            cached_section = self._get_cached_baseline_profile_section(
+                warmup_times, run_times
+            )
+            if cached_section is not None:
+                settings["override_base_section"] = cached_section
                 settings["skip_base_profile"] = True
         return _ProfileSession(
             unique_dir=unique_dir,
@@ -2110,9 +2110,9 @@ class KernelVerifier:
                 reason,
             )
 
-    def _get_cached_baseline_time_us(
+    def _get_cached_baseline_profile_section(
         self, warmup_times: int, run_times: int
-    ) -> Optional[float]:
+    ) -> Optional[Dict[str, Any]]:
         if self.bench_type not in {"kernelbench", "sol", "cann"}:
             return None
 
@@ -2133,30 +2133,13 @@ class KernelVerifier:
             op_name=self.op_name,
             cache_key=cache_key,
         )
-        baseline_time_us = extract_baseline_time_us(cache_entry)
-        if baseline_time_us is not None:
-            logger.info(
-                "[%s] Verifier Data Cache 命中：baseline=%.2f us, "
-                "cache_file=%s, cache_key=%s",
-                self.op_name,
-                baseline_time_us,
-                cache_file,
-                cache_key,
-            )
-        elif cache_entry:
-            logger.warning(
-                "[%s] Verifier Data Cache baseline 结果无效，删除旧缓存: "
-                "cache_file=%s, cache_key=%s",
-                self.op_name,
-                cache_file,
-                cache_key,
-            )
-            delete_baseline_result_from_cache(
-                cache_cfg,
-                op_name=self.op_name,
-                cache_key=cache_key,
-            )
-        return baseline_time_us
+        return load_baseline_profile_section(
+            cache_cfg,
+            op_name=self.op_name,
+            cache_key=cache_key,
+            cache_file=cache_file,
+            cache_entry=cache_entry,
+        )
 
     def _store_baseline_result_in_data_cache(
         self,
