@@ -147,7 +147,8 @@ def _apply_update(tr, frm, to, ts):
         tr["attempts"] += 1
         tr["first_s"] = tr.get("first_s") or ts
         if tr["prb"] > 0.0:
-            tr["rb_cost"], tr["prb"] = tr["rb_cost"] + tr["prb"], 0.0
+            # prb snapshots total work through the rollback, including earlier runs.
+            tr["rb_cost"], tr["prb"] = tr["prb"], 0.0
         tr["st"], tr["t0"], tr["att"] = "running", ts, 0.0
     elif frm == "executed" and to == "verifying":
         tr["qwait"] += _elapsed(tr.get("exec_at"), ts)

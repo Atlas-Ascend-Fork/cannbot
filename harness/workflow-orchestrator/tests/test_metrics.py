@@ -163,6 +163,21 @@ class CriticalPathMetricsTest(unittest.TestCase):
         self.assertIn("final", get_task.descendants(children, "outer/inner/x"))
         self.assertIn("outer/inner/y", get_task.ancestors(parents, "final"))
 
+    def test_repeated_rollbacks_count_each_discarded_run_once(self):
+        wd = make_workdir(self, [_node("a")], {"a": {"status": "pass", "retries": 0}})
+        _write_log(
+            wd,
+            [_ev(0, "init", workflow="rb", tasks=1)]
+            + _pass("a", 0, 8, 8, 10)
+            + [_ev(10, "rollback", rollbacks_used=1)]
+            + _pass("a", 10, 13, 13, 15)
+            + [_ev(15, "rollback", rollbacks_used=2)]
+            + _pass("a", 15, 17, 17, 18),
+        )
+        summary = metrics.collect_metrics(wd)["summary"]
+        self.assertEqual(summary["rollback_rework_seconds"], 15.0)
+        self.assertEqual(summary["rollback_cost_seconds"], 15.0)
+
     def test_retry_and_rollback_overhead_accounting(self):
         b = _node(
             "b", depends_on=["a"], max_retries=1, on_exhaust="rollback", rollback_to="a"
