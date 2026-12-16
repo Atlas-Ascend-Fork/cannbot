@@ -1256,7 +1256,57 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
 from repo_detector import get_repo_root, get_reports_output_dir
 
 
+def _resolve_output_paths(args, reports_dir, date_str, time_str):
+    """解析报告与 JSON 输出路径"""
+    output_path = (
+        args.output
+        if args.output
+        else str(
+            reports_dir
+            / date_str
+            / args.repo
+            / f"op-api-list-validation_report_{time_str}.md"
+        )
+    )
+    json_path = (
+        args.json
+        if args.json
+        else str(
+            reports_dir / date_str / args.repo / "op-api-list-validation_data.json"
+        )
+    )
+    return output_path, json_path
+
+
+def _write_scan_outputs(scan_data, output_path, json_path):
+    """保存扫描 JSON 与报告并打印摘要，无接口时返回非零退出码"""
+    # 保存 JSON 数据（保留 stats.total，便于下游区分零接口与全部失败）
+    json_dir = os.path.dirname(json_path)
+    if json_dir:
+        os.makedirs(json_dir, exist_ok=True)
+    with open(json_path, "w", encoding="utf-8") as f:
+        json.dump(scan_data, f, indent=2, ensure_ascii=False)
+    print(f"JSON数据已保存: {json_path}")
+
+    generate_report(scan_data, output_path)
+
+    stats = scan_data["stats"]
+    print("\n扫描摘要:")
+    print(f"总接口数: {stats['total']}")
+    print(f"通过: {stats['passed']}")
+    print(f"失败: {stats['failed']}")
+    if stats["total"] == 0:
+        print("通过率: N/A（未扫描到任何接口，请检查输入路径与 repo 类型）")
+    else:
+        print(f"通过率: {stats['passed'] / stats['total'] * 100:.1f}%")
+
+    if scan_data["missing_in_doc"]:
+        print(f"\n实际存在但未列入op_api_list: {len(scan_data['missing_in_doc'])} 个")
+    return 1 if stats["total"] == 0 else 0
+
+
 def main():
+    """命令行入口，返回进程退出码"""
     parser = argparse.ArgumentParser(description="算子接口列表一致性扫描脚本")
     parser.add_argument(
         "--repo",
@@ -1270,35 +1320,24 @@ def main():
     parser.add_argument("--json", default=None, help="输出 JSON 数据路径")
 
     args = parser.parse_args()
-
     if not args.repo.startswith("ops-"):
         print(f"错误: 仓库名应以 'ops-' 开头，当前为: {args.repo}", file=sys.stderr)
-        sys.exit(1)
+        return 1
 
-    repo_root, detection_method = get_repo_root(args.repo, args.repo_root)
+    try:
+        repo_root, detection_method = get_repo_root(args.repo, args.repo_root)
+    except ValueError as err:
+        print(f"错误: {err}", file=sys.stderr)
+        return 1
     repo_root = str(repo_root)
 
-    date_str = datetime.now(tz=timezone.utc).strftime("%Y%m%d")
-    time_str = datetime.now(tz=timezone.utc).strftime("%H%M%S")
-
-    reports_dir, reports_method = get_reports_output_dir(repo_type=args.repo)
-
-    if args.output:
-        output_path = args.output
-    else:
-        output_path = str(
-            reports_dir
-            / date_str
-            / args.repo
-            / f"op-api-list-validation_report_{time_str}.md"
-        )
-
-    if args.json:
-        json_path = args.json
-    else:
-        json_path = str(
-            reports_dir / date_str / args.repo / "op-api-list-validation_data.json"
-        )
+    now = datetime.now(tz=timezone.utc)
+    reports_dir, reports_method = get_reports_output_dir(
+        repo_type=args.repo, repo_root_arg=repo_root
+    )
+    output_path, json_path = _resolve_output_paths(
+        args, reports_dir, now.strftime("%Y%m%d"), now.strftime("%H%M%S")
+    )
 
     print(f"仓库类型: {args.repo}")
     print(f"仓库根目录: {repo_root}")
@@ -1308,31 +1347,11 @@ def main():
     print()
 
     scan_data = scan_repository(repo_root, args.repo)
-
     if "error" in scan_data:
         print(f"错误: {scan_data['error']}")
-        return
-
-    # 保存 JSON 数据
-    os.makedirs(os.path.dirname(json_path), exist_ok=True)
-    with open(json_path, "w", encoding="utf-8") as f:
-        json.dump(scan_data, f, indent=2, ensure_ascii=False)
-    print(f"JSON数据已保存: {json_path}")
-
-    # 生成报告
-    generate_report(scan_data, output_path)
-
-    # 打印摘要
-    stats = scan_data["stats"]
-    print("\n扫描摘要:")
-    print(f"总接口数: {stats['total']}")
-    print(f"通过: {stats['passed']}")
-    print(f"失败: {stats['failed']}")
-    print(f"通过率: {stats['passed'] / stats['total'] * 100:.1f}%")
-
-    if scan_data["missing_in_doc"]:
-        print(f"\n实际存在但未列入op_api_list: {len(scan_data['missing_in_doc'])} 个")
+        return 1
+    return _write_scan_outputs(scan_data, output_path, json_path)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
