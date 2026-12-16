@@ -19,6 +19,7 @@ import { Workbench } from '../plugin/frontend/Workbench.tsx'
 import type { ContentStore } from '../plugin/frontend/content-store.ts'
 import type { RemoteClient, RemoteSnapshot } from '../plugin/frontend/remote/types.ts'
 import type { WorkflowSelection } from '../plugin/frontend/workflow-selection.ts'
+import { initializationRequest } from '../plugin/contracts/initialization-contract.ts'
 import { WORKFLOWS } from '../plugin/contracts/workflows.ts'
 
 vi.mock('@xterm/xterm', () => ({ Terminal: class {
@@ -542,6 +543,49 @@ describe('mode sidebar', () => {
     expect(f.remote.connect).toHaveBeenCalledOnce(); expect(f.remote.open).not.toHaveBeenCalled()
     await act(async () => { complete(); await Promise.resolve() })
     expect(screen.getByRole('button', { name: '断开 DevEnv960' }).matches(':disabled')).toBe(false)
+    f.modes.dispose()
+  })
+  it('starts local creation without randomUUID and retries a failed terminal with the same folder receipt', async () => {
+    const f = fixture()
+    vi.stubGlobal('crypto', { getRandomValues: crypto.getRandomValues.bind(crypto) })
+    const starts: { requestId: string; operation: { requestId: string } }[] = []
+    const message = '宿主的交互终端尚未就绪，请更新 DSH 后重试。'
+    f.fetch.mockImplementation(async (_, init) => {
+      if (!init?.body) return Response.json({ ...wire, platform: 'linux' })
+      const body = JSON.parse(String(init.body))
+      if (body.action === 'browse-directory') return Response.json({ path: '/', crumbs: [], entries: [], truncated: false })
+      expect(initializationRequest(body)).toEqual(body)
+      starts.push(body)
+      return Response.json(starts.length === 1 ? { phase: 'error', message } : { phase: 'ready', result: { workspace: owned } })
+    })
+    await f.modes.refresh(); f.modes.setMode('cannbot'); f.modes.setCreating(true)
+    render(<><ModeWorkspaceCreation {...f} /><InitializationPanel initialization={f.modes.initialization} /></>)
+    fireEvent.change(screen.getByRole('combobox', { name: '工作流' }), { target: { value: 'ops-direct-invoke' } })
+    await screen.findByDisplayValue('/')
+    fireEvent.change(screen.getByRole('textbox', { name: '工作区名' }), { target: { value: 'new-flow' } })
+    fireEvent.click(screen.getByRole('button', { name: '创建工作区' }))
+    await screen.findByText(message)
+    fireEvent.click(screen.getByRole('button', { name: '创建工作区' }))
+    await waitFor(() => expect(f.modes.getSnapshot().creating).toBe(false))
+    expect(starts).toHaveLength(2)
+    const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
+    expect(starts[0].operation.requestId).toMatch(uuid)
+    expect(starts[0].requestId).toMatch(uuid)
+    expect(starts[1].operation.requestId).toBe(starts[0].operation.requestId)
+    expect(starts[1].requestId).not.toBe(starts[0].requestId)
+    f.modes.dispose()
+  })
+  it('shows a request ID failure and unlocks the creation form before any write', async () => {
+    const f = fixture(); await f.modes.refresh(); f.modes.setCreating(true)
+    vi.stubGlobal('crypto', {})
+    render(<ModeWorkspaceCreation {...f} />)
+    fireEvent.change(screen.getByRole('combobox', { name: '工作流' }), { target: { value: 'general' } })
+    await screen.findByDisplayValue('/')
+    fireEvent.change(screen.getByRole('textbox', { name: '工作区名' }), { target: { value: 'blank' } })
+    fireEvent.click(screen.getByRole('button', { name: '创建工作区' }))
+    expect((await screen.findByRole('alert')).textContent).toContain('请求标识')
+    expect(screen.getByRole('button', { name: '创建工作区' })).toHaveProperty('disabled', false)
+    expect(f.fetch.mock.calls.some(([, init]) => String(init?.body).includes('create-folder'))).toBe(false)
     f.modes.dispose()
   })
   it('creates on the selected remote server and retains the same submission ID on retry', async () => {

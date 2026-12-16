@@ -11,6 +11,7 @@ import { GENERAL_WORKSPACE, CANNBOT_WORKSPACES_PATH } from '../contracts/workspa
 import type { CANNBotWorkspace } from '../contracts/workspace-mode-types.ts'
 import type { WorkspaceCreationRequest } from '../contracts/workspace-creation-contract.ts'
 import type { WorkspaceModes } from './workspace-modes.ts'
+import { createRequestId } from './request-id.ts'
 import { WorkbenchIcon } from './WorkbenchIcon.tsx'
 import { WORKFLOWS } from '../contracts/workflows.ts'
 import { zh } from './locales.ts'
@@ -103,9 +104,9 @@ export function WorkspaceForm({ modes, workflows, close, location }: WorkspaceFo
     if (saving || loading || !connected || invalidName || !pluginId || !listing || listing.path !== parent) return
     if (workflowNotice && !remoteLocation && !localWorkflowAllowed) return
     setSaving(true); setError('')
-    const key = JSON.stringify([serverId, parent, name.trim(), pluginId])
-    if (submission.current.key !== key) submission.current = { key, requestId: crypto.randomUUID() }
     try {
+      const key = JSON.stringify([serverId, parent, name.trim(), pluginId])
+      if (submission.current.key !== key) submission.current = { key, requestId: createRequestId() }
       if (workflowNotice) {
         setInitializing(true)
         const result = await modes.initialization.run({ action: 'create-folder', parent, name: name.trim(), pluginId, requestId: submission.current.requestId }, location?.endpoint) as { workspace: CANNBotWorkspace }

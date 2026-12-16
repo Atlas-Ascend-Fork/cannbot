@@ -8,6 +8,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { InitializationOperation, InitializationRequest, InitializationSnapshot } from '../contracts/initialization-contract.ts'
+import { createRequestId } from './request-id.ts'
 import { CANNBOT_WORKSPACES_PATH } from '../contracts/workspace-mode-types.ts'
 
 export const INITIALIZATION_PANEL = 'cannbot-workflow-terminal'
@@ -41,9 +42,9 @@ export function createWorkflowInitialization(layout: Context['layout']) {
       const previous = layout.panelInfo.getSnapshot().activePanelId
       const panelId = INITIALIZATION_PANEL as NonNullable<typeof previous>
       return new Promise((resolve, reject) => {
+        const body = { action: 'start-initialization', requestId: createRequestId(), operation } as const
         // Navigation can fail before the host has accepted any operation.
         layout.selectPanel(panelId)
-        const body = { action: 'start-initialization', requestId: crypto.randomUUID(), operation } as const
         const started = terminalRequest(endpoint, body).catch(() => terminalRequest(endpoint, body))
         const release = () => {
           if (active !== task) return false

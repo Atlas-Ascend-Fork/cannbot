@@ -9,6 +9,7 @@
 import { createElement, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
+import { createRequestId } from '../request-id.ts'
 import { injectSlot } from '../slot-compat.ts'
 import { createWebGuest, requireLocalWeb } from './web-guest.ts'
 import { createNativeGuest, desktopBrowser, remoteUrl } from './native-guest.mjs'
@@ -290,7 +291,7 @@ export function createRemoteClient(ctx: Context, options: { onReturnLocal?(): vo
       if (disconnecting.has(id)) return Promise.reject(new Error('服务器正在断开，请完成后再连接。'))
       const running = connecting.get(id)
       if (running) return running
-      const attempt = { controller: new AbortController(), requestId: crypto.randomUUID(), cancelling: false }
+      const attempt = { controller: new AbortController(), requestId: createRequestId(), cancelling: false }
       attempts.set(id, attempt)
       const task = streamConnect(id, attempt).finally(() => { connecting.delete(id) })
       connecting.set(id, task)

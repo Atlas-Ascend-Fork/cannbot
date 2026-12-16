@@ -10,6 +10,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { CANNBOT_WORKSPACES_PATH, type CANNBotWorkspace, type CANNBotSession, type CANNBotWorkspaceOperation, type CANNBotOperationResult } from '../contracts/workspace-mode-types.ts'
+import { createRequestId } from './request-id.ts'
 import { createWorkflowInitialization } from './workflow-initialization.ts'
 import { announceEmbedded } from './embedded-navigation.ts'
 import { createWorkbenchState, type WorkbenchState } from './workbench-state.ts'
@@ -230,7 +231,7 @@ export function createWorkspaceModes(ctx: Context, edition: 'client' | 'server' 
       if (creating && embedded) {
         const address = new URL(location.href), fragment = new URLSearchParams(address.hash.slice(1))
         announceEmbedded(params, 'create')
-        fragment.set('cannNewFolder', crypto.randomUUID()); address.hash = fragment.toString()
+        fragment.set('cannNewFolder', createRequestId()); address.hash = fragment.toString()
         history.replaceState(history.state, '', address)
         return
       }
