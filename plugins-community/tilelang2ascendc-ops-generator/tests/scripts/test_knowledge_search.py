@@ -173,6 +173,53 @@ class ArgumentTest(SearchTestBase):
         search_calls = [call for call in self.calls() if "search" in call]
         self.assertEqual(search_calls[-1][search_calls[-1].index("-k") + 1], "5")
 
+    def test_missing_option_value_reports_error_cleanly(self):
+        for flag in (
+            "--query",
+            "--profile",
+            "--technology",
+            "--domain",
+            "--match",
+            "-k",
+            "--limit",
+            "--status",
+            "--platform",
+            "--project-root",
+            "--knowledge-root",
+        ):
+            with self.subTest(flag=flag):
+                proc = self.run_search(flag)
+                self.assertEqual(proc.returncode, 2)
+                self.assertIn("requires a value", proc.stderr)
+                self.assertNotIn("unbound variable", proc.stderr)
+
+    def test_empty_or_flag_swallowing_option_value_rejected(self):
+        proc_empty = self.run_search("--query", "", "--profile", "runbooks")
+        self.assertEqual(proc_empty.returncode, 2)
+        self.assertIn("requires a value", proc_empty.stderr)
+
+        proc_swallow = self.run_search("--query", "--profile", "runbooks")
+        self.assertEqual(proc_swallow.returncode, 2)
+        self.assertIn("requires a value", proc_swallow.stderr)
+
+    def test_query_allows_dash_prefixed_literal_term(self):
+        self.install_fake_query()
+        self.write_registry()
+        proc = self.run_search(
+            "--query",
+            "-1e-9",
+            "--profile",
+            "runbooks",
+            "--knowledge-root",
+            str(self.knowledge),
+            "--platform",
+            "ascend910b",
+            "--project-root",
+            str(self.project),
+            env=self.env(),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
 
 class UnavailableTest(SearchTestBase):
     def test_no_knowledge_root(self):

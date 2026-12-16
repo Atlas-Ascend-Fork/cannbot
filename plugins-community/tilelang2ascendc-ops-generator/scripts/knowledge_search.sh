@@ -50,18 +50,38 @@ INCLUDE_SHARED=0
 ALLOW_UNLOCATED=0
 UNVERIFIED=0
 
+is_known_option() {
+    case "$1" in
+        --query|--profile|--technology|--domain|--match|-k|--limit|--status|--platform|--project-root|--knowledge-root|--include-shared|--allow-unlocated|-h|--help)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+require_option_value() {
+    local opt="$1"
+    if [ "$#" -lt 2 ] || [ -z "${2:-}" ] || is_known_option "$2"; then
+        echo "knowledge: ${opt} requires a value" >&2
+        usage >&2
+        exit 2
+    fi
+}
+
 while [ $# -gt 0 ]; do
     case "$1" in
-        --query) QUERY="${2:-}"; shift 2 ;;
-        --profile) PROFILE="${2:-}"; shift 2 ;;
-        --technology) TECHNOLOGY="${2:-}"; shift 2 ;;
-        --domain) DOMAIN="${2:-}"; shift 2 ;;
-        --match) MATCH="${2:-}"; shift 2 ;;
-        -k|--limit) LIMIT="${2:-}"; shift 2 ;;
-        --status) STATUS="${2:-}"; shift 2 ;;
-        --platform) PLATFORM="${2:-}"; shift 2 ;;
-        --project-root) PROJECT_ROOT="${2:-}"; shift 2 ;;
-        --knowledge-root) KNOWLEDGE_ROOT="${2:-}"; shift 2 ;;
+        --query) require_option_value "$@"; QUERY="$2"; shift 2 ;;
+        --profile) require_option_value "$@"; PROFILE="$2"; shift 2 ;;
+        --technology) require_option_value "$@"; TECHNOLOGY="$2"; shift 2 ;;
+        --domain) require_option_value "$@"; DOMAIN="$2"; shift 2 ;;
+        --match) require_option_value "$@"; MATCH="$2"; shift 2 ;;
+        -k|--limit) require_option_value "$@"; LIMIT="$2"; shift 2 ;;
+        --status) require_option_value "$@"; STATUS="$2"; shift 2 ;;
+        --platform) require_option_value "$@"; PLATFORM="$2"; shift 2 ;;
+        --project-root) require_option_value "$@"; PROJECT_ROOT="$2"; shift 2 ;;
+        --knowledge-root) require_option_value "$@"; KNOWLEDGE_ROOT="$2"; shift 2 ;;
         --include-shared) INCLUDE_SHARED=1; shift ;;
         --allow-unlocated) ALLOW_UNLOCATED=1; shift ;;
         -h|--help) usage; exit 0 ;;
