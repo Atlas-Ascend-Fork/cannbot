@@ -325,6 +325,17 @@ class OrchestratorTest(unittest.TestCase):
         self.assertEqual(task.get("pass_seq"), 1)
         self.assertNotIn("advice", task)
 
+    def test_resume_with_missing_task_status_fails_before_dispatch(self):
+        nodes = [_node("a"), _node("b", depends_on=["a"])]
+        wd, _, _ = self._legacy_work_dir(nodes, {"a": {"status": "pass", "retries": 0}})
+        proc = subprocess.run(
+            [sys.executable, str(SKILL_ROOT / "scripts/get_task.py"), wd],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertIn("status.json 缺少任务状态: ['b']", proc.stderr)
+
     def test_checkpoint_snapshot_taken(self):
         nodes = [
             _node("setup"),
@@ -1481,6 +1492,24 @@ class RunAgentEnvTest(unittest.TestCase):
             self.assertEqual(reply, "executed")
             self.assertEqual(captured["cwd"], wd)
             self.assertEqual(captured["env"]["PWD"], wd)
+
+
+class ValidateDependencyDepthTest(unittest.TestCase):
+    """深度不受 Python 调用栈限制，且环仍返回可诊断路径。"""
+
+    def test_reverse_ordered_chain_over_python_recursion_limit(self):
+        count = 1100
+        nodes = [
+            _node("task-%04d" % i, depends_on=[] if i == 0 else ["task-%04d" % (i - 1)])
+            for i in reversed(range(count))
+        ]
+        config = {"workflow": "deep-chain", "max_parallel": 1, "nodes": nodes}
+        self.assertIsNone(get_task.validate_workflow(config))
+
+    def test_cycle_reports_path(self):
+        nodes = [_node("a", depends_on=["b"]), _node("b", depends_on=["a"])]
+        config = {"workflow": "cycle", "max_parallel": 1, "nodes": nodes}
+        self.assertEqual(get_task.validate_workflow(config), "依赖成环: a -> b -> a")
 
 
 if __name__ == "__main__":

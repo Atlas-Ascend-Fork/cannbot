@@ -186,27 +186,34 @@ def _validate_dependency_edges(deps):
         if unknown:
             return "%s.depends_on 引用不存在的节点: %s" % (tid, unknown)
 
-    state, stack = [], []  # state: 访问过的节点; stack: 当前 DFS 路径
-
-    def visit(tid):
-        state.append(tid)
-        stack.append(tid)
-        for dep in deps[tid]:
-            if dep in stack:
-                cycle_start = stack.index(dep)
-                return stack[cycle_start:] + [dep]
-            if dep not in state:
-                c = visit(dep)
-                if c:
-                    return c
-        stack.pop()
-        return None
-
-    for tid in deps:  # ponytail: 递归 DFS，超深依赖链（>1000 层）时再改迭代
-        if tid not in state:
-            cyc = visit(tid)
-            if cyc:
-                return "依赖成环: %s" % " -> ".join(cyc)
+    # 0=unseen, 1=on the current DFS path, 2=fully visited.
+    state, path, path_index = {}, [], {}
+    for tid in deps:
+        if tid in state:
+            continue
+        state[tid] = 1
+        path_index[tid] = len(path)
+        path.append(tid)
+        stack = [(tid, iter(deps[tid]))]
+        while stack:
+            current, children = stack[-1]
+            dep = next(children, None)
+            if dep is None:
+                state[current] = 2
+                del path_index[current]
+                path.pop()
+                stack.pop()
+                continue
+            dep_state = state.get(dep, 0)
+            if dep_state == 1:
+                cycle_start = path_index[dep]
+                return "依赖成环: %s" % " -> ".join(path[cycle_start:] + [dep])
+            if dep_state == 2:
+                continue
+            state[dep] = 1
+            path_index[dep] = len(path)
+            path.append(dep)
+            stack.append((dep, iter(deps[dep])))
     return None
 
 
