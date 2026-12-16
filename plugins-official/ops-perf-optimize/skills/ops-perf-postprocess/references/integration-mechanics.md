@@ -102,6 +102,7 @@ template<int RANK> __global__ __aicore__ void xlog1py(GM_ADDR x, GM_ADDR y, GM_A
 要点：
 - `DTYPE_X` 是注册框架注入的输入 dtype 宏——**新 kernel 用它做模板实参，别自己判 dtype**。
 - 新路径用**自己的 TilingData 结构**（`GET_TILING_DATA_WITH_STRUCT` 换成新结构）。
+- **禁止裸 GM 指针强转**：不得用 `reinterpret_cast<const __gm__ <TilingData>*>(tiling)` 或等价写法直接解引用 `tiling` 读取字段来替代 `GET_TILING_DATA` / `GET_TILING_DATA_WITH_STRUCT`。ACLNN 路径下 `tiling` 是有效 GM 地址，但 GE/TBE JIT 动态图路径会由编译器把 tiling 字段作为编译期常量注入，kernel 收到的 `tiling` 不是有效 GM 地址；裸 `__gm__` 解引用会越界并报 AI Core `error code = 271`。新 TilingData 也必须通过 `GET_TILING_DATA_WITH_STRUCT` 读取。
 - 新 kernel 类要提供 `Init(ins, outs, &td)` / `Process()` 同样的接口形态。
 
 ## 3. 自定义注册工程 → 原注册工程的映射
@@ -147,7 +148,7 @@ ge::graphStatus Xlog1pyTiling::RunTiling() {
 - 新 TilingData 结构 host/kernel 两侧定义必须一致（字段顺序、类型、对齐）。
 - 新 kernel 头文件加算子前缀，避免和原 kernel 的类型/宏重名。
 - **kernel 源文件名/符号前缀须与 OpType 一致**（某些构建按 OpType 定位 kernel 源）——否则 kernel 二进制不编译、运行时报 `561000`（`ParseDynamicKernels` 找不到）。改名验证法改 OpType 时，文件名一并对齐。
-- `GET_TILING_DATA_WITH_STRUCT` 的结构类型要和 host 实际 `SetTilingKey` 的分支匹配。
+- `GET_TILING_DATA_WITH_STRUCT` 的结构类型要和 host 实际 `SetTilingKey` 的分支匹配；禁止用裸 `__gm__` 指针强转读取 `tiling`（GE/TBE JIT 路径下 `tiling` 不是有效 GM 地址，会触发 AI Core `error code = 271`，见 §2）。
 - 尾轴广播、对齐、Cast 等是功能验收高发区——用 TTK 标准 skill（`ttk-how-diagnose`）+ `ascendc-precision-debug` 定位。
 - **OpType 与 CANN 内置算子同名**（`opp/built-in/.../ops_legacy/<optype>`）：vendor 部署时 aclnn 可能解析到内置 kernel，症状是 TTK aclnn 全 `NO_OUTPUT`/AIcore 崩。Stage B 先做只读早检，再按下文命名四位一致规则建立验证副本；不能依赖环境变量绕过。
 

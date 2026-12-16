@@ -39,6 +39,18 @@ python3 "$WORKFLOW_SCRIPTS/validate_postprocess_performance.py" \
 
 功能/性能计时 CSV 的列约定为 `case_id,total_us`（泛化模式功能/性能合一）；非计时行不伪造正 `total_us`，host_only 行另见 `dsl-integration.md`。`validate_postprocess_performance.py` 的完整参数集：必选 `--manifest/--target-soc/--baseline-functional/--candidate-functional/--baseline-performance/--candidate-performance/--out`；可选 `--baseline-functional-errors/--candidate-functional-errors`（预期报错行的前后错误结果）、`--baseline-functional-host-checks/--candidate-functional-host-checks`（host_only 行语义证据）、`--baseline-functional-baseline-failures/--candidate-functional-baseline-failures`（原实现无法执行行的已知基线失败语义证据，注意参数名为双段 `functional-baseline-failures`，不存在 `--baseline-functional-failures` 这一形式）、schema2 gate 的 `--functional-effect-evidence/--performance-effect-evidence`（逐 case proof）与 `--functional-same-implementation/--performance-same-implementation`（同源码/构建/加载 no-op）。
 
+## GEIR 回归门禁（冻结用例存在时）
+
+目标算子工程存在冻结 GEIR 用例时，最终集成验收除两套全集外还必须执行 GEIR 四组合回归；ACLNN 功能回归通过不能替代 GEIR 回归。
+
+1. **先失效旧缓存**：GE 的 atc kernel cache（`$HOME/atc_data/kernel_cache/`）不按算子 kernel 源码哈希，重建安装后可能静默执行旧 kernel。跑 GEIR 前先清理/失效该算子的旧缓存条目（或重定位 kernel 源码使缓存键变化），并记录 kernel 源码 digest 与失效动作；早于缓存刷新的 GEIR 结果无效，不能作为验收证据。
+2. **四组合全跑**：使用工程冻结的 GEIR L0 用例与原 golden，按以下 flag 组合逐项执行 `ttk geir`，四组均须全部通过：
+   - `src-static`：`-c=true -d=false -b=false`
+   - `src-dyn`：`-c=false -d=true -b=false`
+   - `bin-static`：`-c=true -d=false -b=release`
+   - `bin-dyn`：`-c=false -d=true -b=release`
+3. **证据**：记录每组命令、用例 ID、结果 CSV 与源码/构建/实际加载身份。任一组合失败或缺失即不得通过最终集成验收；修复后按新身份重跑受影响组合。
+
 ## 需要回路由时
 
 `route_required` 表示单例变慢超过阈值，结果始终保留逐例变化。以运行时可计算的 dtype/shape/attrs/format/模板条件求安全分区，形成 `regression-routing.md`：退化证据 → 条件 → 原 host/tiling/kernel/依赖入口 → 源码位置 → 边界验证。原代码指本次修改前原始实现，不是任意上一轮候选。按实际算法适用条件选择实现，不得将已测输入列表用作运行时白名单；禁止按 case ID/CSV 序号、测试标志或缓存的测量值分派。

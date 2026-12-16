@@ -32,6 +32,7 @@ description: AscendC / CANNBot-DSL 算子性能优化的五阶段主编排入口
 - 派发信封中的路径一律是解析后的绝对路径；`$WORKFLOW_ROOT`/`$WORKFLOW_SCRIPTS` 只在主 Agent 侧作为变量。子 agent 调用工作流脚本用信封绝对路径，工作目录内的常规相对操作不受限。
 - `known_baseline_failure` 经证据确认且不恶化时为 `conditional_pass`，不因此终止任务；新失败或恶化只淘汰/修复该候选。未证实的失败不得冒充基线失败。
 - 精度诊断固定持续执行，不设总时长、轮次、Agent turn 或 token 上限；命令防挂死措施不等于诊断预算。
+- 目标算子工程存在冻结 GEIR 用例时，最终集成验收必须在失效 `$HOME/atc_data/kernel_cache/` 下该算子旧缓存后重跑 GEIR 四组合（`src-static`/`src-dyn`/`bin-static`/`bin-dyn`）并全部通过；ACLNN 功能回归通过不能替代 GEIR 回归。
 - `性能调优报告.md` 从状态初始化开始持续更新；缺阶段、过期证据、两个全集未通过后处理门禁或回路由未验证时，不得宣布完成。
 
 知识回流由后处理按 [知识回流步骤](../ops-perf-postprocess/SKILL.md#知识回流按启动时的用户选择)执行，语料独立存放，经验卡写入本地知识仓对应语言的 `runbooks/performance/`，本地优先软链接复用。

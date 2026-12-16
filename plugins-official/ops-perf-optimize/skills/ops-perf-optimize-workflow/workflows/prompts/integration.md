@@ -43,7 +43,7 @@ OUTPUT_ARTIFACTS:
   <when CODE_REVIEW_SKILL is enabled: $OUTPUT_DIR/integration/code-review.md>
   <VERIFY_REPORT.md and final integrated source identity>
 ACCEPTANCE:
-  <original invocation preserved; public API/constraints/dtypes have zero diff; safety gates pass; no edits to non-target chip-family implementations/dependencies; fast-forward path proves tree/blob identity, rebuild artifact SHA equality and full L0 smoke pass with an evidence-reuse list; both full inventories pass strict/conditional precision and the integration gate on the run's target SoC; regressed predicates execute original code and the final routed binary has been fully revalidated; no-op requires original-identity full coverage evidence>
+  <original invocation preserved; public API/constraints/dtypes have zero diff; safety gates pass; no edits to non-target chip-family implementations/dependencies; fast-forward path proves tree/blob identity, rebuild artifact SHA equality and full L0 smoke pass with an evidence-reuse list; both full inventories pass strict/conditional precision and the integration gate on the run's target SoC; when frozen GEIR cases exist, the four-combination GEIR regression passes after atc kernel-cache invalidation; regressed predicates execute original code and the final routed binary has been fully revalidated; no-op requires original-identity full coverage evidence>
 CONDITIONAL_SKILLS:
   <when CODE_REVIEW_SKILL is enabled: its frozen name and absolute path to the installed SKILL.md (skill_base = its parent directory)>
   <ascendc-mc2-best-practice for confirmed MC²/multi-rank input; CANN-Bench only when requested>

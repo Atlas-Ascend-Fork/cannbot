@@ -9,6 +9,10 @@ description: 实施已选定的 AscendC / CANNBot-DSL 优化方案，完成试�
 
 修改范围、公开接口和非目标路径按契约及 `$WORKFLOW_ROOT/workflows/references/source-isolation.md` 执行。使用 run worktree，按 harness-git 协议保存 attempt commit。
 
+## 实现约束
+
+- kernel 侧读取 tiling 必须使用 `GET_TILING_DATA` / `GET_TILING_DATA_WITH_STRUCT`（新 TilingData 结构用 `GET_TILING_DATA_WITH_STRUCT(<结构>, td, tiling)`），禁止用 `reinterpret_cast<const __gm__ <TilingData>*>(tiling)` 或等价的裸 `__gm__` 指针强转直接解引用 `tiling`。ACLNN 预编译路径传入的是有效 GM 指针，但 GE/TBE JIT 动态图路径会把 tiling 字段作为编译期常量注入，裸解引用会访问无效 GM 地址并触发 AI Core 越界（`error code = 271`）；存在冻结 GEIR 用例时该路径必须保持全绿。
+
 ## 实施循环
 
 1. 复用基线的构建和测试入口，按冻结的计算映射、精度路径与流水完成方案修改。工程实际情况与方案有差异时，在契约范围内调整实现并记录原因；需要改变引擎、必要补偿/舍入特征或 scope 时交回主 Agent。

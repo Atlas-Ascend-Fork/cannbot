@@ -159,6 +159,7 @@ generalization 保留既有规则：
 - 结构空间判定以算子内在最小成本 roofline 为普适锚点，`REFERENCE_PERF` 仅在恰有可比实现时作机会性增强、缺参考不阻塞不降级；结构方向台账无 `not_attempted`/`blocked_by_scope` 残留（否则终态为 `awaiting_operator` + `structural_headroom_unrealized`，不得伪装 `success/completed`）。
 - 最终保留 commit（final 标签）完成功能/性能全集验收，原工程经条件化合并（fast-forward 等价或全量复验）交付，非目标芯片族与未涉及模板保持原实现。
 - 目标 SoC 上的两个全集均无新增或恶化的精度失败，性能通过后处理逐例门禁。回路由和 no-op 均须有最终身份的全集证据。
+- 存在冻结 GEIR 用例时，最终集成验收已完成清缓存后的四组合 GEIR 回归并全部通过；ACLNN 功能回归结果不作为 GEIR 通过证据。
 - `性能调优报告.md` 与机器状态一致，逐轮/最终性能、精度异常、是否达标、未决问题和安全恢复点完整。泛化内外层计数和最终 ratio 完整。
 - 正常成功、失败、等待用户或 blocker 返回前更新状态与报告；finish success 需全部四阶段完成且证据 SHA 未变，不能用对话替代落盘结果。
 

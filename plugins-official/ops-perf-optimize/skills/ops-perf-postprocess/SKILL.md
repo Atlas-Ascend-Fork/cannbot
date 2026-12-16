@@ -76,8 +76,9 @@ description: 用于将验收后的性能优化 demo 回集成原工程，保护�
 2. 按 [merge-protocol.md](references/merge-protocol.md) 执行合并交付：先用 `git_workspace.py merge-check` 判定条件①（fast-forward 等价）/条件②（并发变更）；条件①免两套全集重测（树哈希等价 + 原工程重建产物 SHA 比对 + 按冻结回归验收子集的回归验证 + 证据复用清单），条件②全量复验。发现原工程并发改动先返回冲突证据。计划提交主 Agent 冻结后实施，注册/直调均保持原入口。
 3. 加载 共享源码隔离路由（`$WORKFLOW_ROOT/workflows/references/source-isolation.md`）与 `ops-perf-acceptance-criteria` 的精度、性能采集与抖动路由；按基线 `source-compatibility.md` 中的 NpuArch 归族，在目标设备上验证并记录实际型号；审阅同族泛化，不得新增具体型号专属门禁，回写 diff 中不得写死核数/UB/L2 等硬件参数（同族资源差异以实际平台查询处理）。
 4. 执行原工程前后功能全集、性能全集精度与逐 case 性能检查；冻结的预期报错行按参考文档检查前后错误语义，不编造 kernel 耗时。冻结策略要求回路由时按真实输入谓词回原代码，新身份完整复验。无优化时仍交付有覆盖证据的 no-op。
-5. 仅用户要求 CANN-Bench 时读取 `$WORKFLOW_ROOT/workflows/cannbench-a5-baseline-collection.md`。
-6. 交付安全/精度 gates、目标 SoC 的 `postprocess-performance-<soc>.json`、回路由证据和 `VERIFY_REPORT.md`。两个全集均须通过后处理门禁。快进合并时，复用已有全集结果须提交 `merge-equivalence.json`，证明合入版本与已验收版本等价。最终报告引用集成后的真实身份。阶段产物写入 `$OUTPUT_DIR/integration/`。
+5. 目标算子工程存在冻结 GEIR 用例时执行 GEIR 回归门禁：先失效 `$HOME/atc_data/kernel_cache/` 下该算子的旧缓存（GE atc kernel cache 不按 kernel 源码哈希，重建后可能静默复用旧 kernel），再用冻结用例与原 golden 重跑 `src-static`/`src-dyn`/`bin-static`/`bin-dyn` 四组合并全部通过；ACLNN 功能回归通过不能替代 GEIR 回归。命令与证据要求见 [postprocessing.md](references/postprocessing.md)。
+6. 仅用户要求 CANN-Bench 时读取 `$WORKFLOW_ROOT/workflows/cannbench-a5-baseline-collection.md`。
+7. 交付安全/精度 gates、目标 SoC 的 `postprocess-performance-<soc>.json`、回路由证据和 `VERIFY_REPORT.md`。两个全集均须通过后处理门禁。快进合并时，复用已有全集结果须提交 `merge-equivalence.json`，证明合入版本与已验收版本等价。最终报告引用集成后的真实身份。阶段产物写入 `$OUTPUT_DIR/integration/`。
 
 ## DSL 执行与交付
 
