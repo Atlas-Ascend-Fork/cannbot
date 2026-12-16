@@ -162,8 +162,8 @@ function parseArgs(argv) {
   }
   validateInstallName(pluginId, "plugin id");
   const options = { command, pluginId, target: process.cwd(), dryRun: false, json: false };
-  for (let index = 0; index < rest.length; index += 1) {
-    const key = rest[index];
+  for (let index = 0; index < rest.length;) {
+    const key = rest[index++];
     if (key === "--dry-run") {
       options.dryRun = true;
       continue;
@@ -172,17 +172,20 @@ function parseArgs(argv) {
       options.json = true;
       continue;
     }
-    const value = rest[index + 1];
+    const value = rest[index++];
     if (key === "--plugin-enable") {
-      if (!value || !rest[index + 2] || !["on", "off"].includes(rest[index + 2])) {
+      const state = rest[index++];
+      if (!value || value.startsWith("-") || !["on", "off"].includes(state)) {
         fail("--plugin-enable requires <name> <on|off>");
       }
       options.pluginEnable = value;
-      options.pluginEnableState = rest[index + 2];
-      index += 2;
+      options.pluginEnableState = state;
       continue;
     }
-    if (!value) fail(`missing value for ${key}`);
+    if (!value || value.startsWith("-")) {
+      if (key === "--target") fail("missing value for --target (use ./ for a directory name starting with -)");
+      fail(`missing value for ${key}`);
+    }
     if (key === "--tool") options.tool = value === "claudecode" ? "claude" : value;
     else if (key === "--target") options.target = resolve(value);
     else if (key === "--source" || key === "--repo") options.source = resolve(value);
@@ -190,10 +193,9 @@ function parseArgs(argv) {
     else if (key === "--mode") options.mode = value;
     else if (key === "--override-skills") options.overrideSkills = resolve(value);
     else if (key === "--skills") {
-      if (options.skills !== undefined || value.startsWith("--")) fail("--skills requires one SHA or local repository path");
+      if (options.skills !== undefined) fail("--skills requires one SHA or local repository path");
       options.skills = value;
     } else fail(`unknown option: ${key}`);
-    index += 1;
   }
   if (options.json && !options.dryRun) {
     fail("--json is only supported with --dry-run");

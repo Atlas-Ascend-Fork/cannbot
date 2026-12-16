@@ -2061,3 +2061,42 @@ for (const [tool, ownerTool] of [["codex", "opencode"], ["opencode", "codex"], [
       .some((item) => item.plugin === "custom-superkernel-workflow" && item.skills.includes(installedPath)));
   });
 }
+
+test("a missing target value cannot use the next flag as a directory", () => {
+  const sandbox = createSandbox("cannbot-missing-install-target-");
+  const pluginRoot = join(sandbox, "plugin");
+  const manifest = join(pluginRoot, ".claude-plugin", "plugin.json");
+  const skill = join(pluginRoot, "skills", "fixture-hello", "SKILL.md");
+  mkdirSync(dirname(manifest), { recursive: true });
+  mkdirSync(dirname(skill), { recursive: true });
+  writeFileSync(manifest, JSON.stringify({
+    name: "cli-target-fixture",
+    version: "1.0.0",
+    description: "Local install argument fixture",
+  }));
+  writeFileSync(skill, "---\nname: fixture-hello\ndescription: local fixture\n---\n");
+
+  const run = (...args) => spawnSync(process.execPath, [
+    cli, "install", "cli-target-fixture", "--tool", "dsh",
+    "--plugin-dir", pluginRoot, ...args,
+  ], { cwd: sandbox, encoding: "utf8" });
+
+  for (const nextOption of ["--mode", "-o"]) {
+    const missing = run("--target", nextOption);
+    assert.equal(missing.status, 1, missing.stderr);
+    assert.match(missing.stderr, /missing value for --target.*\.\//);
+    assert.equal(existsSync(join(sandbox, nextOption)), false);
+  }
+  for (const args of [[], ["--mode"], ["example"], ["example", "invalid"]]) {
+    const incomplete = run("--plugin-enable", ...args);
+    assert.equal(incomplete.status, 1);
+    assert.match(incomplete.stderr, /--plugin-enable requires <name> <on\|off>/);
+  }
+  const missingSkills = run("--skills", "-o");
+  assert.equal(missingSkills.status, 1, missingSkills.stderr);
+  assert.match(missingSkills.stderr, /missing value for --skills/);
+
+  const explicit = run("--target", "./--project");
+  assert.equal(explicit.status, 0, explicit.stderr);
+  assert.equal(existsSync(join(sandbox, "--project", ".dsh", "cannbot-plugin.json")), true);
+});
