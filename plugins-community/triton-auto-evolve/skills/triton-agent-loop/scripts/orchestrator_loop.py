@@ -49,6 +49,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import logging
 import os
@@ -82,6 +83,47 @@ REPO_OPS_CANDIDATES = [
 ]
 
 _ORCH_T0 = time.monotonic()
+
+
+_REQUIRED_GENE_OPS_ATTRS = (
+    "mutate",
+    "select_combo",
+    "crossover",
+    "build_manifest_fields",
+    "update_fitness",
+)
+
+
+def _get_gene_ops() -> Any:
+    """延迟导入同目录 gene_ops，避免非 gene-fusion 路径引入额外加载开销。"""
+    cached = sys.modules.get("gene_ops")
+    if cached is not None:
+        return cached
+    gene_ops_path = SCRIPT_DIR / "gene_ops.py"
+    spec = importlib.util.spec_from_file_location("gene_ops", gene_ops_path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Unable to load gene_ops spec from {gene_ops_path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    try:
+        spec.loader.exec_module(module)
+    except Exception:
+        sys.modules.pop(spec.name, None)
+        raise
+    return module
+
+
+def _ensure_gene_ops_ready() -> None:
+    """预热 gene_ops 并集中校验直派链路所需的全部必需接口。"""
+    gene_ops = _get_gene_ops()
+    missing = [
+        name
+        for name in _REQUIRED_GENE_OPS_ATTRS
+        if not callable(getattr(gene_ops, name, None))
+    ]
+    if missing:
+        missing_str = ", ".join(missing)
+        raise ImportError(f"gene_ops missing required interface(s): {missing_str}")
 
 
 def _stage(label: str) -> None:
@@ -620,6 +662,7 @@ def _build_routes_spec(
     mix: dict[str, Any],
 ) -> list[tuple[str, str, list[str], str]]:
     """Build the (route_id, route_type, gene_ids, hypothesis) route spec list."""
+    gene_ops = _get_gene_ops()
     routes_spec: list[tuple[str, str, list[str], str]] = []
     n_elite = int(mix.get("elite_count", 1) or 0)
     n_cross = int(mix.get("crossover_count", 1) or 0)
@@ -894,6 +937,7 @@ class RenderSpec:
 
 def _render_route_manifests(spec: RenderSpec) -> list[Path]:
     """Render the .task_manifest.json for each route in routes_spec."""
+    gene_ops = _get_gene_ops()
     manifest_paths: list[Path] = []
     for route_id, route_type, gene_ids, hypothesis in spec.routes_spec:
         route_work_dir = spec.work_dir / route_id
@@ -955,6 +999,7 @@ def _record_gene_pool(
     work_dir: Path,
 ) -> None:
     """G6 记账：适应度更新 + tested combos（update_fitness 原地改池，返回值仅 log）。"""
+    gene_ops = _get_gene_ops()
     gene_ops.update_fitness(pool, accepted, round_index=current_round)
     pool["route_results"] = [
         {k: v for k, v in acc.items() if k != "round_result"} for acc in accepted
@@ -1008,64 +1053,48 @@ class GfDirectSpec:
 
 
 def dispatch_gene_fusion_direct(spec: GfDirectSpec) -> dict[str, Any]:
-    """H1 Round 2+ 直派：跳过父 sub agent，编排器直接完成 G0-G6；前置不满足返回 fallback。"""
-    import gene_ops  # 同目录，延迟导入避免非 gene-fusion 路径的开销
-
-    op_dir, op_name = spec.op_dir, spec.op_name
-    current_round, baseline_dir = spec.current_round, spec.baseline_dir
-    config, strategy = spec.config, spec.strategy
-    round_index, op_category = spec.round_index, spec.op_category
-    task_desc, task_json = spec.task_desc, spec.task_json
-    gpu_kernel_ref, gpu_perf_csv = spec.gpu_kernel_ref, spec.gpu_perf_csv
-    arch, mode = spec.arch, spec.mode
-    work_dir = op_dir / f"opt-round-{current_round}"
+    """H1 Round 2+ 直派: 跳过父 sub agent，编排器直接完成 G0-G6。"""
+    # 入口预热 gene_ops 并集中校验直派链路所需的全部接口
+    _ensure_gene_ops_ready()
+    work_dir = spec.op_dir / f"opt-round-{spec.current_round}"
     gf = _resolve_gf_context(GfResolveSpec(
-        op_dir=op_dir, current_round=current_round, baseline_dir=baseline_dir, config=config,
-        strategy=strategy, round_index=round_index, op_category=op_category,
+        op_dir=spec.op_dir, current_round=spec.current_round, baseline_dir=spec.baseline_dir,
+        config=spec.config, strategy=spec.strategy, round_index=spec.round_index,
+        op_category=spec.op_category,
     ))
     if isinstance(gf, dict):
         return gf
-    pool, fusion_plan = gf.pool, gf.fusion_plan
-    decision, mix = gf.decision, gf.mix
-    rng, params_cfg = gf.rng, gf.params_cfg
-    prev_best, elite_gene_ids = gf.prev_best, gf.elite_gene_ids
-
-    routes_spec = _build_routes_spec(pool, params_cfg, rng, elite_gene_ids, mix)
-
-    # 渲染 route manifest（build_manifest_fields 结构化字段 + 轮级公共字段）
+    routes_spec = _build_routes_spec(
+        gf.pool, gf.params_cfg, gf.rng, gf.elite_gene_ids, gf.mix
+    )
+    # 渲染 route manifest 与并行派发
     manifest_paths = _render_route_manifests(RenderSpec(
-        work_dir=work_dir, baseline_dir=baseline_dir, pool=pool, routes_spec=routes_spec,
-        op_name=op_name, current_round=current_round, fusion_plan=fusion_plan, mode=mode,
-        arch=arch, task_desc=task_desc, task_json=task_json, gpu_kernel_ref=gpu_kernel_ref,
-        gpu_perf_csv=gpu_perf_csv, prev_best=prev_best,
+        work_dir=work_dir, baseline_dir=spec.baseline_dir, pool=gf.pool,
+        routes_spec=routes_spec, op_name=spec.op_name, current_round=spec.current_round,
+        fusion_plan=gf.fusion_plan, mode=spec.mode, arch=spec.arch,
+        task_desc=spec.task_desc, task_json=spec.task_json,
+        gpu_kernel_ref=spec.gpu_kernel_ref, gpu_perf_csv=spec.gpu_perf_csv,
+        prev_best=gf.prev_best,
     ))
-
-    # 并行派发（TRITON_DISPATCH_PARALLEL 可覆盖为 ops wrapper 以获得钉卡）
-    parallel = _dispatch_routes_parallel(work_dir, params_cfg, current_round, manifest_paths)
+    parallel = _dispatch_routes_parallel(
+        work_dir, gf.params_cfg, spec.current_round, manifest_paths
+    )
     if parallel.get("status") in ("timeout", "failed"):
         return parallel
-
-    # 收集 + 语义质检（H1a）：拒收 route 整条剔除
+    # 收集质检（H1a）+ G6 记账 + H1 合并 proposed_genes
     accepted, rejected, any_timeout = _collect_and_validate(work_dir, routes_spec, parallel)
-
-    # G6 记账：适应度更新 + tested combos（update_fitness 原地改池，返回值仅 log）
-    _record_gene_pool(pool, accepted, current_round, work_dir)
-
-    # H1 下沉：proposed_genes 合并（去重 + 范围校验，不做推理）
-    merged_proposals = _merge_proposals(pool, accepted)
-    save_json(work_dir / "gene_pool.json", pool)
-
-    # 组装父级 round_result.json（与父会话路径格式一致，供 update_round_index 消费）
+    _record_gene_pool(gf.pool, accepted, spec.current_round, work_dir)
+    merged_proposals = _merge_proposals(gf.pool, accepted)
+    save_json(work_dir / "gene_pool.json", gf.pool)
+    # 组装父级 round_result.json 并渲染报告产物
     parent_rr = _build_parent_round_result(ParentRRSpec(
-        work_dir=work_dir, current_round=current_round, config=config, round_index=round_index,
-        decision=decision, baseline_dir=baseline_dir, mix=mix, accepted=accepted,
-        rejected=rejected, any_timeout=any_timeout, merged_proposals=merged_proposals,
+        work_dir=work_dir, current_round=spec.current_round, config=spec.config,
+        round_index=spec.round_index, decision=gf.decision, baseline_dir=spec.baseline_dir,
+        mix=gf.mix, accepted=accepted, rejected=rejected, any_timeout=any_timeout,
+        merged_proposals=merged_proposals,
     ))
     save_json(work_dir / "round_result.json", parent_rr)
-
-    # 产物渲染：report.md 走 python 模板（④s）；叙述类走 H2 小模型（best-effort）
-    _render_gf_artifacts(work_dir, current_round, params_cfg)
-
+    _render_gf_artifacts(work_dir, spec.current_round, gf.params_cfg)
     return {"status": parent_rr["status"], "round_result": parent_rr, "direct_dispatch": True}
 
 
