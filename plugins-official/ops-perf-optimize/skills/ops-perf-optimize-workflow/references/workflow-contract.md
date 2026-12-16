@@ -137,7 +137,7 @@ generalization 保留既有规则：
 
 用户要求使用本地知识库，或通过 `CANNBOT_KNOWLEDGE_ROOT`、项目 `.cannbot/knowledge.env` 配置了知识仓时，在首次需要查询前从项目目录运行一次 `knowledge-query` 的 `discover --json`（用户指定仓根时传 `--knowledge-root`）。将结果中的绝对路径 `root` 作为 `KB_ROOT` 传给需要检索的阶段。未启用或用户明确关闭时省略本地检索和该字段。启用后不可用记 `kb_unavailable` 并继续。
 
-派发前主 Agent 必须读取本次 `ROLE` 对应的 `workflows/prompts/<role>.md`，按[通用信封](../workflows/task-prompts.md)和角色模板逐字段填写信封。信封内路径与工作流脚本调用必须是解析后的绝对路径，`$WORKFLOW_ROOT`/`$WORKFLOW_SCRIPTS` 是主 Agent 侧占位符而非环境变量；子 agent 在自己工作目录内的常规相对路径操作不受影响。同一 `ROLE` 已有 `in_progress` 或取消中的会话时，先核对保存点与产物再决定是否补派；预计超过 2 分钟的命令建议后台执行并轮询日志。
+派发前主 Agent 必须读取本次 `ROLE` 对应的 `workflows/prompts/<role>.md`，按[通用信封](../workflows/task-prompts.md)和角色模板逐字段填写信封，并按[共享机执行纪律](../workflows/references/execution-discipline.md)填写 `RESOURCE_DISCIPLINE`（`nice -n 19`、CPU 线程上限、默认单卡与进程组清理，子代理交接自证）。信封内路径与工作流脚本调用必须是解析后的绝对路径，`$WORKFLOW_ROOT`/`$WORKFLOW_SCRIPTS` 是主 Agent 侧占位符而非环境变量；子 agent 在自己工作目录内的常规相对路径操作不受影响。同一 `ROLE` 已有 `in_progress` 或取消中的会话时，先核对保存点与产物再决定是否补派；预计超过 2 分钟的命令建议后台执行并轮询日志。
 
 使用 `$WORKFLOW_SCRIPTS/workflow_state.py` 管理状态，具体命令和字段按需读取 `$WORKFLOW_ROOT/workflows/references/state-reporting.md`。主 Agent 派发前 mark in_progress，验收后 complete；诊断假设/候选变化时记录 progress。阶段没有真实开始时间就保留未知，不伪造耗时。
 

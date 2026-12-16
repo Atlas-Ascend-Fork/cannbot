@@ -19,6 +19,7 @@
 
 1. **读取本 ROLE 的角色模板**：先完整读取 `$WORKFLOW_ROOT/workflows/prompts/<role>.md`，按模板字段逐项填写信封。只凭下方“通用信封”手写视为派发准备未完成，容易漏掉角色固定产物（例如 implementation 的 `final-functional-regression.md`、`final-performance-comparison.md`）。
 2. **信封与工作流脚本路径用绝对路径**：信封中的每条路径、以及子 agent 对工作流脚本（`scripts/` 目录下）的调用，必须使用解析后的绝对路径；`WORKFLOW_ROOT`/`WORKFLOW_SCRIPTS` 是主 Agent 侧的占位符，**不是环境变量**，不要当 shell 变量展开。子 agent 在自己工作目录内对普通文件做 `sed`/`grep`/`ls` 等常规相对路径操作不受此限制。
+3. **填写共享机资源纪律（`RESOURCE_DISCIPLINE`）**：按 [`references/execution-discipline.md`](references/execution-discipline.md) 在信封中明确 `nice -n 19`、CPU 线程上限（`OMP_NUM_THREADS=1` 等）、默认单卡与进程组清理要求，并要求子代理在交接中自证已执行。
 
 ## 通用信封
 
@@ -41,6 +42,7 @@ CODE_DIR: <assigned isolated absolute path>
 INPUT_ARTIFACTS: <absolute paths, one per line>
 OUTPUT_ARTIFACTS: <absolute paths, one per line>
 ACCEPTANCE: <本次角色模板指定的验收项>
+RESOURCE_DISCIPLINE: <shared-host limits per workflows/references/execution-discipline.md: nice -n 19, OMP/OPENBLAS/MKL/TORCH_NUM_THREADS=1, default single device, bounded build -j, setsid/pgrp cleanup>
 CONDITIONAL_SKILLS: <additional skills required by the selected route, or absent>
 ```
 

@@ -11,6 +11,11 @@
 
 """Validate that an implementation completed the assigned optimization scheme without substitution.
 
+Note: ``implementation_mode="exact"`` and ``substitution_policy="forbidden"``
+enforce faithful scheme/route conformance (no silent fallback or route
+substitution); they do NOT mandate output bitwise identity unless the operator
+contract explicitly requires bitwise equality.
+
 The gate accepts either a directory pair (--baseline/--candidate, legacy oracle)
 or a git revision pair (--git-repo/--baseline-rev/--candidate-rev); both modes
 run the identical semantic checks through the shared TreeSource abstraction.

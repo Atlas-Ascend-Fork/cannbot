@@ -45,7 +45,7 @@ description: 用于冻结性能任务的基线 profiling、逐 case 瓶颈诊断
 
 3. **确定修改范围和调度约束。** 读取 `$WORKFLOW_ROOT/workflows/references/source-isolation.md`，形成源码隔离 scope。启用 `schedule_policy` 时按 [调度契约](../ops-perf-acceptance-criteria/references/async-schedule-contract.md) 核验适用性；涉及跨 tile、多 engine、异步复用时补齐独立程序、约束及候选模型，未知同步事实先取证。
 
-4. **交付本轮方案。** 按分析执行参考输出一份 `analysis/roundN/analysis.md`，以及就绪方案的 exact/forbidden 实施契约和 source-isolation scope。报告覆盖每个调优 case 的瓶颈、目标差距与证据。主 Agent 冻结 scope 后交实施。
+4. **交付本轮方案。** 按分析执行参考输出一份 `analysis/roundN/analysis.md`，以及就绪方案的 exact/forbidden 实施契约和 source-isolation scope。报告覆盖每个调优 case 的瓶颈、目标差距与证据。主 Agent 冻结 scope 后交实施。其中 `implementation_mode=exact` / `substitution_policy=forbidden` 仅约束忠实实现冻结方案、不替换 route，**不等同于要求输出逐位一致**；除非用户或算子原契约显式要求逐位一致，默认**不得**将“逐位一致 / `mere==mare==0`”写入 `required_features`，允许在公开契约与原精度门禁内评估高精度等价重写（如 HF32、归约顺序调整、跨引擎异步重叠、硬件 img2col 等）。
 
 ## DSL 执行与交付
 

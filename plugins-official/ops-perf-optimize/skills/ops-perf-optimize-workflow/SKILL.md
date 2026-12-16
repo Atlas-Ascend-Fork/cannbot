@@ -30,6 +30,7 @@ description: AscendC / CANNBot-DSL 算子性能优化的五阶段主编排入口
 
 - 用例、目标、接口和验证范围是冻结输入；共享实现先复制后单独路由，非目标芯片族和未涉及模板保持原路径。只在已审核 scope 内允许原工程回写。
 - 派发信封中的路径一律是解析后的绝对路径；`$WORKFLOW_ROOT`/`$WORKFLOW_SCRIPTS` 只在主 Agent 侧作为变量。子 agent 调用工作流脚本用信封绝对路径，工作目录内的常规相对操作不受限。
+- 派发信封必须包含 `RESOURCE_DISCIPLINE`（细则见 [execution-discipline.md](workflows/references/execution-discipline.md)）：多租户共享机下执行 TTK/构建默认使用 `nice -n 19`、`OMP_NUM_THREADS=1` 等 CPU 线程上限、单卡默认与独立进程组清扫，并在交接中核对执行自证。
 - `known_baseline_failure` 经证据确认且不恶化时为 `conditional_pass`，不因此终止任务；新失败或恶化只淘汰/修复该候选。未证实的失败不得冒充基线失败。
 - 精度诊断固定持续执行，不设总时长、轮次、Agent turn 或 token 上限；命令防挂死措施不等于诊断预算。
 - 目标算子工程存在冻结 GEIR 用例时，最终集成验收必须在失效 `$HOME/atc_data/kernel_cache/` 下该算子旧缓存后重跑 GEIR 四组合（`src-static`/`src-dyn`/`bin-static`/`bin-dyn`）并全部通过；ACLNN 功能回归通过不能替代 GEIR 回归。
