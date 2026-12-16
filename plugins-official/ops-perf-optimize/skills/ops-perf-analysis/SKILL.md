@@ -24,7 +24,7 @@ description: 用于冻结性能任务的基线 profiling、逐 case 瓶颈诊断
 
 以下资料没有固定先后顺序，按当前瓶颈和证据选择。检索、引用和证据处理见[分析执行参考](references/analysis-execution.md)，本节只给入口和用途。
 
-- **本地知识库（启用时）**：使用 `knowledge-query`，先读其 SKILL 与 `references/cli.md`，确认任务目标平台后按瓶颈选卡。
+- **本地知识库（启用时）**：使用已安装的 `knowledge-query`，先读其 SKILL 与 `references/cli.md`，按[分析执行参考的知识检索方法](references/analysis-execution.md#分析标准)确认任务目标平台和语言，分别查询 `runbooks` 与 `optimizations`。本轮回流经验位于对应语言的 `runbooks/performance/`，已有优化方法仍在该语言的 `optimizations/`；两类均需覆盖，不把 Profile 当作 OKF type 或目录导航的同义词。
 - **最佳实践（`ascendc-performance-best-practices`）**：按目标代际和算子族找参考实现，对照布局、Tiling 和流水。
 - **优化方法（`ascendc-perf-optimize`）**：Tiling 建模或卡间/核间/单核流水分析，把模型与 profiling 对照。
 - **理论建模（`ops-theoretical-performance-estimation` / `ops-opmodel-toolkit`）**：在搜索、比较方案时评估适用性和决策价值；粗粒度 roofline 不足以解释实测差距，或需要比较融合、驻留、tiling、分核等候选收益时，优先尝试或复用能回答当前问题的模型。按整体计算结构选择入口：MM/Cube、融合算子、多阶段 DAG、流水空泡和映射/参数寻优优先使用 `ops-opmodel-toolkit`；单一纯 Vector/RegBase 计算链使用 `ops-theoretical-performance-estimation` 的标定引擎。跨阶段数据流即使全由 Vector 组成，也按整体 DAG 评估建模路线，内部 Vector 子图可按需细化。输入含 Skill 入口、适用平台与工作流索引；实际版本、硬件绑定、成本可信度和模型范围以核验结果为准。模型是搜索辅助证据，运行模型或达到某个预测精度不是方案进入实施的必要条件。

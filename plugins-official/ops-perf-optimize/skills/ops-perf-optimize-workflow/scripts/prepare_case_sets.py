@@ -807,6 +807,7 @@ def request_summary(request: dict[str, Any]) -> dict[str, Any]:
         "schedule_policy": request.get("schedule_policy"),
         "search_policy": request.get("search_policy"),
         "code_review_skill": request.get("code_review_skill"),
+        "experience_policy": request.get("experience_policy"),
         **_strict_precision_settings(request),
         "python": request["environments"]["python"],
         "cann": request["environments"]["cann"],
@@ -1265,6 +1266,11 @@ def _build_create_request(
             "version": 1,
         },
         "search_policy": dict(SEARCH_POLICY),
+        "experience_policy": (
+            {"id": "evidence_lessons_v2", "version": 2}
+            if args.knowledge_reflux
+            else {"id": "disabled", "version": 1}
+        ),
         **(
             {"code_review_skill": CODE_REVIEW_SKILLS[args.backend]}
             if args.code_review
@@ -1583,6 +1589,8 @@ def _freeze_manifest(
         configuration["search_policy"] = request["search_policy"]
     if "code_review_skill" in request:
         configuration["code_review_skill"] = request["code_review_skill"]
+    if "experience_policy" in request:
+        configuration["experience_policy"] = request["experience_policy"]
     return {
         "schema_version": RUN_SCHEMA_VERSION,
         "created_at": now(),
@@ -2021,6 +2029,13 @@ def _add_create_objective_arguments(create: argparse.ArgumentParser) -> None:
         "--confirmed-by",
         required=True,
         help="who confirmed the inputs or resolved them under explicit user delegation",
+    )
+    create.add_argument(
+        "--knowledge-reflux",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="save optimization experience for future tuning (about 30 extra minutes); "
+        "use --no-knowledge-reflux to skip",
     )
     create.add_argument(
         "--schedule-policy",

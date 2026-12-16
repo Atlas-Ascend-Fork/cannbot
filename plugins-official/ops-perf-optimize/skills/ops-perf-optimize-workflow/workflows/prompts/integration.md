@@ -16,12 +16,15 @@ DSL_ENTRYPOINT: <frozen dsl.entrypoint for DSL, otherwise absent>
 DSL_EXECUTION_MODE: <jit|aot for DSL, otherwise absent>
 SCHEDULE_POLICY: <frozen manifest.configuration.schedule_policy, or absent for legacy>
 CODE_REVIEW_SKILL: <frozen manifest.configuration.code_review_skill, or absent>
+EXPERIENCE_POLICY: <frozen manifest.configuration.experience_policy; disabled skips knowledge reflux, absent preserves legacy>
 TUNING_MODE: <standard|generalization>
 TARGET_SOCS: <exact list from RUN_MANIFEST>
 ROUND: absent
 CODE_DIR: <original project absolute path, restricted to frozen integration scope>
 INPUT_ARTIFACTS:
   <final tag commit identity and full final validation reports (both backends)>
+  <when knowledge reflux is enabled: confirmed source run roots and all rounds' analysis.md, implementation contracts, selection.json and round/cumulative effects; include early retained improvements, diagnostic rounds and explicit missing/unfinished entries>
+  <actual adopted-card records, including each round's knowledge-decision.json, for closeout usage ratings>
   <functional-full inventory, performance-full inventory and performance-targets.json>
   <workspace-manifest.json (ascendc) or extraction mapping (dsl) and source-compatibility.md>
   <final candidate frozen source-isolation scope/gate>
@@ -47,6 +50,8 @@ CONDITIONAL_SKILLS:
 ```
 
 AscendC 按 `ops-perf-postprocess` 的执行参考与合并交付协议 `references/merge-protocol.md` 执行（先 `git_workspace.py merge-check` 判定 fast-forward 等价/并发变更条件分路）。
+
+知识回流的逐轮追溯、方法与 case 效果对应、通用命名和检索交接按 `ops-perf-postprocess` 的「知识回流」步骤执行，复用上列阶段产物；选择关闭时在 `VERIFY_REPORT.md` 记录，其他验收照常。
 
 `BACKEND=cannbot_dsl` 时采用本阶段 Skill 的 references/dsl-integration.md，共享验证与领域边界见 ops-perf-acceptance-criteria 的 references/cannbot-dsl.md；在 INPUT_ARTIFACTS 追加领域知识原始路径、dsl-environment.json 和当前编译/加载证据。本模板中的 TTK、C++ 模板和注册机械要求仅在真实相关路径启用，保持冻结集合、目标和证据门禁。
 

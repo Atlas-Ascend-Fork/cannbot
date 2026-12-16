@@ -817,19 +817,62 @@ def test_new_effect_policy_default_override_and_legacy_missing_field(
     )
 
 
-@pytest.mark.parametrize("review", [False, True])
-def test_code_review_choice_survives_request_freeze_and_state(
-    tmp_path: Path, review: bool
+def _assert_frozen_choices_cannot_change(
+    started: dict, frozen: dict, *, review: bool, reflux: str, strict: bool
 ) -> None:
     from workflow_state import validate_frozen_effect_policy
 
+    assert frozen["configuration"]["strict_precision_mode"] is strict
+    assert started["strict_precision"]["strict_precision_mode"] is strict
+    validate_frozen_effect_policy(started, frozen)
+    changed_strict = json.loads(json.dumps(frozen))
+    changed_strict["configuration"]["strict_precision_mode"] = not strict
+    with pytest.raises(ValueError, match="strict precision settings changed"):
+        validate_frozen_effect_policy(started, changed_strict)
+    changed = json.loads(json.dumps(frozen))
+    changed["configuration"]["experience_policy"] = (
+        {"id": "evidence_lessons_v2", "version": 2}
+        if reflux == "disabled"
+        else {"id": "disabled", "version": 1}
+    )
+    with pytest.raises(ValueError, match="knowledge reflux choice changed"):
+        validate_frozen_effect_policy(started, changed)
+    if review:
+        del frozen["configuration"]["code_review_skill"]
+        with pytest.raises(ValueError, match="code review skill changed"):
+            validate_frozen_effect_policy(started, frozen)
+
+
+@pytest.mark.parametrize("review", [False, True])
+@pytest.mark.parametrize("reflux", ["default", "enabled", "disabled", "legacy"])
+@pytest.mark.parametrize("strict", [False, True])
+def test_review_and_reflux_choices_survive_request_freeze_and_state(
+    tmp_path: Path, review: bool, reflux: str, strict: bool
+) -> None:
     code = tmp_path / "code"
     code.mkdir()
     (code / "kernel.cpp").write_text("// fixture")
     cases = tmp_path / "cases.csv"
     write_cases(cases, 2)
     request = tmp_path / "request.json"
-    create_request(request, code, cases, extra=("--code-review",) if review else ())
+    extra = ("--code-review",) if review else ()
+    if strict:
+        extra += ("--strict-precision-mode",)
+    if reflux in ("enabled", "disabled"):
+        extra += (
+            "--knowledge-reflux" if reflux == "enabled" else "--no-knowledge-reflux",
+        )
+    created = create_request(request, code, cases, extra=extra)
+    expected = (
+        {"id": "disabled", "version": 1}
+        if reflux == "disabled"
+        else {"id": "evidence_lessons_v2", "version": 2}
+    )
+    assert created["summary"]["experience_policy"] == expected
+    if reflux == "legacy":
+        body = load(request)
+        del body["experience_policy"]
+        request.write_text(json.dumps(body))
     output = tmp_path / "run"
     run("freeze", "--request", request, "--output-dir", output)
     manifest = output / "run-manifest.json"
@@ -840,14 +883,18 @@ def test_code_review_choice_survives_request_freeze_and_state(
     )
     frozen = load(manifest)
     started = load(state)
+    assert created["summary"]["strict_precision_mode"] is strict
     for record in (load(request), frozen["configuration"], started):
+        if reflux == "legacy":
+            assert "experience_policy" not in record
+        else:
+            assert record["experience_policy"] == expected
         assert ("code_review_skill" in record) == review
         if review:
             assert record["code_review_skill"] == "ascendc-code-review"
-    if review:
-        del frozen["configuration"]["code_review_skill"]
-        with pytest.raises(ValueError, match="code review skill changed"):
-            validate_frozen_effect_policy(started, frozen)
+    _assert_frozen_choices_cannot_change(
+        started, frozen, review=review, reflux=reflux, strict=strict
+    )
 
 
 def test_freeze_rejects_a_failed_preflight_report(tmp_path: Path) -> None:

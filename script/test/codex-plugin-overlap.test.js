@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
@@ -43,12 +43,24 @@ function fixture(t, scenario) {
   }
   let overrideSentinel;
   const args = [cli, "install", "fixture", "--tool", "codex", "--target"];
+  const cache = join(root, "cache", "fixture", "1.0.0");
+  if (scenario === "symlink-cache") {
+    writeFileSync(join(plugin, "plugin-sources.json"), JSON.stringify({
+      skillsRepository: ".", skillInstallMode: "symlink", skills: [],
+    }));
+    writeFileSync(join(root, "codex"), `#!/usr/bin/env node
+const fs = require("node:fs");
+fs.mkdirSync(${JSON.stringify(join(cache, "skills"))}, { recursive: true });
+console.log(JSON.stringify({ installedPath: ${JSON.stringify(cache)} }));
+`, { mode: 0o755 });
+    args.push(target, "--source", root, "--plugin-dir", plugin);
+  }
   if (scenario === "target-alias") {
     const alias = join(root, "project-alias");
     symlinkSync(target, alias, process.platform === "win32" ? "junction" : "dir");
     target = alias;
   }
-  args.push(target, "--plugin-dir", plugin);
+  if (scenario !== "symlink-cache") args.push(target, "--plugin-dir", plugin);
   if (scenario === "override" || scenario === "override-ancestor") {
     mkdirSync(join(override, "repo-requirement"), { recursive: true });
     writeFileSync(join(override, "repo-requirement", "SKILL.md"), "---\nname: repo-requirement\ndescription: override\n---\n");
@@ -58,10 +70,23 @@ function fixture(t, scenario) {
   }
   const result = spawnSync(process.execPath, args, {
     cwd: root, encoding: "utf8", timeout: 30000,
-    env: { ...process.env, HOME: home, CANNBOT_SKIP_CODEX_PLUGIN_ADD: "1", CANNBOT_SKIP_DEPENDENCY_REPOS: "1", CANNBOT_SKIP_KNOWLEDGE_INDEX: "1" },
+    env: { ...process.env, HOME: home, PATH: `${root}${delimiter}${process.env.PATH}`,
+      CANNBOT_SKIP_CODEX_PLUGIN_ADD: scenario === "symlink-cache" ? "0" : "1",
+      CANNBOT_SKIP_DEPENDENCY_REPOS: "1", CANNBOT_SKIP_KNOWLEDGE_INDEX: "1" },
   });
-  return { result, sourceSentinel, targetSentinel, overrideSentinel, native, nativeSentinel };
+  return { result, sourceSentinel, targetSentinel, overrideSentinel, native, nativeSentinel, plugin, cache };
 }
+
+test("Codex cache retains live Skills when its copy omits source symlinks", (t) => {
+  const f = fixture(t, "symlink-cache");
+  assert.equal(f.result.status, 0, f.result.stderr || f.result.stdout);
+  const cached = join(f.cache, "skills", "repo-requirement");
+  assert.ok(lstatSync(cached).isSymbolicLink());
+  const source = join(f.plugin, "skills", "repo-requirement", "SKILL.md");
+  assert.equal(readFileSync(join(cached, "SKILL.md"), "utf8"), readFileSync(source, "utf8"));
+  writeFileSync(source, "updated Skill\n");
+  assert.equal(readFileSync(join(cached, "SKILL.md"), "utf8"), "updated Skill\n");
+});
 
 for (const scenario of ["target", "target-alias", "plugin", "override"]) {
   test(`Codex installation preserves overlapping ${scenario}`, (t) => {

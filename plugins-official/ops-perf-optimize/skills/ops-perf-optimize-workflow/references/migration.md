@@ -41,3 +41,10 @@ v11 的入口调整不改变 request、manifest 和阶段键：原来因入口�
 - 收紧的门禁只作用于新写入的终态：收敛类 reason code 与 `scope=per_case` 的 `completed` 要求账本完全了结（`optimized`/`converged`/`waived`）；旧 run 的既有终态不回溯重判，重开后改用 `budget_exhausted` 驻留，或以 `case-converge`/`remaining-work` 推进未了结 case。
 - **验收口径（issue #205 纠偏）**：新 request 的 `target` 目标携带 `scope: per_case | aggregate`，create-request 默认 `per_case`；旧 request 无 scope 按 `aggregate` 解释以保持兼容。
 - 逐 case verdict 与搜索失败记忆（`case_bucket`）为可选字段，旧 frontier/selection 不带时按原全集语义解释；`freeze` 对 `fixed_rounds` 轮数与调优集规模失配仅输出 `advisories`，不阻塞。
+
+## 知识回流可选开关
+
+新请求通过 `--knowledge-reflux`（默认）或 `--no-knowledge-reflux` 保存用户选择，分别记录
+`experience_policy={"id":"evidence_lessons_v2","version":2}` 或 `{"id":"disabled","version":1}`。
+关闭时跳过后处理的知识回流步骤，其他优化与验收照常；开启时复用既有阶段记录，不恢复已移除的经验评审模块。
+历史请求缺字段时保持缺省；已有请求和运行沿用冻结选择，修改选择使用新 request/run。

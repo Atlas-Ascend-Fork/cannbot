@@ -14,6 +14,7 @@
 | 功能用例模式（`FUNCTIONAL_MODE`） | 是 | “用哪些用例验证修改后的结果正确？” 选“自动生成功能用例”（`generate`）、“复用性能用例作为功能用例”（`reuse_performance`）或“提供外部功能用例”（`existing`，需文件或目录路径）。全自动时优先沿用工程中适用的功能用例，其次复用具备正确性校验的性能用例，否则生成。泛化调优固定复用性能用例，若要独立功能用例，需确认是否改为标准调优。 |
 | 严格精度（`strict_precision_mode`、`strict_precision_level`） | 是 | 常规启动分两张独立问卷。第一张只问是否开启：「关闭（推荐）」「开启」。开启会增加与原始基线的精度对比，可能缩小可选优化方案的范围。收到开启答复后，先展示下方[等级表与算法](#严格精度等级表)，再发第二张问卷：「L2（默认）」「L1」「L0」「自定义」（按钮不足时在题干列全，支持自由填写）。关闭则继续下一配置项。全自动未指定时关闭，已指定开启且未选等级时用 L2。 |
 | 代码检视 | 是 | “优化完成后，是否检视本次代码修改？” 全自动未指定时跳过。 |
+| 知识回流 | 是 | “是否保存本轮优化经验供后续调优使用？” 需要（建议）／不需要；预计额外耗时约半小时。全自动未指定时采用需要；已有选择直接复用。 |
 | `DIRTY_POLICY` | 按需 | 检测到未提交/暂存区改动时，常规请求询问用户，全自动执行未指定处置时采用 (b)（基线 = 原工程已提交状态，脏改动不进基线）：`(b)` 留在用户工作树（默认，附"脏文件 ∩ 算子闭包"交集警告；优化任务在自己 worktree 内进行，绝不使用用户工作树）/`(d)` 存 patch 后丢弃全部更改 /`(c)` 终止；随 request 冻结 |
 | `GIT_INIT` | 按需 | `code_dir` 非 git 仓时必问：是否允许原地 `git init`（只新增 `.git`，可逆）；同意则基线评估定稿时初始化并首 commit 作基线，拒绝则直接终止流程 |
 | `BACKEND` | 否 | ascendc（旧请求默认）或 cannbot_dsl；输入身份，不以文件后缀推断 |
@@ -39,6 +40,8 @@
 **验收口径（scope）按用户目标冻结，禁止隐式改写**：`target` 目标必须携带 `scope: per_case | aggregate`。用户给出逐 case 底线（如逐 case `gpu/npu ≥ r`、逐 case 目标耗时）时，`scope` 必须为 `per_case`：达标判定以 `performance-targets.json` 的逐 case 目标为准（机器按收敛账本核对），`metric/value` 只是对底线的描述性记录，不得把逐 case 缺口几何平均反推成聚合 geomean 目标。改用 `aggregate` 必须向用户说明差异并获得显式确认；无 scope 的旧请求按 `aggregate` 解释（兼容条款见 [migration.md](migration.md)）。
 
 精度诊断不是用户输入项，固定持续执行，没有工作流级总时长、轮次、Agent turn 或 token 上限。命令级防挂死 watchdog 可以识别单次编译/执行的 Hang，但不得被解释成精度诊断总预算。
+
+知识回流选择通过 `create-request --knowledge-reflux`（默认开启）或 `--no-knowledge-reflux` 保存，分别冻结 `experience_policy={"id":"evidence_lessons_v2","version":2}` 或 `{"id":"disabled","version":1}`。后处理按[知识回流](../../ops-perf-postprocess/SKILL.md#知识回流按启动时的用户选择)执行；历史缺字段保持缺省，不自动升级。
 
 输入齐备后，将确认的 `--code-dir`、目标、用例来源和 `--functional-mode` 显式传给 `$WORKFLOW_SCRIPTS/prepare_case_sets.py create-request`，写入 `optimization-request.json`。选择代码检视时追加 `--code-review`；脚本按后端写入对应的检视 Skill。未选的字段省略，复用请求时沿用文件中的选择。表单答复使用 `--confirmed-by user`，受用户全自动指令委托时使用 `--confirmed-by 'Agent（用户授权全自动执行）'`。该文件只保存请求意图和环境，不保存输出目录、冻结 artifact 或阶段状态，因此可以跨 run 复用。下例选择了代码检视。
 

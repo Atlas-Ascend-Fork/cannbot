@@ -26,7 +26,19 @@
 
 2. 从源码恢复各子图的数学表达式、索引/广播/归约轴、数据复用及显式 Cast 边界，再判定算子族和候选映射。算子名不能锁定单一族，当前 API 和执行引擎也不能限定候选映射。纯 Vector 与 CV 融合均按第15点识别可改写的矩阵计算，再选择 VF/SIMT 等实现。选用 `ascendc-performance-best-practices` 时，按精确 `TARGET_SOCS` 和算子族查询目标适用的说明、模板与参考代码；实际采用的路线须核验其平台和接口约束。Broadcast、Elementwise、Reduction 分别按实际轴和计算结构判定，数据依赖读地址走 Gather，数据依赖写地址走 Scatter。
 3. **知识检索。** 资料不是每轮必读，按当前瓶颈和证据选择：
-   - 收到 `KB_ROOT` 时，把派发的绝对路径作为 `--knowledge-root` 的参数，用 `knowledge-query` 按 `TARGET_SOCS` 和当前瓶颈执行 `search`。按 `local_path` 阅读完整正文，核对 SKU、证据分层和适用边界。零命中记知识缺口，不可用记 `kb_unavailable`。
+   - **复用知识仓入口。** 先读取已安装 `knowledge-query` 的 SKILL、`references/cli.md`；收到 `KB_ROOT` 时，把派发的绝对路径作为 `--knowledge-root`，使用同版本完整安装的 Query 脚本，不复制检索器或扫描知识树代替 Query。首次查询运行 `discover --json`，同一知识根与索引指纹未变时复用；各维度计数不证明平台、语言、Profile 的组合覆盖。
+   - **明确平台和语言。** 从 `TARGET_SOCS` 确认任务目标产品，按 Query 的平台识别规则映射 Registry ID；例如明确为 Ascend950 时使用 `950`，不能直接把 SocVersion 或架构宏当平台参数。多目标平台分别查；重复 `--platform` 表示 AND，不用于合并各平台的召回。算子知识使用 `--domain ops`；backend=`ascendc` / `cannbot_dsl` 分别使用 `--technology ascendc` / `--technology cannbotdsl`。这些过滤对应知识卡的物理归属，不是主题的同义词；缺乏依据时不叠加 task/tag 或推断 Scope。
+   - **两类知识分别查询。** 围绕“实体 + 一个关键约束”组织短查询，现象或机制用 `--match text`，准确 API 名、错误码或连续原文用 `--match literal`。在相同平台、语言和问题条件下分别执行以下两条 `search`，不能只查其中一类；示例以已安装 Query 的 CLI 契约为准，填写占位符后使用绝对脚本路径：
+
+     ```bash
+     python3 <QUERY_SCRIPT> --knowledge-root <KB_ROOT> search --query "<问题短语>" --domain ops --technology <TECHNOLOGY> --platform <PLATFORM> --type runbooks --status stable --match text -k 5
+     python3 <QUERY_SCRIPT> --knowledge-root <KB_ROOT> search --query "<问题短语>" --domain ops --technology <TECHNOLOGY> --platform <PLATFORM> --type optimizations --status stable --match text -k 5
+     ```
+
+     `--type` 使用路径 Profile ID `runbooks` / `optimizations`，不是 Frontmatter 的 `Runbook` / `Optimization`，也不是 `runbooks/performance`。前者包含对应语言的回流经验，后者保留既有优化方法；Runbook 的 precision、compilation 等排障经验也可与当前性能问题有关，不通过目录导航替代检索。
+   - **处理状态与召回缺口。** 默认查 stable；需要本地回流经验但 stable 未覆盖当前判断，或交付记录明确指向 draft 时，保留平台、语言和问题条件，对相关 Profile 另查 `--status draft`，标明待验证，不混成 stable 结论。默认平台过滤不召回 `platforms: []`；不能为找卡去掉平台或改卡片状态，交由回流维护补齐有证据的平台范围。返回条数达到 k 且目标仍未出现时，依据真实候选细化问题或扩大 k；跨语言文本可按 Query 原则用 `--alt-query`。零命中不等于能力不存在，单类零命中也不取消另一类查询。
+   - **读卡与交接。** 按 `local_path` 阅读完整正文，核对平台、状态、版本、适用及失效条件，再按需沿知识链接或固定来源补证。复用既有 `knowledge-decision.json` 记录实际采用的 Concept path、`card_sha256`、用途与 Query receipt；搜索命中不能全部算作采用。历史卡的采样次数、阈值和工程路径不覆盖本任务冻结协议。
+   - **区分错误与零命中。** 退出码 0 且结果为空才是有效零命中；参数错误、索引缺失/损坏/stale 等退出码 2 记录具体缺口，停止该检索并交主 Agent 转给知识仓维护流程，不能当作“无知识”。不可用记 `kb_unavailable`；分析阶段保持只读，不自行重建索引或用文件扫描绕过。回流完成后的索引更新与召回验证由后处理负责。
 4. **理论建模估算。** 在搜索、比较方案时评估建模价值；粗粒度 roofline 不足以解释差距或需比较融合、驻留、tiling、分核收益时，按本阶段 Skill 的[参考输入](../SKILL.md#agent-的参考输入)选择工具，尽早尝试最小可用模型或复用已有模型。比较覆盖相同完整 case、目标硬件的关键路径与新增成本，核对成本来源、适用范围和已有实测偏差；未知成本不按零值排名，未经核对的预测仅作探索性假设，单点拟合不证明新结构预测准确。模型无法可靠区分方案、现有证据已足够或建模价值有限时，说明依据并结合源码、profiling 和按原协议取得的实测继续，不为校准反复采集。模型运行成功或预测精度不作为实施前置条件，也不凭单一预测淘汰合法方向；最终收益由实测判定。模型下界不得改写性能目标或填补实测缺口，BELOW_FLOOR 先核对口径。
 5. Agent 选用 `ascendc-perf-optimize` 的 4 步流程时，按该方法的适用条件执行：Step 1 Tiling 理论建模必选，产出理想 tiling data 作为后续修正对照，并结合标准 1 的 `compute_efficiency` 输出给出理论最优耗时（roofline 上限：`max(字节/带宽, FLOP/算力)`）与距该上限的可达 headroom，作为"值不值得调、最多能到哪"的定量上界；Step 2 仅命中 MC²/通信类算子时执行，按 `ascendc-mc2-best-practice` 的 `references/shared/profiling_mc2.md` 口径判定主导流水与通信隐藏率，只消费基线采集阶段已登记的 TilingData 与隔离测试证据（T_comm/T_compute/R 值），缺失时退回主 Agent 按协议补采，不得修改源码自行补采；Step 3 仅在跨核同步或共享目标写入时分析核间依赖、同步和负载；Step 4 单核流水 bound 诊断结论并入逐 case bound 证据。各步产出的 tiling 修正建议和优化策略直接映射为方案与实施契约 required features，不因流程推导重选 case 或重采性能。
 6. 只有族级终选仍使用 SIMT 时才读取 SIMT 指南。不得因为原源码有 `__simt_vf__` 就跳过族级选路。

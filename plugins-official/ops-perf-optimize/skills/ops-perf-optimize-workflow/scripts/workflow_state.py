@@ -617,6 +617,12 @@ def _resume_payload(
 
 
 def _new_state(manifest: dict, manifest_id: dict, version: str) -> dict:
+    policy_keys = (
+        "schedule_policy",
+        "search_policy",
+        "code_review_skill",
+        "experience_policy",
+    )
     return {
         "schema_version": SCHEMA_VERSION,
         "workflow_version": version,
@@ -627,7 +633,7 @@ def _new_state(manifest: dict, manifest_id: dict, version: str) -> dict:
         "dsl": manifest["configuration"].get("dsl"),
         **{
             key: manifest["configuration"][key]
-            for key in ("schedule_policy", "search_policy", "code_review_skill")
+            for key in policy_keys
             if key in manifest["configuration"]
         },
         **(
@@ -691,6 +697,10 @@ def command_start(args: argparse.Namespace) -> int:
 
 
 def validate_frozen_effect_policy(state, manifest):
+    if state.get("experience_policy") != manifest["configuration"].get(
+        "experience_policy"
+    ):
+        raise ValueError("knowledge reflux choice changed; start a new run")
     _check_strict_settings(state, manifest)
     if state.get("code_review_skill") != manifest["configuration"].get(
         "code_review_skill"

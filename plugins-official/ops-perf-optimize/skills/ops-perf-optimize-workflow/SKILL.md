@@ -11,7 +11,7 @@ description: AscendC / CANNBot-DSL 算子性能优化的五阶段主编排入口
 
 1. 完整读取 [workflow-contract.md](references/workflow-contract.md)，这是阶段、派发、恢复和报告的唯一工作流真源。主 Agent 只需掌握编排契约，不预载阶段执行参考。
 2. 将当前 Skill 所在目录设为 `SKILL_DIR`，`WORKFLOW_ROOT="$SKILL_DIR"`，`WORKFLOW_SCRIPTS="$WORKFLOW_ROOT/scripts"`；派发入口为 `$WORKFLOW_ROOT/workflows/task-prompts.md`。入口或脚本缺失时返回具体缺口。
-3. 用户提供并沿用 `optimization-request.json` 时，执行 `$WORKFLOW_SCRIPTS/prepare_case_sets.py validate-request --request <路径>`，校验通过后展示摘要并复用。创建、修复或修改请求时，读取[启动配置表](references/request-intake.md)，按「必须与用户确认」列完成接入后再派发。
+3. 用户提供并沿用 `optimization-request.json` 时，执行 `$WORKFLOW_SCRIPTS/prepare_case_sets.py validate-request --request <路径>`，校验通过后展示摘要并复用。创建、修复或修改请求时，读取[启动配置表](references/request-intake.md)，按「必须与用户确认」列完成接入后再派发，包括是否知识回流；复用用户已有选择和全自动授权。
 4. 派发基线评估，接收 `run-manifest.json` 后初始化或恢复 `workflow-state.json`；首次状态操作读取 `$WORKFLOW_ROOT/workflows/references/state-reporting.md`。版本变更时才读取 [migration.md](references/migration.md)。
 
 ## 编排
@@ -33,3 +33,7 @@ description: AscendC / CANNBot-DSL 算子性能优化的五阶段主编排入口
 - `known_baseline_failure` 经证据确认且不恶化时为 `conditional_pass`，不因此终止任务；新失败或恶化只淘汰/修复该候选。未证实的失败不得冒充基线失败。
 - 精度诊断固定持续执行，不设总时长、轮次、Agent turn 或 token 上限；命令防挂死措施不等于诊断预算。
 - `性能调优报告.md` 从状态初始化开始持续更新；缺阶段、过期证据、两个全集未通过后处理门禁或回路由未验证时，不得宣布完成。
+
+知识回流由后处理按 [知识回流步骤](../ops-perf-postprocess/SKILL.md#知识回流按启动时的用户选择)执行，语料独立存放，经验卡写入本地知识仓对应语言的 `runbooks/performance/`，本地优先软链接复用。
+
+运行收尾按后处理的 [知识卡使用评分](../ops-perf-postprocess/SKILL.md#知识卡使用评分运行收尾)评价实际用过的卡片，在最终交付中提供本地评分表位置；关闭知识回流时也执行。

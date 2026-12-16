@@ -101,10 +101,11 @@ function validateInstallName(name, label) {
   }
 }
 
-function run(command, args, cwd) {
-  const result = spawnSync(command, args, { cwd, stdio: "inherit" });
+function run(command, args, cwd, stdio = "inherit") {
+  const result = spawnSync(command, args, { cwd, stdio, encoding: "utf8" });
   if (result.error) fail(`${command} failed: ${result.error.message}`);
   if (result.status !== 0) fail(`${command} exited with status ${result.status}`);
+  return result;
 }
 
 function tryRun(command, args, cwd) {
@@ -1150,7 +1151,18 @@ function installCodexPlugin(plugin, skills, target, skillInstallMode, context) {
   writeJsonAtomic(marketplacePath, marketplace);
 
   if (process.env.CANNBOT_SKIP_CODEX_PLUGIN_ADD !== "1") {
-    run("codex", ["plugin", "add", `${plugin.name}@${marketplace.name}`, "--json"], target);
+    const result = run("codex", ["plugin", "add", `${plugin.name}@${marketplace.name}`, "--json"],
+      target, ["ignore", "pipe", "inherit"]);
+    process.stdout.write(result.stdout);
+    if (skillInstallMode === "symlink") {
+      const { installedPath } = JSON.parse(result.stdout);
+      // Codex's cache copy can omit source symlinks. Keep the same live links
+      // at the path it actually loads, without copying the Skill trees.
+      for (const skill of skills) {
+        const cached = join(installedPath, "skills", skill.name);
+        if (!pathExists(cached)) installSkill(skill.source, cached, skillInstallMode);
+      }
+    }
   }
   return { pluginRoot, marketplacePath, marketplaceName: marketplace.name };
 }

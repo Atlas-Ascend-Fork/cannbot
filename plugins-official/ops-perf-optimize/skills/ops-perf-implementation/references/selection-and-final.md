@@ -22,6 +22,8 @@ python3 "$WORKFLOW_SCRIPTS/validate_implementation_conformance.py" \
 
 `selection.json` 记录候选与保留实现的 commit、parent、contract、scope、gate、effect_summary 和选择原因。启用 search_policy 时按 [搜索决策](../../ops-perf-acceptance-criteria/references/architecture-search.md) 填写 `search`，正式实测使用 `outcome=measured`，引用已完成的 `roundN.impl.<scheme_id>` 与候选真实 effect。
 
+在同一记录中说明本轮实际使用的方法及源码位置，关联契约 feature、受影响的 case/分派和实际 effect，形成“方法—case—轮初/候选/保留效果—证据”的对应关系；未受影响的 case 说明沿用路径。复用 effect 中的耗时、差值、加速比和统计口径，不复制原始采样。候选回退时仍保留其局部提升及退化记录；本轮与原始基线累计收益分开，未做消融的耦合方法按组合记录，不推定单项收益。此记录供后续分析和知识回流复用，不新增验收门禁。
+
 显式置信策略需要暂定参考时，按搜索决策中的 `provisional:true` 分支提交诊断报告与完整候选门禁；最终效果仍须确认。median 按冻结样本的中位数直接比较，不额外要求置信 proof。
 
 交付本轮与累计 effect 摘要；累计直接比较原始基线与同一保留实现，相同比较复用已有摘要。主 Agent 按 `$WORKFLOW_ROOT/workflows/references/state-reporting.md` 登记 `roundN.complete`。

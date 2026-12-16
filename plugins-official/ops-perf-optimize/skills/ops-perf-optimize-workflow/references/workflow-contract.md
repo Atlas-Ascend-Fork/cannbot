@@ -53,6 +53,8 @@ baseline 允许在 freeze 前以 REQUEST 派发，此时 RUN_MANIFEST/WORKFLOW_S
 
 ## 3. 阶段交接
 
+知识回流沿用冻结的 `experience_policy`，由后处理执行[知识回流步骤](../../ops-perf-postprocess/SKILL.md#知识回流按启动时的用户选择)。规则和目录约定只在该步骤维护，复用既有阶段记录与接收仓工具。
+
 | 阶段 | 必要输入 | 输出与放行条件 |
 |---|---|---|
 | baseline | 已确认 request、原代码/库存、对标配置 | 派发 1：基线 commit 定稿（HEAD/upstream 已提交状态，GIT_INIT/DIRTY_POLICY 处置）；派发 2：worktree 上原实现构建/加载证据、`functional-acceptance.md`（strict/conditional）、`source-compatibility.md`、`workspace-manifest.json`、`preflight-report.json`、`环境检查报告.md`、冻结集合、`performance-targets.json`、`性能目标.md`；原实现实测另有 `execution-identity.json`；环境无 fail，目标精确覆盖性能全集 × TARGET_SOCS，功能库存就绪，原工程目标分支与用户工作树零改动（git 机械操作除外） |
@@ -142,6 +144,8 @@ generalization 保留既有规则：
 保留 `phase.baseline/analysis/implementation/integration` 和原 round/gen 保存点（基线评估两次派发共用 `phase.baseline`，派发间由主 Agent 机械调用 harness 建 worktree，不另立阶段键）。phase.analysis 记录初次交接，轮内重复诊断用细粒度键；phase.implementation 在最终全集验收后完成。每轮 complete 前登记所保留实现的本轮与累计摘要，二者引用同一候选 CSV；原始基线不能换成上一轮基线或连乘加速比。
 
 主 Agent 依据阶段结论登记状态；持续报告由脚本重绘；每轮刷新完整实测范围，最终引用回集成后的性能与身份。恢复前 verify 检查 manifest 和 artifact SHA；失效保存点不能被当作完成。版本变化按 [migration.md](migration.md) 审计，只失效受影响证据。
+
+运行结束时，按后处理的 [知识卡使用评分](../../ops-perf-postprocess/SKILL.md#知识卡使用评分运行收尾)汇总实际采用的卡片，将评分随 `integration/VERIFY_REPORT.md` 归档并在最终交付中引用。评分不依赖知识回流开关；提前停止且未进入后处理时，由主 Agent 依据已有结果执行同一步骤，标明未验证范围，不为评分续跑任务。评分不改变终态或原验收判据。
 
 中止或空返回后，先核对现有保存点和实际产物，只派发尚缺的工作。`verify` 只验证已登记文件是否改变，不证明其属于当前候选；未登记或归属不明的产物保留为未核验，不从文件存在、复制目录或工具 completed 推断完成。只有当前基线副本且无方案实现证据时，按未实施恢复。
 
