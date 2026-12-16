@@ -82,7 +82,7 @@ hccl-ccu-best-practice/
 
 ## 实施结果
 
-初版交付 [hccl-ccu-best-practice](../vendor/cannbot-skills/communication/hccl-ccu-best-practice/SKILL.md)，共 13 个文件。保留标准 `name`/`description` frontmatter，主入口 64 行，技术细节按需读取；两个 Python 工具仅依赖标准库。
+初版交付 [hccl-ccu-best-practice](https://gitcode.com/cann/cannbot-skills/blob/master/communication/hccl-ccu-best-practice/SKILL.md)，共 13 个文件。保留标准 `name`/`description` frontmatter，主入口 64 行，技术细节按需读取；两个 Python 工具仅依赖标准库。
 
 本次验证结果：
 
