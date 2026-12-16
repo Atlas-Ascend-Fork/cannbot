@@ -44,6 +44,7 @@ export DG_ERROR_SCOPE="plugins-community/collaborative-agent-kernel-evolution/:t
 
 # Registered gates, in run order: <name>:<path relative to tests/>
 GATES=(
+    "dependency-graph-validator-failure-propagation:unit/test-dependency-graph-failure-propagation.sh"
     "dependency-graph:unit/test-dependency-graph.sh"
 )
 

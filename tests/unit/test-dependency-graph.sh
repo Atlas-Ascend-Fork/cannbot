@@ -53,6 +53,14 @@ tmp=$(mktemp)
 exit_code=0
 python3 "$DEPENDENCY_VALIDATOR" "$SKILLS_DIR" > "$tmp" 2>&1 || exit_code=$?
 
+if [ "$exit_code" -ne 0 ]; then
+    print_error "dependency_validator.py failed with exit code $exit_code"
+    cat "$tmp"
+    rm -f "$tmp"
+    print_status_failed
+    exit 1
+fi
+
 error_count=0
 warn_count=0
 summary_skills=0
