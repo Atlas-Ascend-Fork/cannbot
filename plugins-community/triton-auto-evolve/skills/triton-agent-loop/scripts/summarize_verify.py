@@ -33,6 +33,7 @@
 import argparse
 import csv
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -56,11 +57,11 @@ def _find_op_summary(verify_dir: Path, explicit: str | None) -> Path | None:
     return candidates[-1] if candidates else None
 
 
-def _csv_ratio(row: dict, key: str) -> float:
-    """Parse a CSV ratio field, returning 0.0 on empty/invalid."""
-    raw = (row.get(key) or "").strip()
+def _csv_number(raw: str | None) -> float:
+    """Use zero for empty, malformed or non-finite profiler fields."""
     try:
-        return float(raw) if raw else 0.0
+        value = float(raw) if raw else 0.0
+        return value if math.isfinite(value) else 0.0
     except ValueError:
         return 0.0
 
@@ -79,25 +80,23 @@ def summarize_op_summary(csv_path: Path) -> dict:
             name = (row.get("Op Name") or "").strip()
             if not name:
                 continue
-            try:
-                dur = float((row.get("Task Duration(us)") or "0").strip() or 0)
-            except ValueError:
-                dur = 0.0
+            dur = _csv_number(row.get("Task Duration(us)"))
+            if dur <= 0:
+                continue
             entry = per_op.setdefault(name, {"sum_us": 0.0, "launch_count": 0})
             entry["sum_us"] += dur
             entry["launch_count"] += 1
-            if dur <= 0:
-                continue
 
             # aic_*_ratio 为该 kernel 内占比；cube 用 aic_core_utilization(%)（0-100）。
-            weighted["mte2"] += _csv_ratio(row, "aic_mte2_ratio") * dur
-            weighted["mac"] += _csv_ratio(row, "aic_mac_ratio") * dur
-            weighted["scalar"] += _csv_ratio(row, "aic_scalar_ratio") * dur
-            util_raw = (row.get("cube_utilization(%)") or row.get("aic_core_utilization(%)") or "").strip()
-            try:
-                cube = float(util_raw) if util_raw else 0.0
-            except ValueError:
-                cube = 0.0
+            weighted["mte2"] += _csv_number(row.get("aic_mte2_ratio")) * dur
+            weighted["mac"] += _csv_number(row.get("aic_mac_ratio")) * dur
+            weighted["scalar"] += _csv_number(row.get("aic_scalar_ratio")) * dur
+            util_raw = (
+                row.get("cube_utilization(%)")
+                or row.get("aic_core_utilization(%)")
+                or ""
+            ).strip()
+            cube = _csv_number(util_raw)
             weighted["cube"] += (cube / 100.0) * dur
             weighted["total"] += dur
 
@@ -140,32 +139,16 @@ def bottleneck_tag(pipe: dict | None) -> str:
     return "mixed"
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description="verify 产物 -> 一行结论 JSON")
-    parser.add_argument("--verify-dir", required=True, help="verify 输出目录（含 perf_result.json）")
-    parser.add_argument("--op-summary", default=None, help="msprof op_summary_*.csv 路径（默认在目录内自动发现）")
-    args = parser.parse_args()
-
-    verify_dir = Path(args.verify_dir)
-    if not verify_dir.is_dir():
-        sys.stdout.buffer.write((json.dumps(
-        {"error": f"verify dir not found: {verify_dir}"}, indent=2) + "\n").encode("utf-8"))
-        return 2
-
-    perf_path = _find_perf_result(verify_dir)
-    if perf_path is None:
-        sys.stdout.buffer.write((json.dumps(
-        {"error": f"perf_result.json not found under {verify_dir}"}, indent=2) + "\n").encode("utf-8"))
-        return 2
-    perf = json.loads(perf_path.read_text(encoding="utf-8"))
-
+def build_summary(perf: dict, csv_path: Path | None) -> dict:
     result = {
         "speedup": perf.get("speedup_vs_torch"),
         "impl_avg_ms": (perf.get("implementation") or {}).get("avg_latency_ms"),
         "framework_avg_ms": (perf.get("framework") or {}).get("avg_latency_ms"),
         "precision": (
-            "PASS" if perf.get("passed_cases") == perf.get("total_cases")
-            and perf.get("total_cases", 0) > 0 else "FAIL"
+            "PASS"
+            if perf.get("passed_cases") == perf.get("total_cases")
+            and perf.get("total_cases", 0) > 0
+            else "FAIL"
         ),
         "passed_cases": perf.get("passed_cases"),
         "total_cases": perf.get("total_cases"),
@@ -179,7 +162,6 @@ def main() -> int:
                 name, {"avg_us": round(op.get("avg_us", 0.0), 1), "launch_count": 1}
             )
 
-    csv_path = _find_op_summary(verify_dir, args.op_summary)
     if csv_path is not None:
         summarized = summarize_op_summary(csv_path)
         result["kernels"] = summarized["kernels"]
@@ -187,7 +169,53 @@ def main() -> int:
         result["op_summary_csv"] = str(csv_path)
 
     result["bottleneck_tag"] = bottleneck_tag(result["pipe"])
-    sys.stdout.buffer.write((json.dumps(result, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+    return result
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="verify 产物 -> 一行结论 JSON")
+    parser.add_argument(
+        "--verify-dir", required=True, help="verify 输出目录（含 perf_result.json）"
+    )
+    parser.add_argument(
+        "--op-summary",
+        default=None,
+        help="msprof op_summary_*.csv 路径（默认在目录内自动发现）",
+    )
+    args = parser.parse_args()
+
+    verify_dir = Path(args.verify_dir)
+    if not verify_dir.is_dir():
+        sys.stdout.buffer.write(
+            (
+                json.dumps({"error": f"verify dir not found: {verify_dir}"}, indent=2)
+                + "\n"
+            ).encode("utf-8")
+        )
+        return 2
+
+    perf_path = _find_perf_result(verify_dir)
+    if perf_path is None:
+        sys.stdout.buffer.write(
+            (
+                json.dumps(
+                    {"error": f"perf_result.json not found under {verify_dir}"},
+                    indent=2,
+                )
+                + "\n"
+            ).encode("utf-8")
+        )
+        return 2
+    perf = json.loads(perf_path.read_text(encoding="utf-8"))
+
+    result = build_summary(perf, _find_op_summary(verify_dir, args.op_summary))
+    try:
+        text = json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False)
+    except ValueError:
+        text = json.dumps({"error": "Non-finite value in verification summary"})
+        sys.stdout.buffer.write((text + "\n").encode("utf-8"))
+        return 2
+    sys.stdout.buffer.write((text + "\n").encode("utf-8"))
     return 0
 
 
