@@ -97,7 +97,7 @@ COPY: research/cann/formula.md（如存在；Kernel 缺失时为文档公式推�
 
 | 类别 | 描述 |
 |:-----|:-----|
-| 调用方式 | 单算子模式（默认） |
+| 调用方式 | 单算子模式 + 图模式（默认；提及 PyTorch 且未显式限定执行形式时默认同时含 PyTorch Eager 与 PyTorch 图模式 `torch.compile` / `torchair`，除非用户原文明确排除） |
 | 调用框架 | PyTorch（默认） |
 
 ### 7.4 性能要求
@@ -140,18 +140,20 @@ COPY: research/cann/formula.md（如存在；Kernel 缺失时为文档公式推�
 | PyTorch Eager | 单算子模式交付件 + op-plugin |
 | PyTorch 图模式 | 单算子模式交付件 + GEIR、op-plugin、Meta 推导函数、Converter 转换 |
 
-多种调用方式组合时交付件**取并集**（如「单算子 + PyTorch」→ 单算子交付件 + op-plugin）。
+多种调用方式组合时交付件**取并集**：当需求提及 PyTorch 但未显式限定执行形式时，§7.3 默认同时包含 **PyTorch Eager** 与 **PyTorch 图模式**（`torch.compile` / `torchair`），除非用户原文明确排除；据此推导 `GEIR = 是`，且自定义算子包中 `infershape` 与 `op_graph` proto 恒为必需交付件（如「单算子 + PyTorch」→ 单算子交付件 + `GEIR` + `op-plugin` + Meta 推导函数 + Converter 转换）。
 ONNX 通路（ATC 入图）需要时补框架插件注册（含 ParseParams 属性映射），结论须与 §5 CANN 现状一致。
 
 | 交付件 | 是否需要 | 备注 |
 |:-------|:---------|:-----|
 | OpDef | 是 | 算子定义文件，必需 |
 | 信息库 | 是 | 算子信息配置，必需 |
-| infershape | 是 | Shape 推导实现 |
+| infershape | 是 | Shape 推导实现（自定义包必需） |
+| GEIR（含 op_graph proto） | 是 | PyTorch 图模式 / 图模式必需（未显式排除图模式时默认「是」） |
 | tiling | 是 | Ascend C Tiling 策略 |
 | kernel | 是 | Ascend C Kernel 核心实现 |
 | aclnnAPI | 是 | 单算子模式必需 |
 | PyTorch Eager | 是 | op-plugin 适配 |
+| PyTorch 图模式 | 是 | `torch.compile` / `torchair` 适配（未显式排除图模式时默认「是」） |
 | 框架插件注册 | 按需 | TF/ONNX/Caffe 映射；ONNX 通路（ATC 入图）需要时含 ParseParams 属性映射，结论须与 §5 CANN 现状一致 |
 
 ### 8.2 API 接口设计
