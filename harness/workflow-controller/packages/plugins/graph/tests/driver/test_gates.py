@@ -61,10 +61,13 @@ class TestTier1LastLineKeyword:
 
     @staticmethod
     def test_zero_failure_phrases_fall_through_to_next_tier():
-        # 「0 failed」是对失败的否定：一级不判失败；stats 行非整行 verdict → 三级兜底 agent
+        # 「0 failed」是对失败的否定：一级不判失败；stats 行非整行 verdict → 三级后备 agent
         assert judge_verdict_last_line("All 13 tests passed, 0 failed") is None
         assert judge_verdict_last_line("No failures detected") is None
         assert judge_verify_output("All 13 tests passed, 0 failed") is None
+        # 复数/冒号/前置零的变体（failures: 0 / 0 fails）同样放行
+        assert judge_verdict_last_line("tests: 42, failures: 0") is None
+        assert judge_verdict_last_line("tests: 42, 0 fails") is None
 
     @staticmethod
     def test_english_keywords_match_on_word_boundary():
@@ -75,6 +78,9 @@ class TestTier1LastLineKeyword:
         assert judge_verdict_last_line("13 tests / 0 passed / 13 failed") is False
         assert judge_verdict_last_line("1 failed, 2 passed") is False
         assert judge_verdict_last_line("verification PASSED") is True
+        # 零失败放行不放过真实失败数
+        assert judge_verdict_last_line("failures: 2") is False
+        assert judge_verdict_last_line("0 failures, 1 failed") is False
 
     @staticmethod
     def test_negated_pass_phrases_return_false():
@@ -223,7 +229,7 @@ class TestJudgeVerifyOutput:
         assert judge_verify_output("checks done\n尚未通过\n详见报告") is False
         assert has_explicit_verdict("cannot PASS") is True
         assert has_explicit_verdict("尚未通过") is True
-        # 统计行（0 passed）与非独立否定句（did not pass）不改变二级整行 verdict 契约
+        # 统计行（0 passed）与非独立否定句（did not pass）不改变二级整行 verdict 约定
         assert has_explicit_verdict("0 passed") is False
         assert has_explicit_verdict("did not pass") is False
         assert judge_verify_output("0 passed\n10 passed, 0 failed") is None

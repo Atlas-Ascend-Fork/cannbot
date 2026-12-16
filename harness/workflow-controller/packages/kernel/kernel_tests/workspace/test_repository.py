@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import tarfile
 from typing import TYPE_CHECKING
+from urllib.parse import unquote
 
 import pytest
 
@@ -204,6 +205,53 @@ async def test_first_layer_scope_materializes_writer_local_from_seed(
     assert parent == refs.integration_head
 
 
+async def test_scope_key_with_colon_maps_to_valid_branch(tmp_path: Path) -> None:
+    """子图节点式作用域键（含冒号）：分支名与目录名按转义键映射，作用域键不变。"""
+    root = tmp_path / "root"
+    root.mkdir()
+    _make_user_workspace(root)
+    repository, refs = await _imported_repository(root)
+
+    workspace = await repository.create_scope_workspace(
+        "gen:child-w1", base_commit=refs.integration_head
+    )
+
+    assert workspace.scope_key == "gen:child-w1"
+    assert workspace.branch == "scope/gen%3Achild-w1"
+    assert workspace.path == repository.workspaces_dir / "gen~3Achild-w1"
+    # 记录故障模式：OpenCode 等 CLI 按 URL 解码目录名时，~XX 不被改写、仍命中真实目录
+    assert (repository.workspaces_dir / unquote(workspace.path.name)).is_dir()
+    _run_git(["check-ref-format", "--branch", workspace.branch], repository.repo_dir)
+    assert await repository.resolve_ref(f"refs/heads/{workspace.branch}") == workspace.base_commit
+
+
+async def test_scope_key_with_escape_sequence_stays_distinct(tmp_path: Path) -> None:
+    """键自带 %XX 字样不与含冒号键的转义结果冲突。"""
+    root = tmp_path / "root"
+    root.mkdir()
+    _make_user_workspace(root)
+    repository, refs = await _imported_repository(root)
+
+    colon = await repository.create_scope_workspace("a:b-w1", base_commit=refs.integration_head)
+    literal = await repository.create_scope_workspace("a%3Ab-w1", base_commit=refs.integration_head)
+
+    assert colon.branch == "scope/a%3Ab-w1"
+    assert literal.branch == "scope/a%253Ab-w1"
+    assert colon.path != literal.path
+    assert await repository.resolve_ref(
+        f"refs/heads/{colon.branch}"
+    ) != await repository.resolve_ref(f"refs/heads/{literal.branch}")
+
+
+def test_reuse_existing_percent_encoded_scope_directory(tmp_path: Path) -> None:
+    """沿用路径编码切换前以 %XX 创建的旧目录名。"""
+    repository = WorkspaceRepository(tmp_path, "run-id")
+    workspace = repository.workspaces_dir / "gen%3Achild-w1"
+    workspace.mkdir(parents=True)
+
+    assert repository.workspace_dir_for("gen:child-w1") == workspace
+
+
 async def test_import_baseline_without_strippable_paths_keeps_line_at_seed(
     tmp_path: Path,
 ) -> None:
@@ -225,6 +273,35 @@ async def test_import_baseline_twice_fails_fast(tmp_path: Path) -> None:
 
     with pytest.raises(WorkspaceRepositoryError):
         await repository.import_baseline(writer_local_pathspecs=[])
+
+
+async def test_import_baseline_rejects_nested_git_repository(tmp_path: Path) -> None:
+    """嵌套 git 仓在基线里只能是 gitlink（作用域工作区里是空目录）：导入即拒绝、不留私有仓，移除后可重试。"""
+    root = tmp_path / "root"
+    root.mkdir()
+    _make_user_workspace(root)
+    nested = root / "vendor" / "lib"
+    nested.mkdir(parents=True)
+    _run_git(["init", "--quiet"], nested)
+    _run_git(["config", "user.email", "user@example.com"], nested)
+    _run_git(["config", "user.name", "nested"], nested)
+    (nested / "lib.txt").write_text("lib\n", encoding="utf-8")
+    _run_git(["add", "."], nested)
+    _run_git(["commit", "--quiet", "--message", "nested"], nested)
+    repository = WorkspaceRepository(root, "run-1")
+
+    with pytest.raises(WorkspaceRepositoryError, match="vendor/lib"):
+        await repository.import_baseline(writer_local_pathspecs=WRITER_LOCAL_PATHSPECS)
+
+    assert not repository.repo_dir.exists()
+
+    shutil.rmtree(nested / ".git")
+    refs = await repository.import_baseline(writer_local_pathspecs=WRITER_LOCAL_PATHSPECS)
+
+    seed_paths = _run_git(
+        ["ls-tree", "-r", "--name-only", refs.seed_checkpoint], repository.repo_dir
+    ).splitlines()
+    assert "vendor/lib/lib.txt" in seed_paths
 
 
 async def test_resolve_ref_missing_returns_none_but_corruption_raises(

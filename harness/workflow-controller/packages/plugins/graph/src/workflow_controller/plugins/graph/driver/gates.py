@@ -25,7 +25,7 @@ _NEGATED_PASS_LINE_RE = re.compile(
 )
 
 # 一级末行判定专用的否定式通过正则：与二级整行 verdict 解耦，避免把统计行
-# 纳入二级契约，也避免误杀「step 0 passed」「该项无需通过此检查，验收通过」等句式。
+# 纳入二级约定，也避免误杀「step 0 passed」「该项无需通过此检查，验收通过」等句式。
 _VERDICT_NEGATED_POS_RE = re.compile(
     r"(?:"
     r"\b(?:cannot|cant|\w+n't|not(?:\s+yet)?|no|never|unable\s+to)\s+(?:pass(?:ed|es)?\b|通过)"
@@ -42,11 +42,11 @@ _VERDICT_NEGATED_POS_RE = re.compile(
 # 中文子串——「不通过」含「通过」，负面词优先。
 _VERDICT_NEG_RE = re.compile(r"\bfail(?:ed|s|ure|ures)?\b|失败|不通过|未通过|拒绝", re.IGNORECASE)
 _VERDICT_POS_RE = re.compile(r"\bpass(?:ed|es)?\b|通过|已验证", re.IGNORECASE)
-# 「0 failed / 0 failures」这类对失败的否定不是负面结论：全量剥离后不再含负面词则一级不判定，
-# 放行到二级整行 verdict
+# 「0 failed / failures: 0 / 0 fails」这类对失败的否定不是负面结论：全量剥离后不再含负面词则一级不判定，
+# 放行到二级整行 verdict；「3 failures: 0 warnings」这类统计值仍保留负面词
 _ZERO_FAILURE_RE = re.compile(
-    r"\b0\s*(?:failed|failures?)\b"
-    r"|\b(?:failed|failures?)\s*[:=]\s*0\b(?!\s+[a-zA-Z\u4e00-\u9fff])"
+    r"\b0\s*fail(?:ed|s|ures?)?\b"
+    r"|\bfail(?:ed|s|ures?)\s*[:=]\s*0\b(?!\s+[a-zA-Z\u4e00-\u9fff])"
     r"|\bno\s+failures?\b"
     r"|\bzero\s+failures?\b"
     r"|(?<![\d.])0\s*个?\s*失败",
