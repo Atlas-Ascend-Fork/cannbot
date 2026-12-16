@@ -48,7 +48,7 @@
 
 - 退出循环后打 final 标签：`perf-opt/<run-id>/final` 指向最终保留 commit。
 - 交付 diff = `git diff <baseline_commit>..<final_tag>`；回集成映射不再是逐文件对照表。
-- 合并交付按 [merge-protocol](../../ops-perf-postprocess/references/merge-protocol.md) 执行（fast-forward 等价快速路径 / 并发变更全量复验）。
+- 合并交付按 [merge-protocol](../../../ops-perf-postprocess/references/merge-protocol.md) 执行（fast-forward 等价快速路径 / 并发变更全量复验）。
 
 ## 6. 隔离模式（唯一主路径 + 对拍 oracle）
 
