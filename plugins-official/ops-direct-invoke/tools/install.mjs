@@ -8,7 +8,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { prepareDirectInvokeConfig, directInvokeSkillPaths, questionnaireSummary } from "./direct-invoke-config.mjs";
-import { selectChoice } from "./terminal-select.mjs";
+import { selectChoice, textQuestion } from "./terminal-select.mjs";
 
 const NAME = "ops-direct-invoke";
 const readJson = (path) => JSON.parse(readFileSync(path, "utf8"));
@@ -137,6 +137,18 @@ const TARGET_MODE_LINES = {
   clean: ["目标目录已有内容，请选择处理方式？", "清空目录后重新安装（删除目录内所有内容）"],
 };
 
+// Compare physical paths so aliases of the home directory get the same warning.
+export function cleanTargetWarning(directory) {
+  if (dirname(directory) === directory) {
+    return `警告：不建议清空文件系统根目录（${directory}），这可能导致系统无法运行并丢失用户数据。`;
+  }
+  const home = homedir();
+  if (home && existsSync(home) && directory === realpathSync(home)) {
+    return `警告：不建议清空当前用户的家目录（~，${directory}），这会删除个人文件和配置。`;
+  }
+  return null;
+}
+
 // A non-empty target is updated in place unless the user chooses a clean reinstall.
 export async function resolveTargetMode(target, { input = process.stdin, output = process.stdout } = {}) {
   if (!existsSync(target) || !lstatSync(target).isDirectory() || !readdirSync(target).length) return "fresh";
@@ -144,7 +156,14 @@ export async function resolveTargetMode(target, { input = process.stdin, output 
   const choice = await selectChoice("目标目录已有内容，请选择处理方式？",
     ["更新现有工作流组件", "清空目录后重新安装（删除目录内所有内容）"], { input, output, initial: 0 });
   if (choice !== "2") return "update";
-  for (const entry of readdirSync(target)) rmSync(join(target, entry), { recursive: true, force: true });
+  const directory = realpathSync(target);
+  const warning = cleanTargetWarning(directory);
+  if (warning) {
+    const answer = await textQuestion(
+      `${warning}\n建议改用独立的项目目录。按回车取消安装，仍要清空请输入 DELETE 确认。`, { input, output });
+    if (answer !== "DELETE") throw new Error("已取消安装，未清空目标目录。");
+  }
+  for (const entry of readdirSync(directory)) rmSync(join(directory, entry), { recursive: true, force: true });
   return "clean";
 }
 

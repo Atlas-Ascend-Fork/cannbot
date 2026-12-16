@@ -10,7 +10,8 @@ import { PassThrough } from "node:stream";
 import test from "node:test";
 import { assemblePlugins } from "../../../../script/lib/plugin-bundle.js";
 import { prepareDirectInvokeConfig, questionnaireSummary } from "../../tools/direct-invoke-config.mjs";
-import { confirmDshPlugin, dshWorkflowMessage, dshWorkflowWarning, linkSharedDependencies, resolveTargetMode } from "../../tools/install.mjs";
+import { cleanTargetWarning, confirmDshPlugin, dshWorkflowMessage, dshWorkflowWarning,
+  linkSharedDependencies, resolveTargetMode } from "../../tools/install.mjs";
 import { BACK, QuestionnaireScreen, selectChoice, textQuestion } from "../../tools/terminal-select.mjs";
 
 const repository = resolve(import.meta.dirname, "../../../..");
@@ -749,6 +750,53 @@ test("non-empty target asks whether to update or reinstall from scratch", async 
   assert.ok(existsSync(join(target, ".cannbot/ops-direct-invoke.json")));
 });
 
+test("clean reinstall warns about the filesystem root without running cleanup", () => {
+  assert.match(cleanTargetWarning(resolve("/")), /不建议清空文件系统根目录/);
+});
+
+test("cleaning the home directory requires explicit confirmation before any deletion", async (t) => {
+  const box = mkdtempSync(join(tmpdir(), "target-home-"));
+  t.after(() => rmSync(box, { recursive: true, force: true }));
+  const home = join(box, "real/home");
+  const file = join(home, ".config/settings");
+  write(file, "keep");
+  symlinkSync(join(box, "real"), join(box, "alias"), "dir");
+  const target = join(box, "alias/home");
+  const key = process.platform === "win32" ? "USERPROFILE" : "HOME";
+  const previous = process.env[key];
+  process.env[key] = home;
+  t.after(() => {
+    if (previous === undefined) delete process.env[key];
+    else process.env[key] = previous;
+  });
+
+  const terminal = menuTerminal(t);
+  terminal.input.isTTY = terminal.output.isTTY = true;
+  const update = resolveTargetMode(home, terminal);
+  terminal.input.write("\r");
+  assert.equal(await update, "update");
+  assert.doesNotMatch(terminal.text(), /不建议清空/);
+  assert.equal(cleanTargetWarning(realpathSync(join(home, ".config"))), null);
+
+  for (const reply of ["", "yes", "\x03", "DELETE"]) {
+    const start = terminal.text().length;
+    const cleaning = resolveTargetMode(target, terminal);
+    terminal.input.write("2\r");
+    await new Promise((resolve) => setImmediate(resolve));
+    const prompt = terminal.text().slice(start);
+    assert.match(prompt, /不建议清空当前用户的家目录/);
+    assert.ok(prompt.includes(realpathSync(home)));
+    assert.equal(readFileSync(file, "utf8"), "keep");
+    terminal.input.write(reply === "\x03" ? reply : `${reply}\r`);
+    if (reply === "DELETE") {
+      assert.equal(await cleaning, "clean");
+      assert.deepEqual(readdirSync(home), []);
+    } else {
+      await assert.rejects(cleaning, /已取消/);
+      assert.equal(readFileSync(file, "utf8"), "keep");
+    }
+  }
+});
 
 test("dsh install asks before installing the CANNBot DSH plugin", async (t) => {
   const terminal = menuTerminal(t);
