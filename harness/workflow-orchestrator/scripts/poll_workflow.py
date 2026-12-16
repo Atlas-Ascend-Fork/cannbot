@@ -15,7 +15,7 @@ stdout 即本轮要展示给用户的文本（调用方原样转播，不做任�
 以空行分隔，全空则无输出：
 1. 关键事件行（仅增量：自上次调用以来 log.jsonl 的新增事件中筛选 update/
    rollback/approval/approval_ignored 渲染；init/verdict 等其余类型与解析失败
-   的行除外——解析失败的行原文展示不丢信息）：
+   的行除外——已换行但解析失败的行原文展示不丢信息）：
    [HH:MM:SS] <task_id>: <from> → <to>（→ awaiting_approval 时附"（进入待审批）"）
    [HH:MM:SS] 回滚 <from> → <to>
    [HH:MM:SS] <task_id>: 审批 <decision>（：comment 截断 80 字）
@@ -36,7 +36,8 @@ stdout 即本轮要展示给用户的文本（调用方原样转播，不做任�
    title/acceptance/require_approval 从 workflow yaml（含子图文件）解析
 
 已读事件偏移持久化在 .workflow/skill_poll.state，调用方无需记账。log.jsonl
-只增不删（回滚也是追加事件），偏移量单调安全。status.json 不存在（编排器
+只增不删（回滚也是追加事件）。末尾未换行的有效 JSON 仍立即展示；尚未写完的
+JSON 或 UTF-8 尾字节留待下轮补全，不推进该行偏移。status.json 不存在（编排器
 尚未初始化）→ 仅可能有事件段；log/status 都不存在 → 无输出，exit 0；
 读取/解析失败 → stderr 报错 exit 2（状态不落盘，下轮重试不丢事件）。
 先写 stdout 再落状态：中途崩溃宁可下轮重播。无待审批任务时不加载 yaml
@@ -44,6 +45,8 @@ stdout 即本轮要展示给用户的文本（调用方原样转播，不做任�
 """
 
 import argparse
+import codecs
+import io
 import json
 import logging
 import os
@@ -283,7 +286,7 @@ def write_state(wf_dir, state):
 
 
 def read_events(wf_dir, state):
-    """读取偏移之后的事件；读取失败不推进持久化偏移。"""
+    """读取完整事件；有效 JSON 可无末尾换行，未写完的尾记录留待下轮。"""
     offset = state.get("events_offset")
     if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
         offset = 0
@@ -291,16 +294,27 @@ def read_events(wf_dir, state):
     if not os.path.isfile(log_path):
         return [], offset, None
     try:
-        with open(log_path, encoding="utf-8") as f:
-            lines = f.readlines()
-    except OSError as e:
+        with open(log_path, "rb") as f:
+            decoder = codecs.getincrementaldecoder("utf-8")()
+            content = decoder.decode(f.read(), final=False)
+        lines = io.StringIO(content, newline=None).readlines()
+    except (OSError, UnicodeDecodeError) as e:
         return [], offset, "log.jsonl 读取失败: %s" % e
+    consumed = len(lines)
+    if lines and not lines[-1].endswith("\n"):
+        try:
+            json.loads(lines[-1])
+        except ValueError:
+            consumed -= 1
+        else:
+            if decoder.getstate()[0]:
+                consumed -= 1
     event_lines = []
-    for raw in lines[offset:]:
+    for raw in lines[offset:consumed]:
         text = render_event(raw.rstrip("\n"))
         if text:
             event_lines.append(text)
-    return event_lines, len(lines), None
+    return event_lines, consumed, None
 
 
 def pending_approval_ids(tasks, work_dir):
