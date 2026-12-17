@@ -459,6 +459,65 @@ install_kb_skill_links() {
     ok "Knowledge tool skills: $count linked"
 }
 
+install_consumer_kb_skill_links() {
+    # cannbot-knowledge 仓已迁移到 .agents/skills，且 ops-knowledge-ingest
+    # 已更名为 knowledge-ingest。依赖克隆完成后从新位置补齐链接，避免
+    # 旧 vendor 路径不存在时知识检索/写回能力静默缺失。
+    local target_root="$1"
+    [ "$LEVEL" = "project" ] || return 0
+    [ -n "${KB_DEP_ROOT:-}" ] || return 0
+    mkdir -p "$target_root"
+
+    local count=0 target_name source_name src target
+    for target_name in knowledge-query knowledge-ingest ops-knowledge-ingest; do
+        source_name="$target_name"
+        [ "$target_name" = "ops-knowledge-ingest" ] && source_name="knowledge-ingest"
+        src="$KB_DEP_ROOT/.agents/skills/$source_name"
+        target="$target_root/$target_name"
+        if [ ! -d "$src" ]; then
+            warn "Knowledge consumer skill not found: $src"
+            continue
+        fi
+        if [ -e "$target" ] || [ -L "$target" ]; then
+            if [ "$(realpath "$target")" = "$(realpath "$src")" ]; then
+                count=$((count + 1))
+            else
+                warn "Preserving existing skill path: $target"
+            fi
+            continue
+        fi
+        ln -sfn "$(realpath "$src")" "$target"
+        count=$((count + 1))
+    done
+    ok "Knowledge consumer skills: $count available"
+}
+
+clone_knowledge_repo() {
+    local repository="$1" ref="$2" target_dir="$3"
+    local attempts="${CANNBOT_KNOWLEDGE_CLONE_ATTEMPTS:-3}"
+    local delay="${CANNBOT_KNOWLEDGE_CLONE_RETRY_DELAY:-3}"
+    case "$attempts" in
+        ''|*[!0-9]*) attempts=3 ;;
+    esac
+    [ "$attempts" -ge 1 ] || attempts=1
+    case "$delay" in
+        ''|*[!0-9]*) delay=3 ;;
+    esac
+
+    local attempt
+    for attempt in $(seq 1 "$attempts"); do
+        local clone_args=(clone --depth 1)
+        [ -n "$ref" ] && clone_args+=(--branch "$ref")
+        if git "${clone_args[@]}" "$repository" "$target_dir" >/dev/null 2>&1; then
+            return 0
+        fi
+        rm -rf "$target_dir"
+        [ "$attempt" -lt "$attempts" ] && sleep "$delay"
+    done
+    return 1
+}
+
+
 install_knowledge_base() {
     # 知识内容（卡片）唯一来源：cannbot-knowledge 仓的 knowledge/ 目录。
     # 克隆到 <项目>/.cannbot/dependencies/<plugin>/<name>，与统一安装器
@@ -509,9 +568,7 @@ PY
         warn "Knowledge base path exists but is not a Git checkout; clone skipped: $KB_DEP_ROOT"
     else
         mkdir -p "$dep_parent"
-        local clone_args=(clone --depth 1)
-        [ -n "$ref" ] && clone_args+=(--branch "$ref")
-        if git "${clone_args[@]}" "$repository" "$KB_DEP_ROOT" >/dev/null 2>&1; then
+        if clone_knowledge_repo "$repository" "$ref" "$KB_DEP_ROOT"; then
             ok "Knowledge base cloned: $KB_DEP_ROOT"
         else
             warn "Knowledge base clone failed (offline?); agent runs in skeleton mode"
@@ -543,21 +600,26 @@ prime_knowledge_index() {
         warn "Knowledge index skipped: knowledge base not found"
         return 0
     fi
-    local index="$kb_root/search/okf.index.json"
+    local kb_repo="$(dirname "$kb_root")"
+    local index="$kb_repo/artifacts/indexes/knowledge.sqlite3"
     if [ -f "$index" ] && [ "${CANNBOT_REBUILD_KNOWLEDGE_INDEX:-0}" != "1" ]; then
-        ok "Knowledge index ready: $kb_root/search/okf.index.json"
+        ok "Knowledge index ready: $index"
         return 0
     fi
-    local query="$INSTALL_BASE/.claude/skills/knowledge-query/scripts/knowledge_query.py"
-    [ -f "$query" ] || query="$SKILLS_REPO_ROOT/plugins-community/cannbot-knowledge/skills/knowledge-query/scripts/knowledge_query.py"
-    if [ ! -f "$query" ] || ! command -v python3 >/dev/null 2>&1; then
-        warn "Knowledge index skipped: knowledge_query.py unavailable"
+    # 旧 search/okf.index.json 不能替代当前查询所需的 SQLite 索引；
+    # 即使旧文件存在，只要新索引缺失或要求重建，就继续执行 build。
+    # knowledge_query.py 只负责 discover/search；build/verify 由 knowledge_index.py 提供。
+    local index_script="$INSTALL_BASE/.claude/skills/knowledge-query/scripts/knowledge_index.py"
+    [ -f "$index_script" ] || index_script="${KB_DEP_ROOT:-}/.agents/skills/knowledge-query/scripts/knowledge_index.py"
+    [ -f "$index_script" ] || index_script="$SKILLS_REPO_ROOT/plugins-community/cannbot-knowledge/skills/knowledge-query/scripts/knowledge_index.py"
+    if [ ! -f "$index_script" ] || ! command -v python3 >/dev/null 2>&1; then
+        warn "Knowledge index skipped: knowledge_index.py unavailable"
         return 0
     fi
     local log_file="${TMPDIR:-/tmp}/cannbot-kb-index.$$"
     local started=$SECONDS
     info "Building knowledge index (first run, ~50s) ..."
-    if timeout 1800 python3 "$query" --knowledge-root "$kb_root" build >"$log_file" 2>&1; then
+    if timeout 1800 python3 "$index_script" --knowledge-root "$kb_repo" build >"$log_file" 2>&1; then
         ok "Knowledge index built in $((SECONDS - started))s"
         rm -f "$log_file"
     else
@@ -780,9 +842,18 @@ write_manifest() {
     local manifest="$CONFIG_ROOT/cannbot-manifest.json"
     local skills_json agents_json hooks_json deps_json
 
-    # Combine operator skills + knowledge tool skills with plugin-local control skills
+    # Combine operator skills + knowledge tool skills with plugin-local control skills.
+    # 只登记真实存在的 Skill，禁止把声明过但链接失败的 Skill 写成已安装。
     local combined_skills=""
-    for s in $INCLUDED_SKILLS $KB_SKILLS; do combined_skills="$combined_skills $s"; done
+    for s in $INCLUDED_SKILLS $KB_SKILLS; do
+        [ -d "$CANNBOT_DIR/skills/$s" ] && combined_skills="$combined_skills $s"
+    done
+    for s in knowledge-ingest ops-knowledge-ingest; do
+        if [ -d "$CANNBOT_DIR/skills/$s" ]; then
+            case " $combined_skills " in *" $s "*) continue ;; esac
+            combined_skills="$combined_skills $s"
+        fi
+    done
     if [ -d "$LOCAL_CTRL_SKILLS_DIR" ]; then
         local name
         for entry in "$LOCAL_CTRL_SKILLS_DIR"/*; do
@@ -845,6 +916,7 @@ echo ""
 
 step "[3/6] Installing knowledge base (cannbot-knowledge)..."
 install_knowledge_base
+install_consumer_kb_skill_links "$CANNBOT_DIR/skills"
 echo ""
 
 step "[4/6] Installing hooks..."
