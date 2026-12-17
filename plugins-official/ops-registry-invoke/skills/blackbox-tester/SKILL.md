@@ -31,7 +31,7 @@ OUTDIR="$PKG/tests/blackbox/ttk"; mkdir -p "$OUTDIR"
 MERGED="$OUTDIR/blackbox_all.csv"                # 步骤 1 产物：L0/L1 正向套件（数值精度全绿门禁）
 NEG="$OUTDIR/blackbox_l2_neg.csv"               # 步骤 1 产物：L2 负向套件（异常/预期失败，单独跑、反向门禁）
 GOLDEN=<docs/{OP}/develop/golden.py 绝对路径>     # TestSpec spec 文件（直接 --plugin 指向，无需包装）
-SKILL_DIR=<本 blackbox-tester skill 目录绝对路径>  # 含 preflight.py / parse_result.py / references/
+SKILL_DIR=<本 blackbox-tester skill 目录绝对路径>  # 含 preflight.py / parse_result.py / run_negative.py / references/
 TTK_SKILL=<ops-ttk skill 目录绝对路径>   # 经 skills/ops-ttk 软链解析，含 assets/ 与 scripts/
 INPUT_DIST_ARG=$("$PY" "$TTK_SKILL/scripts/derive_input_dist.py" --spec <绝对路径>/docs/{OP}/spec.yaml)  # spec 任一输入 data_distribution: normal → "--input-dist normal"；否则空（TTK 默认 uniform）
 ```
@@ -128,7 +128,7 @@ PYTHONPATH="$SKILL_DIR" "$PY" "$SKILL_DIR/check_op_binpath.py" "$OUTDIR/smoke_de
 VENDOR="$ASCEND_OPP_PATH/vendors/$OPTYPE"        # env 与 $MERGED/$GOLDEN/$OPTYPE 均已在开头定义
 cd "$TTK"                                        # CWD 必须 == TTK 根
 export LD_LIBRARY_PATH="$VENDOR/op_api/lib:$LD_LIBRARY_PATH"   # 不设 ASCEND_CUSTOM_OPP_PATH，走 vendor 源
-rm -f "$OUTDIR/result.csv" "$OUTDIR/result_l2.csv"             # 禁止本轮异常退出后误验旧结果
+rm -f "$OUTDIR/result.csv" "$OUTDIR/result_l2.csv" "$OUTDIR/result_l2.ttk.csv" # 禁止本轮异常退出后误验旧结果，且重跑负例前同步清理原始备份
 if ! env PYTHONPATH="$TTK:$(dirname "$GOLDEN"):$ASCEND_TOOLKIT_HOME/python/site-packages" \
     "$PY" -m ttk aclnn -i "$MERGED" \
     --pc=1 --task-prof false --run 1 --warmup false --device-whitelist 0 $INPUT_DIST_ARG --plugin "$GOLDEN" -o "$OUTDIR/result.csv"; then
@@ -137,9 +137,9 @@ fi
 # L2 负向套件（若有）：同样全量跑，结果单独落 result_l2.csv
 if [ -s "$NEG" ]; then
   if ! env PYTHONPATH="$TTK:$(dirname "$GOLDEN"):$ASCEND_TOOLKIT_HOME/python/site-packages" \
-      "$PY" -m ttk aclnn -i "$NEG" \
-      --pc=1 --task-prof false --run 1 --warmup false --device-whitelist 0 $INPUT_DIST_ARG --plugin "$GOLDEN" -o "$OUTDIR/result_l2.csv"; then
-    echo "ERROR: negative TTK suite did not complete" >&2; exit 1
+      "$PY" "$SKILL_DIR/run_negative.py" --expect-total "$(( $(wc -l < "$NEG") - 1 ))" "$OUTDIR/result_l2.csv" -i "$NEG" \
+      --pc=1 --task-prof false --run 1 --warmup false --device-whitelist 0 $INPUT_DIST_ARG --plugin "$GOLDEN"; then
+    echo "ERROR: negative suite incomplete or GetWorkspaceSize rejection not verified" >&2; exit 1
   fi
 fi
 ```
@@ -168,7 +168,9 @@ fi
 **两条独立门禁**：
 - **正向（L0/L1）**：`precision_status == "PASS"`；退出 0 当且仅当 `pass==total 且 fail==skip==0`。
   状态先忽略大小写与首尾空白，再按完整 token 识别既有成功/跳过别名；`NOT_PASS`、`UNSUCCESSFUL` 等未知状态按 fail 处理，不能靠成功子串通过门禁。
-- **负向（L2）`--negative`**：退出 0 当且仅当 `total` 等于 L2 全量条数且 `pass==0`（全部非法输入被拒绝=NO_OUTPUT/FAIL）。**不要**把 L2 混进正向全绿门禁、也**不要**靠改 golden 把 L2 洗成 PASS——L2 就是要"全失败"。
+- **ACLNN 负向（L2）`--negative`**：使用本 skill 的 `run_negative.py --expect-total <选中用例数> <结果.csv> <TTK aclnn 参数，省略 -o>` 执行与重跑；脚本保留同名 `.ttk.csv` 原始结果，并按 `(testcase_name, api_name)` 将逐例调用记录写入 `observed_api_calls` 列。
+  - 每条用例必须在 `GetWorkspaceSize` 阶段由目标接口返回拒绝码且未进入执行阶段（默认接受 `161001`/`161002` 及 Host 校验常见码 `561001`/`561002`/`561103`，可用 `--accept-codes` 按接口约定收窄或调整；返回非 `161001`/`161002` 时门禁会单列提示，审核须对照接口约定复核）。
+  - 跳过、设备初始化失败、环境/找不到核错误（如 `561003`/`561107`）、精度/Golden 失败、进入执行阶段或缺少本例调用记录，均判 FAIL。
 辅助信息：`precision`（如 `100.0%`）、`soc`。result.csv 完整 27 列表头见 [`references/ttk-aclnn-guide.md §6`](references/ttk-aclnn-guide.md#6-判读-resultcsv)。
 
 > **`--by-layer`（分层统计，不影响门禁）**：自动处理 TTK 对重名用例的改名 `<原名>_<api>_dupN`

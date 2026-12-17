@@ -9,7 +9,12 @@
 """parse_result 门禁与分层统计回归测试。"""
 
 import csv
+import json
 import os
+import subprocess
+import sys
+
+import pytest
 
 import parse_result as pr  # noqa: E402  # 需 PYTHONPATH 指向 skill 根
 
@@ -89,13 +94,133 @@ def test_real_fixture_parses(tmp_path):
     assert stats["total"] >= 1
 
 
-def test_negative_gate_all_rejected_ok(tmp_path):
+def _negative_row(
+    tmp_path, calls, status="FAIL", precision="ACLNN_EXECUTE_FAILED: no plog"
+):
+    header = [
+        "testcase_name",
+        "api_name",
+        "precision_status",
+        "precision",
+        "observed_api_calls",
+    ]
+    return _write(
+        tmp_path, [["c1", "aclnnExample", status, precision, json.dumps(calls)]], header
+    )
+
+
+@pytest.mark.parametrize("code", [161001, 161002, 561001, 561002, 561103])
+def test_negative_gate_accepts_workspace_rejection(tmp_path, code):
+    calls = [{"api": "aclnnExampleGetWorkspaceSize", "return_code": code}]
+    path = _negative_row(tmp_path, calls)
+    assert pr.main([path, "--negative", "--expect-total", "1"]) == 0
+
+
+def test_negative_gate_accept_codes_override(tmp_path):
+    calls = [{"api": "aclnnExampleGetWorkspaceSize", "return_code": 561103}]
+    path = _negative_row(tmp_path, calls)
+    assert pr.main([path, "--negative", "--accept-codes", "161001,161002"]) == 1
+    assert pr.main([path, "--negative", "--accept-codes", "161002,561103"]) == 0
+
+
+@pytest.mark.parametrize("raw", ["", "0", "-1", "161002,0", "abc"])
+def test_parse_accept_codes_rejects_invalid_values(raw):
+    with pytest.raises(ValueError):
+        pr.parse_accept_codes(raw)
+
+
+def test_negative_gate_cli_rejects_empty_accept_codes(tmp_path):
+    calls = [{"api": "aclnnExampleGetWorkspaceSize", "return_code": 161002}]
+    path = _negative_row(tmp_path, calls)
+    assert pr.main([path, "--negative", "--accept-codes="]) != 0
+    assert pr.main([path, "--negative", "--accept-codes", ""]) != 0
+    proc = subprocess.run(
+        [sys.executable, pr.__file__, path, "--negative", "--accept-codes="],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode != 0
+
+
+def test_negative_gate_logs_verify_code_and_failure_reason(tmp_path, caplog):
+    header = [
+        "testcase_name",
+        "api_name",
+        "precision_status",
+        "precision",
+        "observed_api_calls",
+    ]
     path = _write(
         tmp_path,
-        [["c1", "NO_OUTPUT"], ["c2", "FAIL"]],
-        ["testcase_name", "precision_status"],
+        [
+            [
+                "c_l0",
+                "aclnnExample",
+                "FAIL",
+                "ACLNN_EXECUTE_FAILED: no plog",
+                json.dumps(
+                    [{"api": "aclnnExampleGetWorkspaceSize", "return_code": 561103}]
+                ),
+            ],
+            [
+                "c_missing",
+                "aclnnExample",
+                "FAIL",
+                "ACLNN_EXECUTE_FAILED: init error 507033",
+                json.dumps([]),
+            ],
+        ],
+        header,
     )
-    assert pr.main([path, "--negative"]) == 0
+    with caplog.at_level("INFO"):
+        assert pr.main([path, "--negative", "--expect-total", "2"]) == 1
+    text = caplog.text
+    assert "c_missing (no observed API call)" in text
+    assert "561103(ACLNN_ERR_INNER_NULLPTR)=1" in text
+    assert "VERIFY CODE" in text
+    assert "c_l0=561103" in text
+
+
+@pytest.mark.parametrize(
+    "calls",
+    [
+        [],
+        [{"api": "aclnnOtherGetWorkspaceSize", "return_code": 161002}],
+        [{"api": "aclnnExampleGetWorkspaceSize", "return_code": 0}],
+        [{"api": "aclnnExampleGetWorkspaceSize", "return_code": 361001}],
+        [{"api": "aclnnExampleGetWorkspaceSize", "return_code": 561003}],
+        [{"api": "aclnnExampleGetWorkspaceSize", "return_code": 561107}],
+        [
+            {"api": "aclnnExampleGetWorkspaceSize", "return_code": 0},
+            {"api": "aclnnExample", "return_code": 561103},
+        ],
+    ],
+)
+def test_negative_gate_rejects_ambiguous_or_infra_results(tmp_path, calls):
+    assert pr.main([_negative_row(tmp_path, calls), "--negative"]) == 1
+
+
+@pytest.mark.parametrize(
+    "status,precision",
+    [
+        ("SKIPPED", ""),
+        ("PASS", "100%"),
+        ("FAIL", "GOLDEN_FAILURE"),
+        ("FAIL", "ACLNN_EXECUTE_FAILED: [ERROR] OpName:[aclnnExample_0] errno[161002]"),
+    ],
+)
+def test_negative_gate_cannot_borrow_a_plog_error(tmp_path, status, precision):
+    assert pr.main([_negative_row(tmp_path, [], status, precision), "--negative"]) == 1
+
+
+def test_golden_failure_does_not_prove_rejection(tmp_path):
+    calls = [{"api": "aclnnExampleGetWorkspaceSize", "return_code": 161002}]
+    assert (
+        pr.main(
+            [_negative_row(tmp_path, calls, precision="GOLDEN_FAILURE"), "--negative"]
+        )
+        == 1
+    )
 
 
 def test_negative_gate_unexpected_pass_fails(tmp_path):
@@ -113,9 +238,9 @@ def test_negative_gate_empty_fails(tmp_path):
 
 
 def test_negative_gate_requires_full_expected_count(tmp_path):
-    path = _write(
-        tmp_path, [["c1", "NO_OUTPUT"]], ["testcase_name", "precision_status"]
-    )
+    calls = [{"api": "aclnnExampleGetWorkspaceSize", "return_code": 161002}]
+    path = _negative_row(tmp_path, calls)
+    assert pr.main([path, "--negative", "--expect-total", "1"]) == 0
     assert pr.main([path, "--negative", "--expect-total", "2"]) == 1
 
 

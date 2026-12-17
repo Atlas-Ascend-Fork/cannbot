@@ -117,6 +117,7 @@ gert::TilingContext *ctx = holder.GetContext();
   - **修法**：TilingData 缓冲在 Invoke 前整体 memset 归零；workspace 槽位机制不同——对 wsBuf 整体 memset 是错的，`Build()` 之后经 `ctx->GetWorkspaceSizes(1)` 拿到槽位指针逐个置零（该指针指向 ContinuousVector 内部，改它是合法的）。不是改 oracle。
 - TilingData 布局按 design/TilingData.md §1 **手工转写**进 UT（裸 struct + 同名字段），**不得** include 算子包的 tiling_struct.h / *_tiling_arch35.h——oracle 独立性是审计算项。
 - 输入 tensor 用 `gert::Tensor(shape, fmt, gert::kOnHost, dtype, nullptr)` + `StorageShape::MutableOriginShape/AppendDim`；const 值输入（如 axis 列表）的数据缓冲紧随 gert::Tensor 头之后存放（`Tensor::CreateFollowing` 分配的总长 = 头 + 数据）。
+- **格式校验用例须作用于真实入参并读回断言**：在真正传给 `InputTensors` 的 Tensor 上用 `SetOriginFormat`、`SetStorageFormat` 分别设置原始格式与存储格式；`Build()` 后先从 `ctx->GetInputDesc(i)` 读回格式断言与用例设定一致，再调用 `TilingFunc` 检查接受/拒绝，避免改到未传入的备用张量。
 
 ## case 输入构造（Invoke 前的完整片段）
 
@@ -133,7 +134,7 @@ gert::Tensor xTensor(xShape, gert::StorageFormat(ge::FORMAT_ND, ge::FORMAT_ND, g
 gert::Tensor yTensor(yShape, gert::StorageFormat(ge::FORMAT_ND, ge::FORMAT_ND, gert::ExpandDimsType()),
                      gert::kOnHost, ge::DT_FLOAT, nullptr);
 // const 值输入（如 attr-as-tensor 的 axis 列表）：CreateFollowing 分配 头+数据，
-// 数据区紧随 gert::Tensor 头之后写入（见要点第三条）
+// 数据区紧随 gert::Tensor 头之后写入（见要点第三条）；测格式校验时按要点第四条设置并读回断言
 
 // 3) 输出缓冲：分配即预置确定性值
 auto tilingDataBuf = gert::TilingData::CreateCap(sizeof(OpTilingData));

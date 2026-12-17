@@ -176,7 +176,7 @@ testcase_name,network_name,api_name,tensor_view_shapes,tensor_formats,tensor_dty
 
 | 列名 | 精度通过 | 精度失败 | 说明 |
 |------|----------|----------|------|
-| `precision_status` | `PASS` | `FAIL` | **门禁判据列**（parse_result.py 只需判此列） |
+| `precision_status` | `PASS` | `FAIL` | 正向精度判据；负向拒绝还须核对本例实际 API 返回值 |
 | `precision` | `100.0%`（带百分号） | `GOLDEN_FAILURE` / 低于容差 | 辅助信息，逐元素通过率 |
 | `soc` | 设备 SOC（TTK 自动识别，如 `Ascend950...`） | 同 | 设备平台标识 |
 

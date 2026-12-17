@@ -175,7 +175,7 @@ aclnnStatus aclnnOperator(void* workspace, uint64_t workspaceSize, aclOpExecutor
 
 <!-- 核心规则同 aclnn：GEIR 为能力并集，新增 kernel 不可收窄（不减 dtype、不移参数、不收紧约束），
      新 kernel 声明子集，框架按 ImplyType + dtype 分发；新建 GEIR 按需声明，避免盲目 BasicType()。
-     签名须与 §5 官方 IR 锚定摘录一致。 -->
+     签名须与 §5 官方 IR 锚定摘录一致。若图接口比公开单算子入口支持更多行为，说明这些行为来自哪项客户需求或同一 IR 约定，并注明由哪条执行通路实现。 -->
 
 | 字段分组 | 字段名 | 字段类型 | 字段类型范围 | 默认值 | Format | 说明 |
 |:---------|:-------|:---------|:------------|:-------|:-------|:-----|

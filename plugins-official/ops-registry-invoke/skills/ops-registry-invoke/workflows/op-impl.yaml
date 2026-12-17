@@ -231,13 +231,18 @@ nodes:
     reference math from spec.yaml only — never import or reuse anything from $WORK_DIR/op/ (kernel artifacts).'
   - 'Implementation path for golden.py — priority order (select the first option that is semantically equivalent to spec''s
     math_semantics.formula, including optional input pairing and attr behavior): T1: a single equivalent PyTorch API
-    exists — call that API directly to cover the corresponding part, casting inputs to float64 before the call and casting
-    back afterward; do not reimplement its internal logic using basic operators. T2: no single equivalent PyTorch API
+    exists — call that API directly with the arithmetic specified by the operator (including integer promotion and overflow),
+    casting inputs to float64 before the call and casting back afterward only when that preserves the specified result;
+    do not reimplement its internal logic using basic operators. T2: no single equivalent PyTorch API
     exists — implement the complete formula by composing PyTorch basic tensor operators. T3: neither of the above applies
     — use NumPy for the reference computation. Record the chosen path (T1/T2/T3) and the exact API(s) or operators used in
     golden.py''s module docstring.'
   - 'Float64 accumulation rule: for any floating-point accumulation, first promote values to float64, accumulate in
-    float64, and finally cast back to the target output dtype; accumulation in float16/float32 is prohibited.'
+    float64, and finally cast back to the target output dtype; accumulation in float16/float32 is prohibited unless
+    math_semantics specifies that intermediate dtype.'
+  - 'Specified intermediate dtype: when math_semantics specifies the intermediate dtype used to compute an index, round
+    a value or compare values, evaluate that expression in the specified dtype even if TTK promotes the inputs, and
+    compute outputs that depend on it from the same intermediate value.'
   - 'Memory-safe golden: the float64 lift must never fail on large inputs — accumulate/chunk element-by-element or block-wise
     when a whole-tensor float64 materialization would exceed host memory; the numerical result must equal the unchunked
     float64 computation within the output dtype''s rounding.'
@@ -251,7 +256,10 @@ nodes:
     A third_party class''s __init__/__call__ parameter names must match the op''s attribute names verbatim — the xpu-server
     binds by name, so a camelCase attr never feeds a snake_case parameter and the class silently runs with its default.'
   - 'Write $WORK_DIR/golden_invariant_check.py: build 3+ random legal input sets, run every value-level invariant in spec
-    math_semantics.invariants against the golden, print PASS per invariant, exit 0 only if all pass.'
+    math_semantics.invariants against the golden, print PASS per invariant, exit 0 only if all pass. When an index,
+    rounding or comparison depends on a specified intermediate dtype as above and a legal boundary input exists where
+    float64 promotion changes that result, also check such an input with both declared-dtype and float64-promoted inputs
+    against the spec''s required output.'
   acceptance:
   - '$WORK_DIR/golden.py exists and parses: python3 -c "import ast; ast.parse(open(''$WORK_DIR/golden.py'').read())" exits
     0; it contains __spec__ registration and a class definition (TestSpec format).'
@@ -261,7 +269,12 @@ nodes:
     T2 PyTorch basic-op composition / T3 NumPy) and the exact API(s) or operators used; for every skipped earlier path it
     states why.'
   - 'Float64 accumulation: the golden''s accumulation path promotes values to float64 before summing and casts back to the
-    output dtype after; no float16/float32 accumulation anywhere in the reduction.'
+    output dtype after; no float16/float32 accumulation anywhere in the reduction unless math_semantics specifies that
+    intermediate dtype.'
+  - 'Specified intermediate dtype: when math_semantics specifies the intermediate dtype for an index, rounding or comparison,
+    golden.py evaluates that expression in the specified dtype for both declared-dtype and float64-promoted inputs and
+    computes dependent outputs from that same intermediate value; when a legal boundary input exists where float64 promotion
+    changes the result, golden_invariant_check.py checks and passes both input forms against the spec.'
   - $WORK_DIR/golden_invariant_check.py exists and python3 $WORK_DIR/golden_invariant_check.py exits 0 with every invariant
     PASS — deleting or relaxing invariants to force green is forbidden.
   out_of_scope:

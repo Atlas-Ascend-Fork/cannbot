@@ -9,7 +9,7 @@ disable-model-invocation: true
 本技能供 `st-verifier` 子agent 验收 ST 测试产物,做**实质检查**(而非通用 verifier 的"文件存在 + 退出码")。
 
 ## 内容
-- `references/README.md`：当前白盒技能的公开校验命令及依赖预检；黑盒使用自身生成技能的 QA/CSV 校验入口。
+- `references/README.md`：当前白盒技能的公开校验命令及依赖预检，以及黑盒 ACLNN 用例冻结前的调用校验。黑盒仍使用自身生成技能的 QA/CSV 校验入口。
 - `scripts/check_runtime_result.py`：按工作流要求检查 OOM / 确定性结果，精度 PASS 不能替代这些检查。
 
 ## 六类检查（据任务类型选相关项，逐项实质检查，优先可执行命令 + 退出码）
