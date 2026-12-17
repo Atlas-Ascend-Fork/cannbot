@@ -74,18 +74,16 @@ def _getenv_bool(compile_env: dict, name: str, default: bool = False) -> bool:
     return value not in _GETENV_BOOL_FALSE
 
 
-def validate_compile_environment(compile_env: dict) -> None:
-    """Mirror cannbotdsl.core.utils.env parsers for formal compile environments."""
-    if not isinstance(compile_env, dict) or not all(
-        isinstance(key, str) and isinstance(value, str) for key, value in compile_env.items()
-    ):
-        raise ValueError("DSL compile_environment must be a string-to-string object")
+def _validate_bool_flags(compile_env: dict) -> None:
     for flag in _BOOL_FLAGS_DEFAULT_TRUE:
         if not _getenv_bool(compile_env, flag, default=True):
             raise ValueError(f"{flag} must not be disabled for formal DSL evidence")
     for flag in _BOOL_FLAGS_DEFAULT_FALSE:
         if _getenv_bool(compile_env, flag):
             raise ValueError(f"{flag} must be disabled for formal DSL evidence")
+
+
+def _validate_override_flags(compile_env: dict) -> None:
     for flag in _NONEMPTY_OVERRIDE_FLAGS:
         if compile_env.get(flag):
             raise ValueError(f"{flag} must be unset or empty for formal DSL evidence")
@@ -95,12 +93,26 @@ def validate_compile_environment(compile_env: dict) -> None:
     debug_sync = compile_env.get("CANNBOTDSL_DEBUG_ASC_SYNC")
     if debug_sync and debug_sync.strip().lower() not in _DEBUG_SYNC_OFF:
         raise ValueError("CANNBOTDSL_DEBUG_ASC_SYNC must be disabled for formal DSL evidence")
+
+
+def _validate_binary_bool_flags(compile_env: dict) -> None:
     for flag in _BINARY_BOOL_FLAGS:
         value = compile_env.get(flag)
         if value == "1":
             raise ValueError(f"{flag} must be 0 or unset for formal DSL evidence")
         if value not in (None, "", "0"):
             raise ValueError(f"{flag} must be exactly 0 or 1, got {value!r}")
+
+
+def validate_compile_environment(compile_env: dict) -> None:
+    """Mirror cannbotdsl.core.utils.env parsers for formal compile environments."""
+    if not isinstance(compile_env, dict) or not all(
+        isinstance(key, str) and isinstance(value, str) for key, value in compile_env.items()
+    ):
+        raise ValueError("DSL compile_environment must be a string-to-string object")
+    _validate_bool_flags(compile_env)
+    _validate_override_flags(compile_env)
+    _validate_binary_bool_flags(compile_env)
 
 
 def _compile_environment() -> dict:
