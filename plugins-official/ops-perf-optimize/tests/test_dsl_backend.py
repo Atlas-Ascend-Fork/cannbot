@@ -160,10 +160,10 @@ def _rewrite_environment(root, manifest_path, evidence, compile_environment):
     manifest_id = write_json(manifest_path, manifest)
     evidence["manifest"] = manifest_id
     evidence["environment"] = env_id
-    config = load(root / "config.json")
-    config["environment"] = env_id
+    compile_config = load(root / "config.json")
+    compile_config["environment"] = env_id
     variant = evidence["variants"][0]
-    variant["compile_config"] = write_json(root / "config.json", config)
+    variant["compile_config"] = write_json(root / "config.json", compile_config)
     generated = variant["generated_sources"]
     built = variant["built_artifacts"]
     (root / "build.log").write_text("\n".join([
