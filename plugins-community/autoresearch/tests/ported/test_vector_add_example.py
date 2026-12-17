@@ -29,6 +29,11 @@ class _Tensor:
         self.reads = np.zeros(values.size, dtype=int)
         self.writes = np.zeros(values.size, dtype=int)
 
+    def __add__(self, offsets):
+        return _Block(
+            self, (self.values.size,), (1,), (offsets,), (len(offsets),), (0,)
+        )
+
     def numel(self):
         return self.values.size
 
@@ -38,25 +43,30 @@ class _Block:
         assert strides == (1,)
         assert order == (0,)
         self.base = base
-        self.indices = offsets[0] + np.arange(block_shape[0])
+        self.indices = np.asarray(offsets, dtype=np.int32).reshape(-1)
         self.valid = (self.indices >= 0) & (self.indices < shape[0])
 
 
-def _load(block, boundary_check=()):
-    assert boundary_check == (0,)
-    indices = block.indices[block.valid]
-    # Inactive lanes are unspecified for block loads without a padding option.
-    values = np.full(block.indices.size, 71, dtype=block.base.values.dtype)
-    values[block.valid] = block.base.values[indices]
+def _load(block, mask=None, other=0.0):
+    if mask is None:
+        mask = block.valid
+    indices = block.indices[mask]
+    values = np.full(block.indices.size, other, dtype=block.base.values.dtype)
+    values[mask] = block.base.values[indices]
     block.base.reads[indices] += 1
     return values
 
 
-def _store(block, values, boundary_check=()):
-    assert boundary_check == (0,)
-    indices = block.indices[block.valid]
-    block.base.values[indices] = values[block.valid]
+def _store(block, values, mask=None):
+    if mask is None:
+        mask = block.valid
+    indices = block.indices[mask]
+    block.base.values[indices] = values[mask]
     block.base.writes[indices] += 1
+
+
+def _arange(start, end):
+    return np.arange(start, end, dtype=np.int32)
 
 
 def _empty_like(tensor):
@@ -107,7 +117,7 @@ def vector_add(monkeypatch):
     triton.language = language
     language.constexpr = object
     language.program_id = program_id
-    language.make_block_ptr = _Block
+    language.arange = _arange
     language.load = _load
     language.store = _store
     torch.nn = SimpleNamespace(Module=object)

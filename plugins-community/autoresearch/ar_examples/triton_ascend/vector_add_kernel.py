@@ -21,23 +21,20 @@ import triton.language as tl
 importlib.import_module("torch_npu")
 
 
+# Validated with Triton Ascend 3.2.0 and CANN 9.0.0 on Ascend 910B2C.
+# Use tl.arange + mask because this backend rejects make_block_ptr block_shape.
 @triton.jit
 def vector_add_kernel(
     x_ptr, y_ptr, out_ptr, n_elements: tl.constexpr, block_size: tl.constexpr
 ):
-    shape = (n_elements,)
-    strides = (1,)
-    offsets = (tl.program_id(0) * block_size,)
-    block_shape = (block_size,)
-    order = (0,)
-    x_block = tl.make_block_ptr(x_ptr, shape, strides, offsets, block_shape, order)
-    y_block = tl.make_block_ptr(y_ptr, shape, strides, offsets, block_shape, order)
-    out_block = tl.make_block_ptr(out_ptr, shape, strides, offsets, block_shape, order)
-
-    # Block bounds cover both complete tiles and a partially filled final tile.
-    x = tl.load(x_block, boundary_check=(0,))
-    y = tl.load(y_block, boundary_check=(0,))
-    tl.store(out_block, x + y, boundary_check=(0,))
+    lane_offsets = tl.arange(0, block_size)
+    block_start = tl.program_id(0) * block_size
+    offsets = block_start + lane_offsets
+    mask = offsets < n_elements
+    x = tl.load(x_ptr + offsets, mask=mask)
+    y = tl.load(y_ptr + offsets, mask=mask)
+    result = x + y
+    tl.store(out_ptr + offsets, result, mask=mask)
 
 
 class ModelNew(torch.nn.Module):
