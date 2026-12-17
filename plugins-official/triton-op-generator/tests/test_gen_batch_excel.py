@@ -16,11 +16,13 @@ Run with: python3 -m pytest tests/test_gen_batch_excel.py -v
 
 import importlib.util
 import json
+import math
 import os
 import sys
 from dataclasses import dataclass
 
 import pytest
+from openpyxl import load_workbook
 
 
 def _load_module():
@@ -342,6 +344,146 @@ class TestBuildRowDataSource:
         assert row["data_source"] == ""
         assert row["precision_ok"] is False
         assert row["speedup"] is None
+
+
+def read_excel_columns(path):
+    """Return worksheet, header row and column mapping for an emitted report."""
+    worksheet = load_workbook(path).active
+    header_row = next(
+        index for index in range(1, 10) if worksheet.cell(index, 1).value == "任务类型"
+    )
+    columns = {
+        worksheet.cell(header_row, column).value: column for column in range(1, 18)
+    }
+    return worksheet, header_row, columns
+
+
+class TestExcelOutputContracts:
+    @staticmethod
+    def test_write_excel_produces_readable_cells_and_summary(gbe, tmp_path):
+        ctx = gbe.ReportContext(
+            output_dir=tmp_path,
+            header={
+                "benchmark": "KernelBench",
+                "level": "1",
+                "arch": "ascend910b2",
+                "npu": "3",
+                "start_time": "2026-01-01 00:00:00",
+                "end_time": "2026-01-01 00:01:00",
+            },
+            arch_full="ascend910b2",
+            level="1",
+            target_speedup=2.0,
+        )
+        row = gbe.build_row(
+            {"id": 1, "file": "1_Add.py", "status": "✅ 成功", "elapsed": 12}, ctx
+        )
+        row.update(
+            ref_latency_ms=0.2,
+            impl_latency_ms=0.1,
+            speedup=2.0,
+            precision="50/50",
+            precision_ok=True,
+            perf_06=True,
+            perf_target=True,
+            data_source="summary.json",
+        )
+        out_path = tmp_path / "result.xlsx"
+
+        stats = gbe.write_excel(out_path, [row], ctx)
+
+        assert stats == {
+            "total": 1,
+            "success": 1,
+            "precision_ok": 1,
+            "perf_06": 1,
+            "perf_target": 1,
+        }
+        worksheet, header_row, columns = read_excel_columns(out_path)
+        assert worksheet.cell(header_row + 1, columns["算子名称"]).value == "1_Add"
+        assert worksheet.cell(header_row + 1, columns["加速比"]).value == "2.0000x"
+        assert worksheet.cell(header_row + 1, columns["精度"]).value == "50/50"
+        assert worksheet.cell(header_row + 1, columns["精度正确"]).value == "✅"
+        assert worksheet.cell(header_row + 1, columns["性能2.0x pytorch"]).value == "✅"
+        assert (
+            worksheet.cell(header_row + 1, columns["数据来源"]).value == "summary.json"
+        )
+
+    @staticmethod
+    def test_report_fields_take_precedence_over_summary(gbe, tmp_path):
+        op_dir = tmp_path / "op"
+        op_dir.mkdir()
+        (op_dir / "report.md").write_text(
+            "**通过率**: 50/50 (100%)\n**几何平均加速比**: 1.5x\n",
+            encoding="utf-8",
+        )
+        (op_dir / "summary.json").write_text(
+            json.dumps(
+                {
+                    "best_speedup": 9.9,
+                    "perf_data": {
+                        "avg_latency_ms": 0.13,
+                        "speedup_vs_torch": 9.9,
+                        "passed_cases": 49,
+                        "total_cases": 50,
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        row = _build_row(gbe, tmp_path, "op.py")
+
+        assert row["precision"] == "50/50"
+        assert row["precision_ok"] is True
+        assert math.isclose(row["speedup"], 1.5)
+        assert math.isclose(row["impl_latency_ms"], 0.13)
+        assert math.isclose(row["best_speedup"], 9.9)
+
+    @staticmethod
+    def test_high_speedup_does_not_hide_failed_precision(gbe, tmp_path):
+        op_dir = tmp_path / "op"
+        op_dir.mkdir()
+        (op_dir / "report.md").write_text(
+            "**通过率**: 49/50 (98%)\n**几何平均加速比**: 3.0x\n",
+            encoding="utf-8",
+        )
+
+        row = _build_row(gbe, tmp_path, "op.py")
+        ctx = gbe.ReportContext(
+            output_dir=tmp_path,
+            header={},
+            arch_full="ascend910b2",
+            level="1",
+            target_speedup=2.0,
+        )
+        out_path = tmp_path / "failed_precision.xlsx"
+        gbe.write_excel(out_path, [row], ctx)
+        worksheet, header_row, columns = read_excel_columns(out_path)
+
+        assert math.isclose(row["speedup"], 3.0)
+        assert worksheet.cell(header_row + 1, columns["精度正确"]).value == "❌"
+        assert worksheet.cell(header_row + 1, columns["性能2.0x pytorch"]).value == "✅"
+
+    @staticmethod
+    def test_existing_excel_is_never_overwritten(gbe, tmp_path, monkeypatch):
+        original = tmp_path / "batch_report.xlsx"
+        original.write_bytes(b"original")
+        (tmp_path / "batch_report.md").write_text("# empty batch\n", encoding="utf-8")
+        monkeypatch.setattr(
+            sys, "argv", ["gen_batch_excel.py", "--output-dir", str(tmp_path)]
+        )
+
+        gbe.main()
+        first_run = sorted(tmp_path.glob("batch_report_*.xlsx"))
+        gbe.main()
+        second_run = sorted(tmp_path.glob("batch_report_*.xlsx"))
+
+        assert len(first_run) == 1
+        assert len(second_run) == 2
+        assert second_run[0] == first_run[0]
+        assert second_run[1].name.endswith("_1.xlsx")
+        assert original.read_bytes() == b"original"
 
 
 if __name__ == "__main__":

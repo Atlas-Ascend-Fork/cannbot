@@ -21,6 +21,7 @@ import io
 import json
 import logging
 import queue
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -750,6 +751,188 @@ class TestPartialStageReporting(unittest.TestCase):
                     bvo.worker(0, task_q, wctx)
             self.assertEqual(len(wctx.results), 2)
             self.assertIn("写入 CSV 失败", buf.getvalue())
+
+
+class TestExecutionContracts(unittest.TestCase):
+    def test_verify_failure_never_invokes_benchmark(self):
+        calls = []
+
+        def fake_command(cmd, **_kwargs):
+            name = Path(cmd[1]).name
+            calls.append(name)
+            if name == "freeze_baseline.py":
+                return 0, "", ""
+            if name == "verify.py":
+                out_path = Path(cmd[cmd.index("--output") + 1])
+                out_path.write_text(
+                    json.dumps(
+                        {"total_cases": 3, "passed_cases": 1, "failed_cases": 2}
+                    ),
+                    encoding="utf-8",
+                )
+                return 1, "", "precision mismatch"
+            raise AssertionError(f"unexpected script call: {name}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            op, args = _make_temp_op_and_args(Path(tmp), {"verify", "benchmark"})
+            with mock.patch.object(bvo, "run_command", side_effect=fake_command):
+                result = bvo.test_operator(op, device=0, args=args)
+
+        self.assertEqual(result["verify_status"], "FAIL")
+        self.assertEqual(result["benchmark_status"], "SKIPPED_VERIFY_FAIL")
+        self.assertEqual(calls, ["freeze_baseline.py", "verify.py"])
+
+    def test_benchmark_only_relaxes_verify_gate_explicitly(self):
+        benchmark_commands = {}
+
+        def fake_command(cmd, **_kwargs):
+            name = Path(cmd[1]).name
+            if name == "freeze_baseline.py":
+                return 0, "", ""
+            if name == "verify.py":
+                out_path = Path(cmd[cmd.index("--output") + 1])
+                out_path.write_text(
+                    json.dumps({"total_cases": 2, "passed_cases": 2}),
+                    encoding="utf-8",
+                )
+                return 0, "", ""
+            if name == "benchmark.py":
+                benchmark_commands.setdefault(Path(cmd[1]).parent.name, []).append(cmd)
+                out_path = Path(cmd[cmd.index("--output") + 1])
+                out_path.write_text(
+                    json.dumps(
+                        {"total_cases": 2, "passed_cases": 2, "speedup_vs_torch": 1.5}
+                    ),
+                    encoding="utf-8",
+                )
+                return 0, "", ""
+            raise AssertionError(f"unexpected script call: {name}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for label, stages in (
+                ("bench_only", {"benchmark"}),
+                ("full_flow", {"verify", "benchmark"}),
+            ):
+                scripts_dir = Path(tmp) / label
+                scripts_dir.mkdir()
+                benchmark_commands[label] = []
+                op, args = _make_temp_op_and_args(scripts_dir, stages)
+                with mock.patch.object(bvo, "run_command", side_effect=fake_command):
+                    bvo.test_operator(op, device=0, args=args)
+
+        self.assertIn("--verify_not_required", benchmark_commands["bench_only"][0])
+        self.assertNotIn("--verify_not_required", benchmark_commands["full_flow"][0])
+
+    def test_selected_device_isolated_in_all_subprocesses(self):
+        environments = []
+
+        def fake_command(cmd, **kwargs):
+            name = Path(cmd[1]).name
+            environments.append((name, kwargs["env"].copy()))
+            if name == "freeze_baseline.py":
+                return 0, "", ""
+            if name == "verify.py":
+                out_path = Path(cmd[cmd.index("--output") + 1])
+                out_path.write_text(
+                    json.dumps({"total_cases": 1, "passed_cases": 1}),
+                    encoding="utf-8",
+                )
+                return 0, "", ""
+            raise AssertionError(f"unexpected script call: {name}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            op, args = _make_temp_op_and_args(Path(tmp), {"verify"})
+            with mock.patch.object(bvo, "run_command", side_effect=fake_command):
+                bvo.test_operator(op, device=3, args=args)
+
+        self.assertEqual(
+            [name for name, _ in environments], ["freeze_baseline.py", "verify.py"]
+        )
+        for _name, env in environments:
+            self.assertEqual(env["ASCEND_RT_VISIBLE_DEVICES"], "3")
+            self.assertEqual(env["ASCEND_DEVICE_ID"], "3")
+
+    def test_discovery_uses_suffix_priority_and_reports_pairing_gaps(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            kernel = root / "kernel"
+            bench = root / "bench"
+            kernel.mkdir()
+            bench.mkdir()
+            (bench / "1_Add.py").write_text("# baseline", encoding="utf-8")
+            (bench / "1_Add.json").write_text("{}", encoding="utf-8")
+            (kernel / "1_Add_generated.py").write_text("# generated", encoding="utf-8")
+            (kernel / "1_Add_triton_optimized.py").write_text(
+                "# optimized", encoding="utf-8"
+            )
+            (kernel / "2_Missing_generated.py").write_text(
+                "# missing benchmark", encoding="utf-8"
+            )
+            (kernel / "notes.py").write_text(
+                "# not an implementation", encoding="utf-8"
+            )
+
+            ops, problems, unparsed = bvo.discover_ops(
+                str(kernel), str(bench), {1, 2, 3}
+            )
+
+        self.assertEqual(len(ops), 1)
+        self.assertTrue(ops[0]["impl_file"].endswith("1_Add_triton_optimized.py"))
+        self.assertEqual(unparsed, ["notes.py"])
+        reasons = {problem["op_num"]: problem["reason"] for problem in problems}
+        self.assertIn("benchmark 缺少", reasons[2])
+        self.assertIn("kernel 路径下无该编号", reasons[3])
+
+    def test_stage_validation_and_skip_ast_compatibility(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "1_Add_generated.py").write_text("# kernel", encoding="utf-8")
+            (root / "1_Add.py").write_text("# bench", encoding="utf-8")
+            (root / "1_Add.json").write_text("{}", encoding="utf-8")
+            (root / "freeze_baseline.py").write_text("# freeze", encoding="utf-8")
+            (root / "verify.py").write_text("# verify", encoding="utf-8")
+
+            def run_cli(*extra_args):
+                command = [
+                    sys.executable,
+                    str(Path(bvo.__file__)),
+                    "--kernel-path",
+                    str(root / "1_Add_generated.py"),
+                    "--benchmark-path",
+                    str(root / "1_Add.py"),
+                    "--scripts-dir",
+                    str(root),
+                    "--ops",
+                    "1",
+                    "--devices",
+                    "0",
+                    "--dry-run",
+                    "--output",
+                    str(root / "out.csv"),
+                    *extra_args,
+                ]
+                return subprocess.run(
+                    command, capture_output=True, text=True, check=False
+                )
+
+            valid = run_cli(
+                "--stages",
+                "ast,verify",
+                "--skip-ast",
+                "--non-compute-ops",
+                "1_Add, 2_Mul",
+            )
+            self.assertEqual(valid.returncode, 0, valid.stderr)
+            self.assertIn("执行阶段: verify", valid.stdout)
+            self.assertIn("--dry-run 配对结果", valid.stdout)
+
+            missing_benchmark = run_cli("--stages", "benchmark")
+            self.assertEqual(missing_benchmark.returncode, 1)
+            self.assertIn("缺少 benchmark.py", missing_benchmark.stderr)
+
+            unknown_stage = run_cli("--stages", "unknown")
+            self.assertEqual(unknown_stage.returncode, 1)
+            self.assertIn("未知阶段", unknown_stage.stderr)
 
 
 if __name__ == "__main__":

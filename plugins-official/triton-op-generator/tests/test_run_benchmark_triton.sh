@@ -70,8 +70,13 @@ fi
 
 if [ -n "${FAKE_CLAUDE_SESSION_DIR:-}" ]; then
     printf '{"fake":true}\n' > "$FAKE_CLAUDE_SESSION_DIR/$SID.jsonl"
+    printf 'FILE=%s NPU=%s\n' "$FILE" "$NPU" >> "$FAKE_CLAUDE_SESSION_DIR/$SID.jsonl"
     mkdir -p "$FAKE_CLAUDE_SESSION_DIR/$SID"
-    printf 'child\n' > "$FAKE_CLAUDE_SESSION_DIR/$SID/child.txt"
+    printf 'FILE=%s\n' "$FILE" > "$FAKE_CLAUDE_SESSION_DIR/$SID/child.txt"
+fi
+
+if [ -n "${FAKE_CLAUDE_DELAY:-}" ]; then
+    python3 -c 'import time; time.sleep(float("'"$FAKE_CLAUDE_DELAY"'"))'
 fi
 
 echo "FAKE-CLAUDE-OUTPUT SID=$SID FILE=${FILE:-unknown}"
@@ -128,6 +133,7 @@ begin_case() {
     export FAKE_CLAUDE_SESSION_DIR=""
     export FAKE_CLAUDE_FAIL_MATCH=""
     export FAKE_CLAUDE_ORDER_FILE=""
+    export FAKE_CLAUDE_DELAY=""
     export FAKE_GEN_ARGV_FILE="$CASE_DIR/gen_argv.txt"
     export FAKE_GEN_EXIT="0"
     CASE_FAILS=()
@@ -565,6 +571,40 @@ t_empty_npu_list_falls_back_to_single() {
     end_case
 }
 
+t_parallel_delayed_results_complete() {
+    begin_case "多卡并发完成时报告行完整且不重复"
+    add_op 1_A yes
+    add_op 2_B yes
+    add_op 3_C yes
+    add_op 4_D yes
+    export FAKE_CLAUDE_DELAY="0.1"
+    run_bench --npu-list "0,1" --range 1-4
+    assert_eq "exit code" 0 "$SUT_EXIT"
+    assert_eq "all claude calls" "4" "$(meta_count)"
+    local report="$OUT/batch_report.md" file
+    assert_file_contains "success count" "- 成功: 4" "$report"
+    assert_file_contains "failure count" "- 失败: 0" "$report"
+    for file in 1_A.py 2_B.py 3_C.py 4_D.py; do
+        assert_eq "$file appears once" "1" "$(grep -cF "| $file |" "$report")"
+    done
+    end_case
+}
+
+t_parallel_session_ownership() {
+    begin_case "多卡并发时 session 归属对应算子"
+    add_op 1_A yes
+    add_op 2_B yes
+    export FAKE_CLAUDE_SESSION_DIR="$PROJ"
+    export FAKE_CLAUDE_DELAY="0.1"
+    run_bench --npu-list "0,1" --range 1-2
+    assert_eq "exit code" 0 "$SUT_EXIT"
+    assert_file_contains "op1 jsonl owner" "FILE=1_A.py NPU=" "$OUT/1_A/session.jsonl"
+    assert_file_contains "op2 jsonl owner" "FILE=2_B.py NPU=" "$OUT/2_B/session.jsonl"
+    assert_file_contains "op1 session dir owner" "FILE=1_A.py" "$OUT/1_A/session_dir/child.txt"
+    assert_file_contains "op2 session dir owner" "FILE=2_B.py" "$OUT/2_B/session_dir/child.txt"
+    end_case
+}
+
 # ---------------------------------------------------------------------------
 # gen_batch_excel integration
 # ---------------------------------------------------------------------------
@@ -651,6 +691,8 @@ t_parallel_idle_npu_skipped
 t_parallel_failure_mix
 t_parallel_single_npu_list
 t_empty_npu_list_falls_back_to_single
+t_parallel_delayed_results_complete
+t_parallel_session_ownership
 t_excel_script_missing
 t_excel_args_and_success
 t_excel_defaults

@@ -29,6 +29,11 @@ PASS=0
 FAIL=0
 FAILED_CASES=()
 
+if ! command -v jq >/dev/null 2>&1; then
+    echo "ERROR: jq is required to test deny decisions" >&2
+    exit 2
+fi
+
 # helpers --------------------------------------------------------------------
 
 # Run hook with given stdin JSON; capture stdout and exit code.
@@ -43,19 +48,16 @@ expect_deny() {
     if [ "$HOOK_EXIT" -ne 0 ]; then
         return 1
     fi
-    printf '%s' "$HOOK_STDOUT" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null 2>&1
+    printf '%s' "$HOOK_STDOUT" | jq -e '
+        .hookSpecificOutput.hookEventName == "PreToolUse"
+        and .hookSpecificOutput.permissionDecision == "deny"
+        and (.hookSpecificOutput.permissionDecisionReason | type == "string" and length > 0)
+    ' >/dev/null 2>&1
 }
 
-# Assert last run allowed (no deny in output, exit 0).
+# Assert last run allowed (exit 0 and no hook output).
 expect_allow() {
-    if [ "$HOOK_EXIT" -ne 0 ]; then
-        return 1
-    fi
-    # Either empty output, or output that does NOT contain deny
-    if [ -z "$HOOK_STDOUT" ]; then
-        return 0
-    fi
-    ! printf '%s' "$HOOK_STDOUT" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null 2>&1
+    [ "$HOOK_EXIT" -eq 0 ] && [ -z "$HOOK_STDOUT" ]
 }
 
 # Record result
@@ -118,6 +120,26 @@ case_ "protected: .json config also blocked" \
     "$(mk_input Write /home/u/ascendc-kernelgen-data/npu_benchmark/level1/1_GELU.json)" \
     deny
 
+case_ "protected: suffixed data root and path with spaces" \
+    "$(mk_input Edit '/home/u/ascendc-kernelgen-data-v2/npu_benchmark/level 1/op file.py')" \
+    deny
+
+case_ "boundary: similarly named data root is allowed" \
+    "$(mk_input Edit /home/u/other-ascendc-kernelgen-data/npu_benchmark/op.py)" \
+    allow
+
+case_ "boundary: npu_benchmarks sibling directory is allowed" \
+    "$(mk_input Edit /home/u/ascendc-kernelgen-data/npu_benchmarks/op.py)" \
+    allow
+
+case_ "boundary: backup suffix does not match protected .py extension" \
+    "$(mk_input Edit /home/u/ascendc-kernelgen-data/npu_benchmark/op.py.bak)" \
+    allow
+
+case_ "boundary: backup suffix does not match protected .json extension" \
+    "$(mk_input Write /home/u/ascendc-kernelgen-data/npu_benchmark/op.json.bak)" \
+    allow
+
 # ---------- regression: 'benchmark' in unrelated dirs must NOT be blocked ----------
 
 case_ "regression: my_benchmark/ (not kernelgen-data) → allow" \
@@ -154,6 +176,10 @@ case_ "allowlist: arbitrary non-protected path" \
     "$(mk_input Edit /tmp/random/op.py)" \
     allow
 
+case_ "priority: allowlist overrides protected benchmark path" \
+    "$(mk_input Write /home/u/ascendc-kernelgen-data/npu_benchmark/triton_ascend_output/op.py)" \
+    allow
+
 # ---------- self_guard ----------
 
 case_ "self_guard: settings.json" \
@@ -172,10 +198,26 @@ case_ "self_guard: guard-config.json" \
     "$(mk_input Write /home/u/.cannbot/plugins/triton-op-generator/hooks/guard-config.json)" \
     deny
 
+case_ "priority: self_guard overrides skills allowlist" \
+    "$(mk_input Edit /home/u/.claude/skills/project/.claude/settings.json)" \
+    deny
+
+case_ "priority: self_guard overrides dependencies allowlist" \
+    "$(mk_input Write /home/u/.cannbot/dependencies/x/.cannbot/plugins/triton-op-generator/hooks/guard-config.json)" \
+    deny
+
+case_ "boundary: settings backup is not self_guard" \
+    "$(mk_input Edit /home/u/.claude/settings.json.bak)" \
+    allow
+
 # ---------- non-Edit/Write tools ----------
 
 case_ "non-Edit tool (Read) on protected path → allow (matcher handles it)" \
-    "$(mk_input Read /home/x/npu_benchmark/op.py)" \
+    "$(mk_input Read /home/x/ascendc-kernelgen-data/npu_benchmark/op.py)" \
+    allow
+
+case_ "non-Edit tool (Bash) on protected path → allow (matcher handles it)" \
+    "$(mk_input Bash /home/x/ascendc-kernelgen-data/npu_benchmark/op.py)" \
     allow
 
 # ---------- malformed input (fail-open) ----------
@@ -188,19 +230,38 @@ case_ "missing tool_input → allow" \
     '{"tool_name":"Edit"}' \
     allow
 
+case_ "malformed JSON → fail open" \
+    '{not-json' \
+    allow
+
+case_ "null file_path → allow" \
+    '{"tool_name":"Write","tool_input":{"file_path":null}}' \
+    allow
+
 # ---------- config fallback ----------
 
 # Temporarily move config away; protected path should still be denied via fallback.
 echo ""
 echo "  -- with config moved aside (fallback path) --"
 mv "$CONFIG" "$CONFIG.bak"
+trap 'mv "$CONFIG.bak" "$CONFIG"' EXIT
 case_ "fallback: protected npu_benchmark still denied without config" \
     "$(mk_input Edit /home/x/ascendc-kernelgen-data/npu_benchmark/op.py)" \
     deny
 case_ "fallback: arbitrary path allowed without config" \
     "$(mk_input Edit /tmp/random.py)" \
     allow
+case_ "fallback: allowlist overrides protected path" \
+    "$(mk_input Write /home/x/ascendc-kernelgen-data/npu_benchmark/triton_ascend_output/op.py)" \
+    allow
+case_ "fallback: settings self_guard still denied without config" \
+    "$(mk_input Edit /home/x/.claude/settings.json)" \
+    deny
+case_ "fallback: hook self_guard still denied without config" \
+    "$(mk_input Write /home/x/.cannbot/plugins/triton-op-generator/hooks/guard-baseline-paths.sh)" \
+    deny
 mv "$CONFIG.bak" "$CONFIG"
+trap - EXIT
 
 # ---------- summary ----------
 
