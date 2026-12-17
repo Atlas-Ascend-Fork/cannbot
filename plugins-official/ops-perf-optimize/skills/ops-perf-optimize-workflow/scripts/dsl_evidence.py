@@ -39,29 +39,68 @@ from validate_execution_identity import atomic_json, file_identity, read_json, v
 from workflow_backend import validate_backend
 
 
-_FALSE_VALUES = {"0", "false", "off", "no", "disable", "disabled"}
-_TRUE_VALUES = {"1", "true", "on", "yes", "enable", "enabled"}
-_DIAGNOSTIC_ENV_FLAGS = (
+_GETENV_BOOL_FALSE = {"0", "False", "false", ""}
+_BOOL_FLAGS_DEFAULT_TRUE = (
+    "CANNBOTDSL_AUTO_BUFFER_SYNC",
+    "CANNBOTDSL_BUFFER_READ_SHARING",
+)
+_BOOL_FLAGS_DEFAULT_FALSE = (
     "CANNBOTDSL_DUMP_MLIR",
     "CANNBOTDSL_DUMP_ASCENDC",
     "CANNBOTDSL_REUSE_ASCENDC",
-    "CANNBOTDSL_DUMP_TENSOR",
-    "CANNBOTDSL_DUMP_REG",
+    "CANNBOTDSL_PRINT_MLIR",
+    "CANNBOTDSL_PRINT_ASCENDC",
+    "CANNBOTDSL_DUMP_INPUTS",
+    "CANNBOTDSL_DUMP_TILING",
+    "CANNBOTDSL_JIT_TIME_PROFILING",
+    "CANNBOTDSL_INTRABLOCK_MATCH_MANUAL",
 )
+_NONEMPTY_OVERRIDE_FLAGS = (
+    "CANNBOTDSL_PIPE_STAGE",
+    "CANNBOTDSL_CANNBOTIR_PIPELINE",
+)
+_BINARY_BOOL_FLAGS = (
+    "CANNBOTDSL_BARALL",
+    "CANNBOTDSL_AIC_ERROR_DEBUG",
+    "CANNBOTDSL_FRONTEND_LINE_INFO",
+)
+_DEBUG_SYNC_OFF = {"0", "false", "off", "none"}
+
+
+def _getenv_bool(compile_env: dict, name: str, default: bool = False) -> bool:
+    value = compile_env.get(name)
+    if value is None:
+        return default
+    return value not in _GETENV_BOOL_FALSE
 
 
 def validate_compile_environment(compile_env: dict) -> None:
+    """Mirror cannbotdsl.core.utils.env parsers for formal compile environments."""
     if not isinstance(compile_env, dict) or not all(
         isinstance(key, str) and isinstance(value, str) for key, value in compile_env.items()
     ):
         raise ValueError("DSL compile_environment must be a string-to-string object")
-    sync = compile_env.get("CANNBOTDSL_AUTO_BUFFER_SYNC")
-    if sync is not None and sync.strip().lower() in _FALSE_VALUES:
-        raise ValueError("CANNBOTDSL_AUTO_BUFFER_SYNC must not be disabled for formal DSL evidence")
-    for flag in _DIAGNOSTIC_ENV_FLAGS:
-        value = compile_env.get(flag)
-        if value is not None and value.strip().lower() in _TRUE_VALUES:
+    for flag in _BOOL_FLAGS_DEFAULT_TRUE:
+        if not _getenv_bool(compile_env, flag, default=True):
+            raise ValueError(f"{flag} must not be disabled for formal DSL evidence")
+    for flag in _BOOL_FLAGS_DEFAULT_FALSE:
+        if _getenv_bool(compile_env, flag):
             raise ValueError(f"{flag} must be disabled for formal DSL evidence")
+    for flag in _NONEMPTY_OVERRIDE_FLAGS:
+        if compile_env.get(flag):
+            raise ValueError(f"{flag} must be unset or empty for formal DSL evidence")
+    dump_ascir = compile_env.get("CANNBOTDSL_DUMP_ASCIR")
+    if dump_ascir and dump_ascir != "0":
+        raise ValueError("CANNBOTDSL_DUMP_ASCIR must be disabled for formal DSL evidence")
+    debug_sync = compile_env.get("CANNBOTDSL_DEBUG_ASC_SYNC")
+    if debug_sync and debug_sync.strip().lower() not in _DEBUG_SYNC_OFF:
+        raise ValueError("CANNBOTDSL_DEBUG_ASC_SYNC must be disabled for formal DSL evidence")
+    for flag in _BINARY_BOOL_FLAGS:
+        value = compile_env.get(flag)
+        if value == "1":
+            raise ValueError(f"{flag} must be 0 or unset for formal DSL evidence")
+        if value not in (None, "", "0"):
+            raise ValueError(f"{flag} must be exactly 0 or 1, got {value!r}")
 
 
 def _compile_environment() -> dict:

@@ -114,11 +114,17 @@ Python 签名、返回结构、shape/dtype/layout、输入检查、默认参数�
 
 ### 诊断与正式测量
 
-当前安装包提供 `CANNBOTDSL_DUMP_MLIR`、`CANNBOTDSL_DUMP_ASCENDC` 和 `CANNBOTDSL_DUMP_DIR`。相关 dump/print/reuse 开关可能旁路缓存。诊断产物须记录独立配置；正式候选关闭诊断开关，以正常编译/加载身份重新验证。只有源配置与生成结果建立对应后，诊断证据才能解释正式版本。`dsl_evidence.py` 在环境采集和证据校验时强制拒绝开启 `CANNBOTDSL_DUMP_MLIR`、`CANNBOTDSL_DUMP_ASCENDC`、`CANNBOTDSL_REUSE_ASCENDC`、`CANNBOTDSL_DUMP_TENSOR`、`CANNBOTDSL_DUMP_REG`（`1`/`true`/`on`/`yes`/`enable`/`enabled`）的环境文件。
+当前安装包提供 `CANNBOTDSL_DUMP_MLIR`、`CANNBOTDSL_DUMP_ASCENDC` 和 `CANNBOTDSL_DUMP_DIR`（默认 `./.dump`）。相关 dump/print/reuse 开关可能旁路缓存。诊断产物须记录独立配置；正式候选关闭诊断开关，以正常编译/加载身份重新验证。只有源配置与生成结果建立对应后，诊断证据才能解释正式版本。`dsl_evidence.py` 按框架 `cannbotdsl.core.utils.env` 的真实解析规则，在环境采集和证据校验时强制检查：
 
-`CANNBOTDSL_REUSE_ASCENDC` 可帮助验证后端假设，但手改 `.asc` 不是最终 DSL 交付。最终必须将优化落实到 DSL 或其明确授权的编译配置，并证明重新编译仍成立。
+- 默认开启的 `_getenv_bool` 开关 `CANNBOTDSL_AUTO_BUFFER_SYNC`、`CANNBOTDSL_BUFFER_READ_SHARING` 不得关闭（仅 `0`/`False`/`false`/空串为假；注意空串 `""` 会关闭同步，而 `"off"`/`"no"` 在该解析器中为真）。
+- 默认关闭的 `_getenv_bool` 开关 `CANNBOTDSL_DUMP_MLIR`、`CANNBOTDSL_DUMP_ASCENDC`、`CANNBOTDSL_REUSE_ASCENDC`、`CANNBOTDSL_PRINT_MLIR`、`CANNBOTDSL_PRINT_ASCENDC`、`CANNBOTDSL_DUMP_INPUTS`、`CANNBOTDSL_DUMP_TILING`、`CANNBOTDSL_JIT_TIME_PROFILING`、`CANNBOTDSL_INTRABLOCK_MATCH_MANUAL` 不得开启（除 `0`/`False`/`false`/空串外的非空值均为真）。
+- 非空即覆盖或旁路缓存的 `CANNBOTDSL_PIPE_STAGE`（`transform`/`translate`/`compile` 提前退出）、`CANNBOTDSL_CANNBOTIR_PIPELINE`（替换默认 pass 流水线）必须未设置或为空串；`CANNBOTDSL_DUMP_ASCIR` 仅允许未设置/空串/`0`。
+- `CANNBOTDSL_DEBUG_ASC_SYNC` 仅允许未设置/空串/`0`/`false`/`off`/`none`；仅接受 `0`/`1` 的 `CANNBOTDSL_BARALL`、`CANNBOTDSL_AIC_ERROR_DEBUG`、`CANNBOTDSL_FRONTEND_LINE_INFO` 必须为 `0` 或未设置。
+- `cbd.dump_tensor` / `cbd.dump_reg` 是 Python 调试 API 而非环境变量；`CANNBOTDSL_BINARY_MODE`（`prefer`/`require`/`off`）与 `CANNBOTDSL_CACHE_DIR`（未设置/空串时磁盘缓存默认关闭，无默认 `~/.cache`）不属于禁用项，但会作为 `CANNBOTDSL_*` 身份在基线与候选间冻结。
 
-Channel 路径依赖自动同步；不能通过关闭 `CANNBOTDSL_AUTO_BUFFER_SYNC` 获得看似更快的候选，`dsl_evidence.py` 会拒绝 `CANNBOTDSL_AUTO_BUFFER_SYNC` 为 `0`/`false`/`off`/`no`/`disable`/`disabled` 的环境身份（未设置或显式开启允许通过）。调试屏障、`cbd.print`、dump_tensor/dump_reg 和设备周期插桩会改变行为，不能混入正式性能样本。数值开关、FTZ、HF32、累加/舍入位置沿原契约保持。
+`CANNBOTDSL_REUSE_ASCENDC` 可帮助验证后端假设，但手改 `.asc` 不是最终 DSL 交付。最终必须将优化落实到 DSL 或其明确授权的编译配置，并证明重新编译仍成立。注意框架默认 `CANNBOTDSL_BINARY_MODE=prefer`，命中安装包内的 Native 预编译二进制或编译缓存时不会本地重新生成 `.asc`；需要本地重新编译取证时，显式设置 `CANNBOTDSL_BINARY_MODE=off` 并确保缓存未命中。
+
+Channel 路径依赖自动同步；不能通过关闭 `CANNBOTDSL_AUTO_BUFFER_SYNC` 获得看似更快的候选。调试屏障、`cbd.print`、`cbd.dump_tensor`/`cbd.dump_reg` 和设备周期插桩会改变行为，不能混入正式性能样本。数值开关、FTZ、HF32、累加/舍入位置沿原契约保持。
 
 先编译/加载再开始稳态测量。分别保存首次编译成本、设备 Task Duration，以及原目标需要时的端到端耗时；不得相互替代。运行模式、缓存状态、预热与所有相关 kernel 的范围在比较前固定。
 

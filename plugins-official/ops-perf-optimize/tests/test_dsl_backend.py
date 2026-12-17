@@ -182,11 +182,30 @@ def _rewrite_environment(root, manifest_path, evidence, compile_environment):
 
 @pytest.mark.parametrize("compile_env,match", [
     ({"CANNBOTDSL_AUTO_BUFFER_SYNC": "0"}, "AUTO_BUFFER_SYNC"),
+    ({"CANNBOTDSL_AUTO_BUFFER_SYNC": "False"}, "AUTO_BUFFER_SYNC"),
     ({"CANNBOTDSL_AUTO_BUFFER_SYNC": "false"}, "AUTO_BUFFER_SYNC"),
-    ({"CANNBOTDSL_AUTO_BUFFER_SYNC": "off"}, "AUTO_BUFFER_SYNC"),
+    ({"CANNBOTDSL_AUTO_BUFFER_SYNC": ""}, "AUTO_BUFFER_SYNC"),
+    ({"CANNBOTDSL_BUFFER_READ_SHARING": "0"}, "BUFFER_READ_SHARING"),
     ({"CANNBOTDSL_DUMP_MLIR": "1"}, "DUMP_MLIR"),
+    ({"CANNBOTDSL_DUMP_MLIR": "True"}, "DUMP_MLIR"),
     ({"CANNBOTDSL_DUMP_ASCENDC": "true"}, "DUMP_ASCENDC"),
     ({"CANNBOTDSL_REUSE_ASCENDC": "1"}, "REUSE_ASCENDC"),
+    ({"CANNBOTDSL_PRINT_MLIR": "1"}, "PRINT_MLIR"),
+    ({"CANNBOTDSL_PRINT_ASCENDC": "on"}, "PRINT_ASCENDC"),
+    ({"CANNBOTDSL_DUMP_INPUTS": "1"}, "DUMP_INPUTS"),
+    ({"CANNBOTDSL_DUMP_TILING": "1"}, "DUMP_TILING"),
+    ({"CANNBOTDSL_JIT_TIME_PROFILING": "1"}, "JIT_TIME_PROFILING"),
+    ({"CANNBOTDSL_INTRABLOCK_MATCH_MANUAL": "true"}, "INTRABLOCK_MATCH_MANUAL"),
+    ({"CANNBOTDSL_DUMP_ASCIR": "MyKernel"}, "DUMP_ASCIR"),
+    ({"CANNBOTDSL_PIPE_STAGE": "translate"}, "PIPE_STAGE"),
+    ({"CANNBOTDSL_PIPE_STAGE": "compile"}, "PIPE_STAGE"),
+    ({"CANNBOTDSL_CANNBOTIR_PIPELINE": "builtin.module(canonicalize)"}, "CANNBOTIR_PIPELINE"),
+    ({"CANNBOTDSL_DEBUG_ASC_SYNC": "pipe"}, "DEBUG_ASC_SYNC"),
+    ({"CANNBOTDSL_DEBUG_ASC_SYNC": "vf"}, "DEBUG_ASC_SYNC"),
+    ({"CANNBOTDSL_DEBUG_ASC_SYNC": "all"}, "DEBUG_ASC_SYNC"),
+    ({"CANNBOTDSL_BARALL": "1"}, "BARALL"),
+    ({"CANNBOTDSL_AIC_ERROR_DEBUG": "1"}, "AIC_ERROR_DEBUG"),
+    ({"CANNBOTDSL_FRONTEND_LINE_INFO": "1"}, "FRONTEND_LINE_INFO"),
 ])
 def test_dsl_evidence_rejects_unsafe_compile_environment(tmp_path, compile_env, match):
     manifest, evidence = fixture_evidence(tmp_path)
@@ -198,7 +217,15 @@ def test_dsl_evidence_rejects_unsafe_compile_environment(tmp_path, compile_env, 
 @pytest.mark.parametrize("compile_env", [
     {},
     {"CANNBOTDSL_AUTO_BUFFER_SYNC": "1"},
-    {"CANNBOTDSL_AUTO_BUFFER_SYNC": "true", "CANNBOTDSL_DUMP_MLIR": "0", "CANNBOTDSL_DUMP_ASCENDC": "false"},
+    {"CANNBOTDSL_AUTO_BUFFER_SYNC": "true"},
+    # _getenv_bool in cannbotdsl treats any value outside {"0", "False", "false", ""} as true.
+    {"CANNBOTDSL_AUTO_BUFFER_SYNC": "off", "CANNBOTDSL_BUFFER_READ_SHARING": "no"},
+    {"CANNBOTDSL_DUMP_MLIR": "0", "CANNBOTDSL_DUMP_ASCENDC": "False", "CANNBOTDSL_REUSE_ASCENDC": ""},
+    {"CANNBOTDSL_PIPE_STAGE": "", "CANNBOTDSL_CANNBOTIR_PIPELINE": "", "CANNBOTDSL_DUMP_ASCIR": "0"},
+    {"CANNBOTDSL_DEBUG_ASC_SYNC": "off", "CANNBOTDSL_BARALL": "0", "CANNBOTDSL_AIC_ERROR_DEBUG": "0"},
+    {"CANNBOTDSL_BINARY_MODE": "off", "CANNBOTDSL_CACHE_DISK_DISABLE": "1"},
+    # dump_tensor/dump_reg are Python APIs, not environment variables read by cannbotdsl.
+    {"CANNBOTDSL_DUMP_TENSOR": "1", "CANNBOTDSL_DUMP_REG": "1"},
 ])
 def test_dsl_evidence_accepts_sync_enabled_and_diagnostics_off(tmp_path, compile_env):
     manifest, evidence = fixture_evidence(tmp_path)
