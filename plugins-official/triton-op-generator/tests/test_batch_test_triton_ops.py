@@ -19,6 +19,7 @@ import importlib.util
 import io
 import json
 import logging
+import math
 import os
 import sys
 from contextlib import contextmanager
@@ -322,6 +323,64 @@ class TestSummarizeFailures:
         summary = bt.summarize_failures({"failures": failures}, max_items=3)
         assert summary.count("case") == 3
         assert "7 more" in summary
+
+
+class TestBenchmarkTargetPolicy:
+    @staticmethod
+    def test_load_target_config_reads_policy(bt, tmp_path):
+        config = tmp_path / "config.json"
+        config.write_text(
+            json.dumps({"target_speedup": 1.0, "target_policy": "each_required_case"})
+        )
+        assert bt.load_target_config(str(config)) == (1.0, "each_required_case")
+
+        config.write_text(json.dumps({"target_speedup": 2.0}))
+        assert bt.load_target_config(str(config)) == (2.0, "geometric_mean")
+
+        config.write_text(json.dumps({"target_policy": "unknown"}))
+        with pytest.raises(RuntimeError, match="未知 target_policy"):
+            bt.load_target_config(str(config))
+
+    @staticmethod
+    def test_each_required_case_cannot_use_geometric_mean(bt):
+        geometric = TestBenchmarkTargetPolicy._run(bt, "geometric_mean")
+        assert geometric["target_reached"] is True
+
+        each_case = TestBenchmarkTargetPolicy._run(bt, "each_required_case")
+        assert math.isclose(each_case["speedup_vs_torch"], 1.0)
+        assert math.isclose(each_case["decision_metric"], 0.5)
+        assert math.isclose(each_case["minimum_case_speedup"], 0.5)
+        assert each_case["target_policy"] == "each_required_case"
+        assert each_case["target_reached"] is False
+
+    @staticmethod
+    def _run(bt, target_policy):
+        perf_data = {
+            "total_cases": 2,
+            "passed_cases": 2,
+            "failed_cases": 0,
+            "speedup_vs_torch": 1.0,
+            "framework": {"avg_latency_ms": 1.25},
+            "implementation": {"avg_latency_ms": 1.0},
+            "per_shape_results": [
+                {
+                    "case_idx": index,
+                    "status": "pass",
+                    "speedup_vs_torch": speedup,
+                    "framework": {"avg_latency_ms": speedup},
+                    "implementation": {"avg_latency_ms": 1.0},
+                }
+                for index, speedup in enumerate((0.5, 2.0), start=1)
+            ],
+        }
+        result = {
+            "speedup_vs_torch": perf_data["speedup_vs_torch"],
+            "benchmark_status": "PASS",
+            "benchmark_error": "",
+            "target_reached": None,
+        }
+        bt.evaluate_benchmark_result(perf_data, result, 1.0, target_policy)
+        return result
 
 
 class TestWriteCsv:

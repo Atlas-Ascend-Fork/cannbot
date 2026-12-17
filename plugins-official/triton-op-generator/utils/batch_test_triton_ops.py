@@ -32,7 +32,9 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from _common import load_json, run_command  # noqa: E402
+from workflows.evaluate_performance import evaluate as evaluate_performance  # noqa: E402
 
 
 SKILL_DIR = os.environ.get("TRITON_OP_VERIFIER_SKILL_DIR")
@@ -399,7 +401,7 @@ def summarize_failures(verify_data, max_items=5):
     return "; ".join(items)
 
 
-def _new_result(op, target_speedup):
+def _new_result(op, target_speedup, target_policy="geometric_mean"):
     """构造单个算子的初始结果 dict。"""
     return {
         "level": op["level"],
@@ -415,11 +417,14 @@ def _new_result(op, target_speedup):
         "verify_status": "NOT_RUN",
         "verify_error_summary": "",
         "speedup_vs_torch": None,
+        "decision_metric": None,
+        "minimum_case_speedup": None,
         "impl_avg_latency_ms": None,
         "framework_avg_latency_ms": None,
         "benchmark_status": "NOT_RUN",
         "benchmark_error": "",
         "target_speedup": target_speedup,
+        "target_policy": target_policy,
         "target_reached": None,
         "per_shape_summary": "",
         "elapsed_seconds": 0.0,
@@ -581,6 +586,24 @@ def _run_verify(ctx, ast_failed):
             )
 
 
+def evaluate_benchmark_result(perf_data, result, target_speedup, target_policy):
+    """按项目策略填写 benchmark 的决策字段和失败状态。"""
+    result["target_policy"] = target_policy
+    speedup = result["speedup_vs_torch"]
+    if target_speedup is None or speedup is None:
+        return
+    try:
+        decision = evaluate_performance(perf_data, target_speedup, target_policy)
+    except (TypeError, ValueError) as exc:
+        result["benchmark_status"] = "FAIL"
+        result["target_reached"] = False
+        result["benchmark_error"] = f"性能策略判定失败: {exc}"[:300]
+    else:
+        result["decision_metric"] = decision["decision_metric"]
+        result["minimum_case_speedup"] = decision["minimum_case_speedup"]
+        result["target_reached"] = decision["target_reached"]
+
+
 def _run_benchmark(ctx, target_speedup):
     """性能测试，结果写入 result。"""
     op, args = ctx.op, ctx.args
@@ -611,13 +634,10 @@ def _run_benchmark(ctx, target_speedup):
     perf_data = load_json(perf_output)
     if perf_data is not None and "_load_error" not in perf_data:
         result["speedup_vs_torch"] = perf_data.get("speedup_vs_torch")
-        # benchmark.py 在全用例失败时会写入显式 null，需用 (x or {}) 防御
-        result["impl_avg_latency_ms"] = (perf_data.get("implementation") or {}).get(
-            "avg_latency_ms"
-        )
-        result["framework_avg_latency_ms"] = (perf_data.get("framework") or {}).get(
-            "avg_latency_ms"
-        )
+        implementation = perf_data.get("implementation") or {}
+        framework = perf_data.get("framework") or {}
+        result["impl_avg_latency_ms"] = implementation.get("avg_latency_ms")
+        result["framework_avg_latency_ms"] = framework.get("avg_latency_ms")
         result["per_shape_summary"] = json.dumps(
             perf_data.get("per_shape_results", []), ensure_ascii=False, default=str
         )
@@ -626,10 +646,9 @@ def _run_benchmark(ctx, target_speedup):
         result["benchmark_status"] = "PASS" if bench_passed == bench_total else "FAIL"
         if result["benchmark_status"] == "FAIL":
             result["benchmark_error"] = stderr[:300]
-        # 目标加速比判定
-        sp = result["speedup_vs_torch"]
-        if target_speedup is not None and sp is not None:
-            result["target_reached"] = sp >= target_speedup
+        # 目标加速比必须按项目策略判定；speedup_vs_torch 仅保留几何平均用于展示。
+        target_policy = getattr(args, "target_policy", "geometric_mean")
+        evaluate_benchmark_result(perf_data, result, target_speedup, target_policy)
     else:
         result["benchmark_status"] = "FAIL"
         result["benchmark_error"] = (
@@ -639,7 +658,8 @@ def _run_benchmark(ctx, target_speedup):
 
 def test_operator(op, args, target_speedup):
     """对单个算子执行完整测试流程。"""
-    result = _new_result(op, target_speedup)
+    target_policy = getattr(args, "target_policy", "geometric_mean")
+    result = _new_result(op, target_speedup, target_policy)
     work_dir = tempfile.mkdtemp(prefix=f"verify_{op['op_name']}_")
     start_time = time.time()
     test_env = os.environ.copy()
@@ -710,9 +730,12 @@ def write_csv(results, output_path):
         "benchmark_status",
         "benchmark_error",
         "speedup_vs_torch",
+        "decision_metric",
+        "minimum_case_speedup",
         "impl_avg_latency_ms",
         "framework_avg_latency_ms",
         "target_speedup",
+        "target_policy",
         "target_reached",
         "elapsed_seconds",
     ]
@@ -842,7 +865,7 @@ _ARG_SPECS = [
         ("--config",),
         {
             "default": "config.json",
-            "help": "项目 config.json 路径，读取 target_speedup",
+            "help": "项目 config.json 路径，读取 target_speedup 和 target_policy",
         },
     ),
     (
@@ -889,16 +912,22 @@ def _resolve_skill_dir(args):
     BENCHMARK_SCRIPT = os.path.join(SKILL_DIR, "scripts", "benchmark.py")
 
 
-def _load_target_speedup(config_path):
-    """从项目 config.json 读取目标加速比；读取失败时告警并返回 None。"""
+def load_target_config(config_path):
+    """读取目标加速比与判定策略；读取失败时保留原有不设目标的行为。"""
+    default_policy = "geometric_mean"
     if config_path and os.path.isfile(config_path):
         try:
             with open(config_path, "r", encoding="utf-8") as f:
                 cfg = json.load(f)
-            return cfg.get("target_speedup")
+            target_policy = cfg.get("target_policy", default_policy)
+            if target_policy not in {"geometric_mean", "each_required_case"}:
+                raise RuntimeError(f"未知 target_policy: {target_policy}")
+            return cfg.get("target_speedup"), target_policy
+        except RuntimeError:
+            raise
         except Exception as e:
             logger.warning("[WARN] 读取 config.json 失败: %s", e)
-    return None
+    return None, default_policy
 
 
 def _resolve_root_dirs(dirs_arg):
@@ -959,7 +988,7 @@ def _resolve_output_path(output_arg):
     return output_path
 
 
-def _error_result(op, target_speedup, exc):
+def _error_result(op, target_speedup, exc, target_policy="geometric_mean"):
     """算子测试抛出未捕获异常时的兜底结果。"""
     return {
         "level": op["level"],
@@ -972,9 +1001,12 @@ def _error_result(op, target_speedup, exc):
         "verify_error_summary": str(exc),
         "benchmark_status": "NOT_RUN",
         "speedup_vs_torch": None,
+        "decision_metric": None,
+        "minimum_case_speedup": None,
         "impl_avg_latency_ms": None,
         "framework_avg_latency_ms": None,
         "target_speedup": target_speedup,
+        "target_policy": target_policy,
         "target_reached": False,
         "elapsed_seconds": 0.0,
     }
@@ -1020,7 +1052,12 @@ def _run_all_ops(ops, args, target_speedup, output_path):
             logger.error(
                 "[ERROR] 算子 %s/%s 测试异常: %s", op["level"], op["dir_name"], e
             )
-            result = _error_result(op, target_speedup, e)
+            result = _error_result(
+                op,
+                target_speedup,
+                e,
+                getattr(args, "target_policy", "geometric_mean"),
+            )
         results.append(result)
         # 每完成一个算子立即追加到 CSV
         if csv_fieldnames is None:
@@ -1047,8 +1084,8 @@ def main():
             set(x.strip() for x in args.op_filter.split(",") if x.strip()) or None
         )
 
-        # 读取目标加速比
-        target_speedup = _load_target_speedup(args.config)
+        # 读取目标加速比及判定策略
+        target_speedup, args.target_policy = load_target_config(args.config)
 
         # 确定要扫描的目录
         root_dirs = _resolve_root_dirs(args.dirs)
