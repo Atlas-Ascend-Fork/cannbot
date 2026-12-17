@@ -201,6 +201,23 @@ def test_grouped_actual_owners_validate_without_forging_legacy_source(tmp_path):
     assert evidence["source"] != evidence["source_owners"][0]["source"]
 
 
+def test_grouped_source_tree_v1_identity_stays_valid_after_tree_becomes_git_worktree(tmp_path):
+    """Legacy source-tree-v1 identities revalidate by content, not by record-time
+    git metadata: git init + commit on the unchanged dispatch tree must not
+    invalidate grouped evidence recorded before the tree was a worktree."""
+    import subprocess
+
+    manifest, evidence = grouped_fixture(tmp_path)
+    source = tmp_path / "source"
+    for args in (("init", "-q"), ("add", "."),
+                 ("-c", "user.name=fixture", "-c", "user.email=fixture@example.com",
+                  "commit", "-qm", "baseline")):
+        subprocess.run(("git", "-C", str(source), *args), check=True, capture_output=True)
+    deps = validate(evidence, manifest, "implementation")
+    assert str(tmp_path / "source/pristine/op.py") in deps
+    assert str(tmp_path / "source/optimized/op.py") in deps
+
+
 def test_grouped_rechecks_verified_files_before_return_without_timestamp_cache(tmp_path, monkeypatch):
     import dsl_evidence
     manifest, evidence = grouped_fixture(tmp_path)

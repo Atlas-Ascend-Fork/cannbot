@@ -193,10 +193,10 @@ def code_identity(
     """
     resolved = path.resolve()
     git_facts = _git_identity(resolved)
-    if git_facts and not (
-        isinstance(recorded, dict)
-        and recorded.get("identity_method") == "source-tree-v1"
-    ):
+    legacy_source_tree = (
+        isinstance(recorded, dict) and recorded.get("identity_method") == "source-tree-v1"
+    )
+    if git_facts and not legacy_source_tree:
         return {
             "path": str(resolved),
             "kind": "directory",
@@ -229,7 +229,10 @@ def code_identity(
         "sha256": digest.hexdigest(),
         "identity_method": "source-tree-v1",
         "file_count": count,
-        "git": git_facts,
+        # Legacy revalidation pins record-time git metadata: source-tree-v1 is a
+        # content identity, so later git init/commit on unchanged content must
+        # not change the identity shape being verified.
+        "git": recorded.get("git") if legacy_source_tree else git_facts,
     }
 
 

@@ -114,7 +114,7 @@ def _validate_source(evidence: dict, manifest: dict, config: dict) -> dict:
 def _owner_source_within_tree(path: Path, owned_source: dict, source: dict) -> bool:
     return (path.is_absolute() and path.is_dir()
             and path.resolve().is_relative_to(Path(source["path"]).resolve())
-            and code_identity(path) == owned_source)
+            and code_identity(path, recorded=owned_source) == owned_source)
 
 
 def _validate_owners(evidence: dict, source: dict) -> dict:
@@ -403,7 +403,7 @@ def _validate_non_device(non_device: set, kinds: dict, assertions: dict, evidenc
 
 def _verify_grouped_state(source: dict, owners: dict, receipts: dict, deps: list) -> None:
     for checked_source in [source, *owners.values()]:
-        if code_identity(Path(checked_source["path"])) != checked_source:
+        if code_identity(Path(checked_source["path"]), recorded=checked_source) != checked_source:
             raise ValueError("DSL grouped source changed during validation")
     for root, directories, files in os.walk(source["path"]):
         directories[:] = sorted(name for name in directories if name not in IGNORED_CODE_DIRS)
