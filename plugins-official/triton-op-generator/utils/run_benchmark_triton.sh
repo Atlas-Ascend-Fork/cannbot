@@ -37,18 +37,25 @@ CLAUDE_PROJECT_DIR=""
 TARGET_SPEEDUP="2.0"
 
 # ── 参数解析 ──
+require_opt_arg() {
+    if [[ $2 -lt 2 ]]; then
+        echo "错误: 参数 $1 缺少取值" >&2
+        exit 1
+    fi
+}
+
 while [[ $# -gt 0 ]]; do
     case $1 in
-        --benchmark-dir) BENCHMARK_DIR="$2"; shift 2 ;;
-        --level)         LEVEL="$2"; shift 2 ;;
-        --range)         RANGE="$2"; shift 2 ;;
-        --ids)           IDS="$2"; shift 2 ;;
-        --npu)           NPU_ID="$2"; shift 2 ;;
-        --npu-list)      NPU_LIST="$2"; shift 2 ;;
-        --output)        OUTPUT_DIR="$2"; shift 2 ;;
-        --arch)          ARCH="$2"; shift 2 ;;
-        --claude-project-dir) CLAUDE_PROJECT_DIR="$2"; shift 2 ;;
-        --target-speedup) TARGET_SPEEDUP="$2"; shift 2 ;;
+        --benchmark-dir) require_opt_arg "$1" $#; BENCHMARK_DIR="$2"; shift 2 ;;
+        --level)         require_opt_arg "$1" $#; LEVEL="$2"; shift 2 ;;
+        --range)         require_opt_arg "$1" $#; RANGE="$2"; shift 2 ;;
+        --ids)           require_opt_arg "$1" $#; IDS="$2"; shift 2 ;;
+        --npu)           require_opt_arg "$1" $#; NPU_ID="$2"; shift 2 ;;
+        --npu-list)      require_opt_arg "$1" $#; NPU_LIST="$2"; shift 2 ;;
+        --output)        require_opt_arg "$1" $#; OUTPUT_DIR="$2"; shift 2 ;;
+        --arch)          require_opt_arg "$1" $#; ARCH="$2"; shift 2 ;;
+        --claude-project-dir) require_opt_arg "$1" $#; CLAUDE_PROJECT_DIR="$2"; shift 2 ;;
+        --target-speedup) require_opt_arg "$1" $#; TARGET_SPEEDUP="$2"; shift 2 ;;
         -h|--help)
             echo "用法: bash utils/run_benchmark_triton.sh --benchmark-dir <path> --level <N> [--range <start-end> | --ids <id_list>] [--npu <id> | --npu-list <list>] --output <path>"
             echo ""

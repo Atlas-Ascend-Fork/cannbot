@@ -24,6 +24,10 @@ WORK_DIR=""
 while [[ $# -gt 0 ]]; do
     case $1 in
         --work-dir)
+            if [[ $# -lt 2 ]]; then
+                echo "Error: --work-dir requires a value" >&2
+                exit 1
+            fi
             WORK_DIR="$2"
             shift 2
             ;;
