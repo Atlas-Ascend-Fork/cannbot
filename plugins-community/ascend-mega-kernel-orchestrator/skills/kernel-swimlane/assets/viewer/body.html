@@ -1,0 +1,57 @@
+<!--
+This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+CANN Open Software License Agreement Version 2.0 (the "License").
+Please refer to the License for details. You may not use this file except in compliance with the License.
+THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+See LICENSE in the root of the software repository for the full text of the License.
+-->
+<article class="swim">
+<header><div class="wrap bar">
+ <a class="brand" role="button" tabindex="0" data-go="L1" aria-label="执行计划顶部"><svg width="30" height="30" viewBox="0 0 30 30"><path d="M2 7l13-6 13 6-13 6Z" fill="#75e4cc"/><path d="M2 14l5-2.5 8 3.8 8-3.8 5 2.5-13 6Z" fill="#35b7ab"/><path d="M2 21l5-2.4 8 3.8 8-3.8 5 2.4-13 6Z" fill="#388e9b"/></svg>Swimlane <span>执行计划</span></a>
+ <nav><a role="button" tabindex="0" data-go="L1"><i>01</i> 计算 DAG</a><a role="button" tabindex="0" data-go="L2"><i>02</i> 核间调度</a><a role="button" tabindex="0" data-go="L3"><i>03</i> 核内流水</a><a role="button" tabindex="0" data-go="spec">Tiling</a></nav>
+ <div class="push"></div>
+ <div id="lookup"><svg viewBox="0 0 20 20" width="16" height="16" stroke="currentColor" stroke-width="1.8" fill="none"><circle cx="8" cy="8" r="5.5"/><path d="M12 12L18 18"/></svg><input type="search" id="search" placeholder="搜索运算、张量或事件" autocomplete="off" aria-label="搜索运算、张量或事件"><kbd>/</kbd><div hidden id="hits"></div></div>
+ <button id="resetView" title="清除选择并重置三图视野（Esc）" aria-label="恢复全局" aria-keyshortcuts="Escape"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8a7 7 0 1 1 1 7M3 3v5h5"/></svg><span>恢复全局</span></button>
+ <button class="human" id="about">计划说明 <span>↗</span></button>
+ <button class="svgBtn allSvg" data-export-svg="all" title="将三张图合并为一个 SVG 文件" aria-label="导出三张图 SVG"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2v10m-4-4 4 4 4-4M3 13v3a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3"/></svg>导出三图 SVG</button>
+</div></header>
+<main class="wrap">
+ <div class="hero"><div><div class="row"><h1></h1><span class="case"></span><span class="tag" id="modelTag"></span></div><p></p></div>
+ <div class="metrics"></div></div>
+ <section id="L1" class="pane">
+  <div class="sect"><span class="lvl">L1</span><h2>总体计算 DAG</h2><span class="muted cap"></span><div class="push"></div><div class="tools">
+   <button class="small" data-dz="out" aria-label="缩小 DAG">−</button><button class="small" data-dz="in" aria-label="放大 DAG">＋</button><button data-dz="fit">适应窗口</button><button class="svgBtn" data-export-svg="L1" title="导出当前计算 DAG（SVG）" aria-label="导出计算 DAG SVG"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2v10m-4-4 4 4 4-4M3 13v3a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3"/></svg><span>导出 </span>SVG</button><button class="small" data-max="L1" title="最大化或还原" aria-label="最大化计算图">⛶</button>
+  </div></div>
+  <div id="legend" class="row"></div>
+  <div id="dagwin" class="scroll"><div id="dag"></div></div>
+  <div id="ioStrip" class="row"></div>
+ </section>
+ <div id="linkbar" class="row" aria-live="polite"></div>
+ <section id="L2" class="pane">
+  <div class="sect"><span class="lvl">L2</span><h2>核间调度</h2><span class="muted cap">完整任务 · 同核互斥</span><div class="push"></div>
+  <div class="tools"><div class="switch" id="L2sw"><button data-l2="all">全程</button><button data-l2="op">选中运算</button><button data-l2="brush">当前任务</button></div><div class="switch units"><button data-unit="us">μs</button><button data-unit="cy">周期</button></div><button class="svgBtn" data-export-svg="L2" title="导出当前核间调度（SVG）" aria-label="导出核间调度 SVG"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2v10m-4-4 4 4 4-4M3 13v3a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3"/></svg><span>导出 </span>SVG</button><button class="small" data-max="L2" aria-label="最大化核间调度">⛶</button></div></div>
+  <div id="macroStat" class="row"></div>
+  <div class="timeWin" id="macro"></div>
+  <div class="row controls"><div class="row" id="macroKey"></div><span class="push"></span><span class="cap">拖选放大 · Shift 拖动平移 · 双击复位</span><div class="tools"><button class="small" data-zoom="2:-">−</button><button class="small" data-zoom="2:+">＋</button></div></div>
+
+  <div id="parts" class="row"></div>
+ </section>
+ <section id="L3" class="pane">
+  <div class="sect"><span class="lvl">L3</span><h2>核内流水</h2><span id="coretitle"></span><div class="push"></div>
+  <div class="tools"><select id="core" aria-label="选择代表物理核"></select><div class="switch" id="L3sw"><button data-l3="part">完整任务</button><button data-l3="op">全部关联</button><button data-l3="all">全核时序</button></div>
+  <div class="switch units"><button data-unit="us">μs</button><button data-unit="cy">周期</button></div><button class="svgBtn" data-export-svg="L3" title="导出当前核内流水（SVG）" aria-label="导出核内流水 SVG"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2v10m-4-4 4 4 4-4M3 13v3a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3"/></svg><span>导出 </span>SVG</button><button class="small" data-max="L3" aria-label="最大化核内流水">⛶</button></div></div>
+  <div id="coreSummary" class="row"></div>
+  <div class="timeWin" id="micro"></div>
+  <div class="row controls"><span id="microDesc"></span><span class="push"></span><button id="track">追踪跨核交接 →</button><div class="tools"><button class="small" data-zoom="3:-">−</button><button class="small" data-zoom="3:+">＋</button></div></div>
+  <div id="evInfo"></div>
+ </section>
+ <section id="spec" class="pane">
+  <div class="sect"><span class="lvl dim">∑</span><h2>运算与 Tiling 详情</h2><div class="push"></div><button data-copy="detail">复制设计上下文</button></div>
+  <div id="inspector"></div>
+ </section>
+ <footer><p id="boundary"></p><div id="downloads" class="row">$downloads</div></footer>
+</main>
+<div id="tip" hidden></div><div id="toast" hidden role="status"></div>
+<dialog id="overlay"><div class="row"><h2 id="dialogtitle"></h2><div class="push"></div><button data-close="1">关闭 ×</button></div><div id="dialogbody"></div></dialog>
+</article>

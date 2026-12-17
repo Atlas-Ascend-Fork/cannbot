@@ -1,0 +1,140 @@
+<!doctype html>
+<!--
+This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+CANN Open Software License Agreement Version 2.0 (the "License").
+Please refer to the License for details. You may not use this file except in compliance with the License.
+THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+See LICENSE in the root of the software repository for the full text of the License.
+-->
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>$title</title>
+<style>
+:root{color-scheme:light;--ink:#203a44;--muted:#4f646d;--line:#cdd8d8;--accent:#165669}
+*{box-sizing:border-box}body{margin:0;background:#f4f6f5;color:var(--ink);font:16px/1.55 "Source Sans 3","Microsoft YaHei UI",sans-serif}
+main{max-width:1510px;margin:auto;padding:26px clamp(12px,3vw,46px) 40px}h1,h2,p{margin:0}h1{font-size:clamp(25px,3.4vw,39px);line-height:1.18;letter-spacing:-.035em}h2{font-size:21px;letter-spacing:-.02em}
+.meta,.hint,small,summary{color:var(--muted)}.meta{margin:8px 0 12px}.hint{font-size:14px}a{color:var(--accent);text-underline-offset:3px}
+.drawing{background:white;border:1px solid var(--line);border-radius:10px;margin-top:14px;overflow:hidden}.head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;padding:11px 16px 0}.head a,footer a{font-size:14px}
+.scroll{overflow-x:auto;overscroll-behavior-inline:contain}.scroll>svg{display:block;height:auto;width:100%}.dag svg{min-width:min(100%,420px);min-width:max(min(100%,420px),${dag_min}px)}.timeline svg{min-width:950px}
+[tabindex]{cursor:pointer}.dag .shade{opacity:.20}.chosen rect:first-of-type{stroke:#182f39;stroke-width:2.4}.chosen path{stroke:#182f39}
+.timeline .shade rect{fill:#dce1e4;stroke:#cbd2d5}.timeline .shade text{fill:#495963}.timeline .shade path{stroke:#cbd2d5}
+button,select{border:1px solid var(--line);border-radius:5px;background:#fff;font:inherit;padding:3px 7px;color:var(--ink)}button{cursor:pointer}button:focus-visible,select:focus-visible,[tabindex]:focus-visible,a:focus-visible{outline:3px solid #c97e2c;outline-offset:2px}
+.controls,footer{display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px;font-size:14px}.controls{margin-top:8px}footer{margin-top:16px}.notes{margin-top:11px;font-size:14px}
+.detail{background:#fafcfb;border-left:3px solid #69919a;padding:7px 12px;margin-top:10px;font-size:14px;overflow-wrap:anywhere}.detail table{border-collapse:collapse;margin-top:5px}.detail th,.detail td{padding:3px 10px 3px 0;text-align:left;vertical-align:top}.detail ul{margin:4px 0;padding-left:22px}.detail details{max-height:220px;overflow:auto}.detail button{margin:4px 5px 0 0}.detail p{margin-top:2px}
+@media print{main{max-width:none;padding:0}body{background:#fff}.controls,.hint,.detail,.head a,footer{display:none}.scroll{overflow:visible}.scroll>svg{min-width:0}.shade{opacity:1}@page{size:A3 landscape;margin:8mm}}
+</style></head><body><main>
+$backlink<header><h1>$title</h1>$intro<p class="meta">$when</p></header>
+<div class="controls"><span>点选计算、张量或任务，可在两图间定位。</span><label>按核查看 <select id="core"><option value="">全部</option></select></label><button id="clear" type="button" hidden>清除高亮</button></div>
+<section class="drawing dag"><div class="head"><h2>计算 DAG</h2><a href="dag.svg">打开 SVG</a></div><div class="scroll">$dag</div></section>
+<section class="drawing timeline"><div class="head"><h2>执行泳道</h2><div class="controls"><button id="expand-tracks" hidden>展开逐核任务</button><a href="schedule.svg">打开 SVG</a></div></div><p class="hint" style="padding:0 16px">$clock · 段内共用时间轴，空白表示没有绘制任务<span id="fold-hint" hidden> · 红色虚线为已声明的全核同步</span></p><div class="scroll">$schedule</div></section>
+<div id="details" class="detail" aria-live="polite" hidden></div>
+$caption$notes
+<footer><a href="schedule.trace.json">Perfetto 泳道 JSON</a><a href="design.json">设计数据 JSON</a></footer>
+<script type="application/json" id="design">$design</script>
+<script>
+'use strict';
+const p=JSON.parse(document.getElementById('design').textContent);
+const q=s=>document.querySelector(s),all=s=>Array.from(document.querySelectorAll(s));
+const panel=q('#details'),core=q('#core'),clear=q('#clear');
+const overview=q('#overview-rows'),expanded=q('#expanded-rows'),foldBtn=q('#expand-tracks');
+const taskMap=new Map(p.tasks.map(t=>[t.id,t]));
+const dagMap=new Map(p.dag.map(n=>[n.op,n]));
+const regions=all('.timeline [data-operation-id]');
+const indexes=all('.timeline [data-untimed-op],.timeline [data-operation-ref]');
+const dag=all('.dag [data-op],.dag [data-tensor]'),edges=all('.dag [data-edge-op]');
+let showFull=false,lastPick=['',null];
+if(overview){
+ foldBtn.hidden=false;q('#fold-hint').hidden=false;
+ foldBtn.onclick=()=>{
+  showFull=!showFull;overview.style.display=showFull?'none':'';expanded.style.display=showFull?'':'none';
+  const svg=overview.ownerSVGElement,sz=(showFull?expanded:overview).dataset.height;
+  svg.setAttribute('height',sz);svg.setAttribute('viewBox','0 0 1270 '+sz);
+  foldBtn.textContent=showFull?'回到资源总览':'展开逐核任务';pick(lastPick[0],lastPick[1]);
+ };
+}
+function text(tag,t,parent){const e=document.createElement(tag);e.textContent=t;parent.append(e);return e;}
+function mark(node,active,hit){node.classList.toggle('chosen',active&&hit);node.classList.toggle('shade',active&&!hit);node.setAttribute('aria-pressed',String(active&&hit));}
+function tensorName(id){
+ const t=p.tensors[id],shape=Array.isArray(t.shape)?' ['+t.shape.join(', ')+']':'';
+ return (t.name||t.label||id)+shape+(t.dtype?' · '+t.dtype:'');
+}
+function row(body,label,value){
+ const r=body.insertRow(),th=document.createElement('th');
+ th.textContent=label;th.scope='row';r.append(th);
+ const cell=r.insertCell();
+ if(typeof value==='function')value(cell);else cell.textContent=value||'—';
+}
+function reference(id){return [p.id,p.revision,id].filter(Boolean).join('/');}
+async function copyRef(value,cell){
+ try {await navigator.clipboard.writeText(value);}
+ catch {
+   let fallback=cell.querySelector('input');
+   if(!fallback){fallback=document.createElement('input');fallback.readOnly=true;
+    fallback.setAttribute('aria-label','可选择的复制文本');cell.append(fallback);}
+   fallback.value=value;fallback.select();
+ }
+}
+function opName(id){const spec=p.ops[id];return spec.label||spec.op_type||id;}
+function pick(kind,id,region=null){
+ lastPick=[kind,id,region];panel.replaceChildren();panel.hidden=!kind;clear.hidden=!kind;
+ const active=Boolean(kind),ops=new Set(),tensors=new Set();
+ if(kind!=='core')core.value='';
+ if(kind==='op'){
+   ops.add(id);
+   text('strong',opName(id),panel);
+   const body=document.createElement('table');panel.append(body);
+   row(body,'Operation ID',cell=>{
+    const href=reference(id),link=text('a',id,cell);link.href='#'+encodeURIComponent(href);
+    const button=text('button','复制 ID',cell);button.type='button';button.onclick=()=>copyRef(id,cell);
+    const full=text('button','复制引用',cell);full.type='button';full.onclick=()=>copyRef(href,cell);
+   });
+   row(body,'输入张量',dagMap.get(id).inputs.map(tensorName).join('，'));
+   row(body,'输出张量',dagMap.get(id).outputs.map(tensorName).join('，'));
+   if(region?.dataset.untimedOp)row(body,'执行时间','未提供可独立核实的区间');
+   if(region?.dataset.startTime!=null)row(body,'片段时间','['+region.dataset.startTime+', '+region.dataset.endTime+')');
+ }else if(kind==='tensor'){
+   tensors.add(id);edges.forEach(e=>{if(e.dataset.edgeTensor===id)ops.add(e.dataset.edgeOp);});
+   text('strong',tensorName(id)+' · '+id,panel);
+ }else if(kind==='core'){
+   const tasks=p.tasks.filter(t=>(p.groups[t.group]||[]).includes(id));
+   tasks.forEach(t=>t.ops.forEach(op=>ops.add(op)));
+   text('strong',id+' · '+tasks.length+' 项任务',panel);
+ }else if(kind==='task'){
+   const t=taskMap.get(id);text('strong',(t?.label||id)+' · '+id,panel);
+ }
+ for(const e of edges){
+   const hit=kind==='tensor'?e.dataset.edgeTensor===id:ops.has(e.dataset.edgeOp);
+   if(hit)tensors.add(e.dataset.edgeTensor);e.classList.toggle('shade',active&&!hit);
+ }
+ for(const e of dag)mark(e,active,e.dataset.op?ops.has(e.dataset.op):tensors.has(e.dataset.tensor));
+ for(const e of regions)mark(e,active,ops.has(e.dataset.operationId)&&(!region?.dataset.operationId||region===e));
+ for(const e of indexes)mark(e,active,ops.has(e.dataset.untimedOp||e.dataset.operationRef));
+ for(const e of controls)mark(e,active,e===region);
+ if(kind==='op'||kind==='tensor'){
+   history.replaceState(null,'',location.href.split('#')[0]+'#'+encodeURIComponent(reference(id)));
+ }else if(!kind)history.replaceState(null,'',location.href.split('#')[0]);
+}
+function activate(el,callback){
+ el.addEventListener('click',callback);el.addEventListener('keydown',e=>{
+   if(e.key==='Enter'||e.key===' '){e.preventDefault();callback();}
+ });
+}
+const controls=all('.timeline [data-task],.timeline [data-cluster]').filter(el=>!el.dataset.operationId);
+for(const e of controls)activate(e,()=>{
+ const id=e.dataset.task||JSON.parse(e.dataset.members)[0];pick('task',id,e);
+});
+for(const e of regions)activate(e,()=>pick('op',e.dataset.operationId,e));
+for(const e of indexes)activate(e,()=>pick('op',e.dataset.untimedOp||e.dataset.operationRef,e));
+for(const e of dag)activate(e,()=>pick(e.dataset.op?'op':'tensor',e.dataset.op||e.dataset.tensor));
+for(const id of [...new Set(Object.values(p.groups).flat())].sort((a,b)=>a.slice(0,3).localeCompare(b.slice(0,3))||Number(a.slice(3))-Number(b.slice(3)))){
+ const o=text('option',id,core);o.value=id;
+}
+core.onchange=()=>pick(core.value?'core':'',core.value||null);
+clear.onclick=()=>pick('',null);document.addEventListener('keydown',e=>{if(e.key==='Escape')pick('',null);});
+function locateHash(){
+ const path=decodeURIComponent(location.hash.slice(1)).split('/'),id=path.pop();
+ if(path.length && path.join('/')!==[p.id,p.revision].filter(Boolean).join('/'))return;
+ if(dagMap.has(id))pick('op',id);else if(id in p.tensors)pick('tensor',id);else if(!id)pick('',null);
+}
+window.addEventListener('hashchange',locateHash);if(location.hash)locateHash();
+</script></main></body></html>

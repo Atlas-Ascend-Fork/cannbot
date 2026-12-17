@@ -1,0 +1,31 @@
+{
+  "name": "ascend-mega-kernel-orchestrator",
+  "version": "1.0.0",
+  "description": "昇腾融合算子开发编排器。使用 CANNBot DSL 生成融合算子，支持设计评审、交互式流水图、真机计时与独立验收。",
+  "author": {
+    "name": "CANNBot Community"
+  },
+  "homepage": "https://gitcode.com/cann/cannbot",
+  "repository": "https://gitcode.com/cann/cannbot",
+  "license": "CANN-2.0",
+  "keywords": [
+    "ascend",
+    "mega-kernel",
+    "cannbot-dsl",
+    "orchestrator"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Ascend Mega Kernel Orchestrator",
+    "shortDescription": "昇腾融合算子开发编排器",
+    "longDescription": "昇腾融合算子开发编排器。使用 CANNBot DSL 生成融合算子，支持设计评审、交互式流水图、真机计时与独立验收。",
+    "developerName": "CANNBot Community",
+    "category": "Productivity",
+    "capabilities": [
+      "Skills"
+    ],
+    "defaultPrompt": [
+      "用 Mega Kernel Orchestrator 设计并开发一次下发的融合算子，独立核验输出与执行路径。"
+    ]
+  }
+}

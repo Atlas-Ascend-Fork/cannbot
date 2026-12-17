@@ -701,6 +701,22 @@
       "category": "development"
     },
     {
+      "name": "ascend-mega-kernel-orchestrator",
+      "source": "./plugins-community/ascend-mega-kernel-orchestrator",
+      "description": "昇腾融合算子开发编排器。使用 CANNBot DSL 生成融合算子，支持设计评审、交互式流水图、真机计时与独立验收。",
+      "version": "1.0.0",
+      "author": {
+        "name": "CANNBot Community"
+      },
+      "keywords": [
+        "ascend",
+        "mega-kernel",
+        "cannbot-dsl",
+        "orchestrator"
+      ],
+      "category": "development"
+    },
+    {
       "name": "kernel-target-driven-rsi",
       "source": "./plugins-community/kernel-target-driven-rsi",
       "description": "CostModel-guided Ascend C kernel evolution with official CANN Bench verification.",

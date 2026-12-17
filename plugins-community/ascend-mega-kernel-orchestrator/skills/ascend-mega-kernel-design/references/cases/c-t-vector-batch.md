@@ -1,0 +1,11 @@
+# 固定行宽下，DMA 批次、尾块与 UB 代数的反转
+
+**证据范围**　950PR msprof、910B3 设备与 950PR 仿真，分别列值
+
+950PR，FP32 [256,2048]，msprof 三轮均值。在相同骨架中 2→4 行将每次 DMA 从 16 增至 32 KiB，MTE2 3.015→2.003 µs，整次 7.747→7.476 µs。另试 4/6/7/8 行，作者记录 4 最好、7 留一行尾、8 只有一个块。独立的预取改动为 7.747→7.689 µs，作者指出 VF 屏障限制实际重叠。[测量口径](https://gitcode.com/cann/cann-samples/blob/9071fc58c8558b9eb2a49d2363e28c5245b17654/Samples/2_Performance/softmax_regbase_story/README.md#L98) · [参数和反例](https://gitcode.com/cann/cann-samples/blob/9071fc58c8558b9eb2a49d2363e28c5245b17654/Samples/2_Performance/softmax_regbase_story/README.md#L445) · [预取实验](https://gitcode.com/cann/cann-samples/blob/9071fc58c8558b9eb2a49d2363e28c5245b17654/Samples/2_Performance/softmax_regbase_story/README.md#L410)
+
+910B3 Softmax [128,131072] 的 v01→v02 升至 162.228→172.016 µs；两代挤压可用空间使 tileCols 从 24064 减为 11776。另一规格 [1024,16384] 的 v03→v04 通过同址复用使两代完整行可放入 196352 B，94.688→56.432 µs。源码区分有效尾部、32B DMA 和 256B repeat。[长行反例](https://gitcode.com/cann/cann-samples/blob/9071fc58c8558b9eb2a49d2363e28c5245b17654/Samples/2_Performance/softmax_membase_story/README.md#L155) · [空间复用](https://gitcode.com/cann/cann-samples/blob/9071fc58c8558b9eb2a49d2363e28c5245b17654/Samples/2_Performance/softmax_membase_story/README.md#L177)
+
+RMSNormQuant，作者 950PR 64 AIV npusim，FP16 4096×8192。单/双 84.1→54.3 µs；再改为每核 64 行、每批 10 行、尾 4 行，49.0 µs。增加高精度 scratch 后改为每批 9 行，报告 49.5 µs。输入与输出各有两份，scratch 单列。[测量为仿真](https://gitcode.com/cann/cann-samples/blob/9071fc58c8558b9eb2a49d2363e28c5245b17654/Samples/2_Performance/rms_norm_quant_story/Story.md#L138) · [两代对照](https://gitcode.com/cann/cann-samples/blob/9071fc58c8558b9eb2a49d2363e28c5245b17654/Samples/2_Performance/rms_norm_quant_story/Story.md#L367) · [批次和尾部](https://gitcode.com/cann/cann-samples/blob/9071fc58c8558b9eb2a49d2363e28c5245b17654/Samples/2_Performance/rms_norm_quant_story/Story.md#L425) · [数值方案容量](https://gitcode.com/cann/cann-samples/blob/9071fc58c8558b9eb2a49d2363e28c5245b17654/Samples/2_Performance/rms_norm_quant_story/Story.md#L515)
+
+**关联方法**　[由真实输出和最慢角色选择分核](../methods/tiling/core-work.md) · [由各存储域的同时存活量反解 tile](../methods/tiling/live-set.md) · [用两代和首次复用检查主引擎节拍](../methods/tiling/steady-state.md) · [用具体负载与边界复判固定配置](../methods/tiling/boundary-validation.md)

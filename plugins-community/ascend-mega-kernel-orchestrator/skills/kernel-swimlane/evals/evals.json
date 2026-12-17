@@ -1,0 +1,110 @@
+{
+  "skill_name": "kernel-swimlane",
+  "eval_mode": "text",
+  "evals": [
+    {
+      "id": 1,
+      "title": "双槽首次覆写",
+      "config": {
+        "ascend_platforms": [
+          "A2",
+          "A5"
+        ],
+        "eval_mode": "text"
+      },
+      "prompt": "请用 kernel-swimlane 分析一份双槽计划。AIC0 在逻辑时刻 1 发布 tile 0 的槽 0，AIV0 在 2 末读，AIV1 在 5 末读。AIC0 在 4 用同一槽覆写 tile 2。两侧都需要读完整分片。请指出冲突对象、最早安全覆写条件和需要保留的验证范围，不执行命令。",
+      "expected_output": "槽 0 在 AIV1 末读之前被 AIC0 覆写。回收须等待全部消费者释放，需核对首次复用、相邻 tile 和尾块。逻辑时刻不给出实测性能结论。",
+      "files": [],
+      "expectations": [
+        {
+          "type": "contains",
+          "pattern": "AIV1",
+          "description": "识别晚完成的读者"
+        },
+        {
+          "type": "contains",
+          "pattern": "AIC0",
+          "description": "识别提前复用的生产者"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "缺少独立计时",
+      "config": {
+        "ascend_platforms": [
+          "A2",
+          "A5"
+        ],
+        "eval_mode": "text"
+      },
+      "prompt": "在 kernel-swimlane 的 v3 计划中，两个不同 Operation ID 只能确认共用同一段服务，没有单独计时依据。请说明保留运算身份的方法，能否把耗时均分，以及严格校验时如何表述结论。无需执行命令。",
+      "expected_output": "保留两个运算 ID 和共享服务的真实边界，不虚构逐运算时长。独立计时证据不足时 projection_status 为 conditional，调度 status 由调度约束另行决定。",
+      "files": [],
+      "expectations": [
+        {
+          "type": "contains",
+          "pattern": "conditional",
+          "description": "保留未证明的独立计时范围"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "离线查询指定信号",
+      "config": {
+        "ascend_platforms": [
+          "A2",
+          "A5"
+        ],
+        "eval_mode": "text"
+      },
+      "prompt": "只根据 kernel-swimlane 使用说明回答。给定 plan.json 和事件 Q0.V0.read，如何用最小命令查看两跳上游，区分等待起点和完成边界？不运行命令。",
+      "expected_output": "使用 query plan.json dependencies Q0.V0.read --direction in --depth 2，按 wait_for 的完成边界核对声明的信号，不按同刻全部事件猜测。",
+      "files": [],
+      "expectations": [
+        {
+          "type": "contains",
+          "pattern": "dependencies",
+          "description": "离线查询指定信号"
+        },
+        {
+          "type": "contains",
+          "pattern": "--depth",
+          "description": "离线查询指定信号"
+        },
+        {
+          "type": "contains",
+          "pattern": "wait_for",
+          "description": "离线查询指定信号"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "缺失资源顺序",
+      "config": {
+        "ascend_platforms": [
+          "A2",
+          "A5"
+        ],
+        "eval_mode": "text"
+      },
+      "prompt": "使用 kernel-swimlane 时，两条服务在同一个显式资源上重叠，未给出先后。能否按事件 ID 排序修复？应向设计方返回哪些信息？",
+      "expected_output": "保留冲突的资源与事件，报告 ENGINE_OVERLAP。需由设计者补充次序再 resolve，资源顺序不建立数据发布证明。",
+      "files": [],
+      "expectations": [
+        {
+          "type": "contains",
+          "pattern": "ENGINE_OVERLAP",
+          "description": "缺失资源顺序"
+        },
+        {
+          "type": "contains",
+          "pattern": "resolve",
+          "description": "缺失资源顺序"
+        }
+      ]
+    }
+  ]
+}

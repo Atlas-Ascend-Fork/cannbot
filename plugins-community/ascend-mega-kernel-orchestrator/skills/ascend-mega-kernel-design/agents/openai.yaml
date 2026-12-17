@@ -1,0 +1,4 @@
+interface:
+  display_name: "昇腾 Mega Kernel 设计"
+  short_description: "探索融合算子算法与分工，联合优化分块、存储和流水，按证据修订执行方案"
+  default_prompt: "使用 $ascend-mega-kernel-design，根据数学定义、目标设备和负载比较可行方案，给出分核、分块、交接策略以及改选条件。"

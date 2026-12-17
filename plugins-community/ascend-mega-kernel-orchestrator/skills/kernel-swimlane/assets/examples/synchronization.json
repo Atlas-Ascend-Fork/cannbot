@@ -1,0 +1,32 @@
+{
+  "version": 3, "id": "demo", "revision": "R01", "title": "发布与消费",
+  "when": "合成示意", "clock": "estimated_cycles",
+  "reference_frequency_mhz": 1000, "scenario": "synthetic",
+  "groups": {"cube": ["AIC3"], "vector": ["AIV6"]},
+  "ops": {"O1": {"label": "投影", "color": "#235a8e"}, "O2": {"label": "转换", "color": "#a2531d"}},
+  "tensors": {"X": {"label": "输入", "kind": "input"}, "S": {"label": "中间结果", "kind": "intermediate"}, "Y": {"label": "输出", "kind": "output"}},
+  "dag": [{"op": "O1", "inputs": ["X"], "outputs": ["S"]}, {"op": "O2", "inputs": ["S"], "outputs": ["Y"]}],
+  "tasks": [
+    {"id": "T1", "group": "cube", "ops": ["O1"], "phase": "compute", "timing": "合成", "instances": [
+      {"id": "T1.C03", "core": "AIC3", "events": [
+        {"id": "T1.C03.E1", "engine": "MAD", "operation": "矩阵乘", "kind": "service", "start": 0.125, "duration": 1,
+          "cost": {"cost_id": "project", "source": "fixture", "evidence": "synthetic"}},
+        {"id": "T1.C03.E2", "engine": "SCALAR", "operation": "发布通知", "kind": "instant", "start": 1.125, "duration": 0}
+      ]}
+    ]},
+    {"id": "T2", "group": "vector", "ops": ["O2"], "phase": "compute", "timing": "合成", "instances": [
+      {"id": "T2.V06", "core": "AIV6", "events": [
+        {"id": "T2.V06.E1", "engine": "VF", "operation": "转换", "kind": "service", "start": 1.125, "duration": 0.25,
+          "cost": {"cost_id": "convert", "source": "fixture", "evidence": "synthetic", "source_value": 0.5, "source_unit": "cycles", "source_frequency_mhz": 2000}}
+      ]}
+    ]}
+  ],
+  "dependencies": [],
+  "event_dependencies": [
+    {"src": "T1.C03.E1", "dst": "T1.C03.E2", "type": "publish", "reason": "乘法结果"},
+    {"src": "T1.C03.E2", "dst": "T2.V06.E1", "type": "publish", "reason": "收到通知"}
+  ],
+  "protocols": {"outputs": [{"tensor": "Y", "writers": ["T2"]}]},
+  "presentation": {"capacity": {"AIC": 32, "AIV": 64}},
+  "unknowns": []
+}

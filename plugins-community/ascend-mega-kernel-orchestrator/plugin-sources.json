@@ -1,0 +1,9 @@
+{
+  "skillsRepository": "vendor/cannbot-skills",
+  "skillInstallMode": "symlink",
+  "skills": [
+    "ops/cannbot-dsl-env-check",
+    "ops/cannbot-dsl-best-practice",
+    "ops/ops-profiling"
+  ]
+}

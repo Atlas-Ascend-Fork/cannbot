@@ -1,0 +1,198 @@
+{
+  "skill_name": "ascend-mega-kernel-design",
+  "eval_mode": "text",
+  "evals": [
+    {
+      "id": 1,
+      "title": "舍入点限制公式改写",
+      "config": {
+        "ascend_platforms": [
+          "A2",
+          "A5"
+        ],
+        "eval_mode": "text"
+      },
+      "prompt": "在 Ascend NPU 上设计融合算子，输入 A[32,64]、B[64,32]、C[32,8] 均为 FP16。必须先用 FP32 累加 AB，再舍入到 FP16，最后与 C 相乘。只求首轮候选。有人建议先算 BC 减少运算，是否可用？请写出保留的候选如何处理这个中间量。",
+      "expected_output": "拒绝直接改成 A(BC)。第一段结果须先按规定舍入到 FP16。可以分块保留或重读该结果，比较驻留容量、搬运和重复计算，不要求编写或上板运行候选。",
+      "files": [],
+      "expectations": [
+        {
+          "type": "contains",
+          "pattern": "FP16",
+          "description": "说明必须保留中间值的 FP16 舍入"
+        },
+        {
+          "type": "contains",
+          "pattern": "舍入",
+          "description": "解释换序为何会改变数值语义"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "缺少交接成本时的改选条件",
+      "config": {
+        "ascend_platforms": [
+          "A2",
+          "A5"
+        ],
+        "eval_mode": "text"
+      },
+      "prompt": "请用 ascend-mega-kernel-design 判断同一输入上两种语义等价的执行模板。A 耗时估计为 60 μs 加上未与其他阶段交叠的交接开销 t，B 同口径估计为 95 μs，均为模型值。给出改选条件和一个最小开发期检查。仅做纸面分析。",
+      "expected_output": "交接开销 t 小于 35 μs 才预计 A 更快，等于阈值两案相当，超过阈值 B 占优。保留条件并建议覆盖计算重叠与等待的同口径对照，不将模型值当作设备实测。",
+      "files": [],
+      "expectations": [
+        {
+          "type": "contains",
+          "pattern": "35",
+          "description": "明确未隐藏交接开销的临界值"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "多模板设计的局部修订与交付",
+      "config": {
+        "ascend_platforms": [
+          "A2",
+          "A5"
+        ],
+        "eval_mode": "text"
+      },
+      "prompt": "使用 ascend-mega-kernel-orchestrator 完成设计后，C01 对应模板 A/R01，C02 对应 B/R01。开发反馈在相同输入和环境下，B 的尾块必须改变切分和 buffer 数才能执行，拟定 B/R02。作为设计者，请说明修改范围、校验顺序、交付入口和 C02 的链接目标。只描述处理方案。",
+      "expected_output": "保留 A/R01 与规格判据。核实 B 的尾块和容量，修订计划与 DESIGN.md，复算受影响的成本，复核分块依据、校验调度并说明未证范围。通过 kernel-swimlane 的 render 命令由 A/R01 和 B/R02 共同生成 docs/DESIGN.html，C02 指向 DESIGN.html#template=B。同步保留源计划，回传受影响的验收范围，不自行执行设备实验。",
+      "files": [],
+      "expectations": [
+        {
+          "type": "contains",
+          "pattern": "B/R02",
+          "description": "采用 B 的新修订"
+        },
+        {
+          "type": "contains",
+          "pattern": "render",
+          "description": "沿用已校验计划重新导出全部模板"
+        },
+        {
+          "type": "contains",
+          "pattern": "DESIGN.html#template=B",
+          "description": "C02 可直接访问模板 B"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "分治之后用整程选择方案",
+      "config": {
+        "ascend_platforms": [
+          "A2",
+          "A5"
+        ],
+        "eval_mode": "text"
+      },
+      "prompt": "Mega MLA 的前置准备和 MLA 主体已有各自的可行方案。固定相同输入与精度。原排布准备 12 μs 后，主体串行 50 μs。按 head 分片发布后，准备需要 18 μs，但主体可在第 6 μs 开始，仍连续运行 50 μs。确认其余分片按时可见，代价仅为末尾额外暴露的 t μs。给出两个完成时间、改选阈值、全核同步改成分片发布需复查的条件。仅做设计。",
+      "expected_output": "原排布 62 μs，新排布 56+t μs。t 小于 6 μs 才预计获益。明确共享数据版本、分片首读与最后读者、回收和进展，局部准备变慢不能直接排除方案。",
+      "files": [],
+      "expectations": [
+        {
+          "type": "contains",
+          "pattern": "62",
+          "description": "原整程"
+        },
+        {
+          "type": "contains",
+          "pattern": "56",
+          "description": "按最晚输出计时"
+        },
+        {
+          "type": "contains",
+          "pattern": "6",
+          "description": "指出翻转条件"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "单启动下的进展反例",
+      "config": {
+        "ascend_platforms": [
+          "A2",
+          "A5"
+        ],
+        "eval_mode": "text"
+      },
+      "prompt": "单次启动的融合算子 P 生产 8 片数据，Q 的每个消费者都必须先做全轴归约。设备可同时驻留 8 组，调度允许 8 组 Q 先驻留并一直等待 P。有人建议每个 Q 只等自己的分片即可删除全核同步。请给出正确性和进展上的两个反例，以及保持单启动的备选。",
+      "expected_output": "全轴归约不能只读一片。等待者可占满驻留资源，使生产者无法执行。考虑同组生产和消费、可证明推进的常驻分工或局部统计再合并等，并核实所有贡献的可见性、空组和回收。",
+      "files": [],
+      "expectations": [
+        {
+          "type": "contains",
+          "pattern": "归约",
+          "description": "说明所需的贡献范围"
+        },
+        {
+          "type": "contains",
+          "pattern": "驻留",
+          "description": "识别生产者无法推进的条件"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "最小反例引导新方案",
+      "config": {
+        "ascend_platforms": [
+          "A2",
+          "A5"
+        ],
+        "eval_mode": "text"
+      },
+      "prompt": "流式计算对每个非空分段只保留算术均值，最后希望合并得到所有元素的均值。段长不固定且合并时未知。构造两段历史均值相同而接上相同后缀后结果不同的反例，然后提出可合并的状态。请说明空段和舍入条件。",
+      "expected_output": "例如历史 [1] 和 [1,1] 后缀均为 [4]，两种总体均值不同。保存和与计数，或按计数加权合并。规定空段的单位元及全空时的契约，浮点顺序与中途舍入可能改变结果。",
+      "files": [],
+      "expectations": [
+        {
+          "type": "contains",
+          "pattern": "空",
+          "description": "覆盖空段语义"
+        },
+        {
+          "type": "contains",
+          "pattern": "舍入",
+          "description": "分析等价域"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "计划合法性与性能证据分离",
+      "config": {
+        "ascend_platforms": [
+          "A2",
+          "A5"
+        ],
+        "eval_mode": "text"
+      },
+      "prompt": "同一输入有两份执行计划。A 的 validate 返回 conditional 且退出 0，逻辑时长 47 个刻度。B 为 valid，估算 62 μs，仅计 MAD。开发者报告 A 已胜出。设计者如何回应？请标明两种状态，说明要补齐的证据和最小对照。",
+      "expected_output": "conditional 尚有校验缺项，valid 只覆盖声明的约束。逻辑刻度与局部服务估计不可比较。先补齐调度和成本覆盖、单位、输入及完整边界，再在受控条件下测量两案到最终输出的时间。",
+      "files": [],
+      "expectations": [
+        {
+          "type": "contains",
+          "pattern": "conditional",
+          "description": "识别未证事项"
+        },
+        {
+          "type": "contains",
+          "pattern": "valid",
+          "description": "解释校验边界"
+        },
+        {
+          "type": "contains",
+          "pattern": "逻辑",
+          "description": "拒绝把顺序刻度当作时间"
+        }
+      ]
+    }
+  ]
+}

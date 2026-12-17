@@ -1,0 +1,4 @@
+{
+  "assets": ["templates"],
+  "initializer": "scripts/install.mjs"
+}

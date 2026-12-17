@@ -1,0 +1,177 @@
+{
+  "version": 3,
+  "id": "pipeline",
+  "revision": "R01",
+  "title": "投影与转换流水线",
+  "when": "三块合成示例",
+  "clock": "estimated_cycles",
+  "reference_frequency_mhz": 1000,
+  "scenario": "synthetic",
+  "groups": {"cube": ["AIC0"], "vector": ["AIV0"]},
+  "ops": {
+    "O1": {"label": "投影", "color": "#235a8e"},
+    "O2": {"label": "转换", "color": "#a2531d"}
+  },
+  "tensors": {
+    "X": {"label": "输入", "kind": "input"},
+    "S": {"label": "中间结果", "kind": "intermediate"},
+    "Y": {"label": "输出", "kind": "output"}
+  },
+  "dag": [
+    {"op": "O1", "inputs": ["X"], "outputs": ["S"]},
+    {"op": "O2", "inputs": ["S"], "outputs": ["Y"]}
+  ],
+  "cost_table": {
+    "load": {
+      "duration": 2,
+      "cost": {"cost_id": "load", "source": "fixture", "evidence": "synthetic"}
+    },
+    "mm": {
+      "duration": 5,
+      "cost": {"cost_id": "mm", "source": "fixture", "evidence": "synthetic"}
+    },
+    "vf": {
+      "duration": 3,
+      "cost": {"cost_id": "vf", "source": "fixture", "evidence": "synthetic"}
+    }
+  },
+  "scheduling": {"mode": "earliest", "resource_orders": [
+      ["P0.c.ld", "P1.c.ld", "P2.c.ld"], ["P0.c.mm", "P1.c.mm", "P2.c.mm"], ["V0.v.vf", "V1.v.vf", "V2.v.vf"]
+    ]},
+  "tasks": [],
+  "dependencies": [],
+  "event_dependencies": [
+    {"src": "V0.v.vf", "dst": "V1.v.wait", "type": "order", "reason": "串行处理分块"},
+    {"src": "V1.v.vf", "dst": "V2.v.wait", "type": "order", "reason": "串行处理分块"}
+  ],
+  "repeat": [
+    {
+      "rows": [
+        {"i": 0},
+        {"i": 1},
+        {"i": 2}
+      ],
+      "tasks": [
+        {
+          "id": "P${i}",
+          "group": "cube",
+          "ops": ["O1"],
+          "phase": "projection",
+          "timing": "合成",
+          "instances": [
+            {
+              "id": "P${i}.c",
+              "core": "AIC0",
+              "events": [
+                {
+                  "id": "P${i}.c.ld",
+                  "engine": "MTE2",
+                  "kind": "service",
+                  "operation": "搬入",
+                  "cost_ref": "load"
+                },
+                {
+                  "id": "P${i}.c.mm",
+                  "engine": "MAD",
+                  "kind": "service",
+                  "operation": "投影",
+                  "cost_ref": "mm"
+                },
+                {
+                  "id": "P${i}.c.pub",
+                  "engine": "SCALAR",
+                  "kind": "instant",
+                  "operation": "发布"
+                }
+              ]
+            }
+          ],
+          "owner": "projection_worker"
+        },
+        {
+          "id": "V${i}",
+          "group": "vector",
+          "ops": ["O2"],
+          "phase": "conversion",
+          "timing": "合成",
+          "instances": [
+            {
+              "id": "V${i}.v",
+              "core": "AIV0",
+              "events": [
+                {
+                  "id": "V${i}.v.wait",
+                  "engine": "SCALAR",
+                  "kind": "wait",
+                  "operation": "等待",
+                  "wait_for": "P${i}.c.pub",
+                  "visibility": "data"
+                },
+                {
+                  "id": "V${i}.v.vf",
+                  "engine": "VF",
+                  "kind": "service",
+                  "operation": "转换",
+                  "cost_ref": "vf"
+                }
+              ]
+            }
+          ],
+          "owner": "conversion_worker"
+        }
+      ],
+      "event_dependencies": [
+        {
+          "src": "P${i}.c.ld",
+          "dst": "P${i}.c.mm",
+          "type": "publish",
+          "reason": "数据就绪"
+        },
+        {
+          "src": "P${i}.c.mm",
+          "dst": "P${i}.c.pub",
+          "type": "publish",
+          "reason": "投影完成"
+        },
+        {
+          "src": "V${i}.v.wait",
+          "dst": "V${i}.v.vf",
+          "type": "publish",
+          "reason": "消费可见结果"
+        }
+      ]
+    }
+  ],
+  "protocols": {
+    "outputs": [
+      {"tensor": "Y", "writers": ["V0", "V1", "V2"]}
+    ]
+  },
+  "schedule_contract": {
+    "version": 1,
+    "coverage": "complete",
+    "publications": [
+      {"op": "O1", "tensor": "S", "version": "new", "part": "p0", "event": "P0.c.pub"},
+      {"op": "O1", "tensor": "S", "version": "new", "part": "p1", "event": "P1.c.pub"},
+      {"op": "O1", "tensor": "S", "version": "new", "part": "p2", "event": "P2.c.pub"}
+    ],
+    "consumptions": [
+      {"op": "O2", "tensor": "S", "version": "new", "parts": ["p0"], "event": "V0.v.vf"},
+      {"op": "O2", "tensor": "S", "version": "new", "parts": ["p1"], "event": "V1.v.vf"},
+      {"op": "O2", "tensor": "S", "version": "new", "parts": ["p2"], "event": "V2.v.vf"}
+    ],
+    "consumption_domains": [
+      {
+        "op": "O2",
+        "tensor": "S",
+        "version": "new",
+        "consumers": [
+          {"event": "V0.v.vf", "parts": ["p0"], "tile": 0},
+          {"event": "V1.v.vf", "parts": ["p1"], "tile": 1},
+          {"event": "V2.v.vf", "parts": ["p2"], "tile": 2}
+        ]
+      }
+    ]
+  },
+  "unknowns": []
+}

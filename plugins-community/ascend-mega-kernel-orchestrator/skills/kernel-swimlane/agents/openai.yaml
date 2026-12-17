@@ -1,0 +1,4 @@
+interface:
+  display_name: "算子执行计划与泳道图"
+  short_description: "展开、校验和查询多核执行计划，生成离线交互式计算图与泳道图"
+  default_prompt: "使用 $kernel-swimlane 校验这份执行计划，查询核间交接和时间依据，说明约束与缺口。需要展示时再生成离线泳道图。"
