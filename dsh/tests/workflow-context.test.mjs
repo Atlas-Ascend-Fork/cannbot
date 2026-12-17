@@ -29,8 +29,13 @@ function setup(config, legacy = false, content, modes) {
   }
   // The official Loader passes parsed Config, whose volatile fields expose get().
   installWorkflowContext(ctx, Config(config), content, modes)
-  return { run: (sessionId, messages) => hook({ agent: { id: sessionId }, signal: new AbortController().signal }, async () => ({ kind: 'continue', messages })),
-    setLegacy: value => { legacyValue = value }, ctx }
+  return {
+    run(sessionId, messages, history = []) {
+      const agent = { id: sessionId, session: { deriveMessages: () => [...history] } }
+      return hook({ agent, signal: new AbortController().signal }, async () => ({ kind: 'enter', messages }))
+    },
+    setLegacy: value => { legacyValue = value }, ctx,
+  }
 }
 
 test('adds the selected official Skill as model context while retaining the exact user text and attachments', async () => {
@@ -56,6 +61,42 @@ test('replaces previous workflow context and normal conversation removes it', as
   assert.equal(result.messages.filter(message => message.source.kind === 'cannbot-dsh-workflow').length, 1)
   const normal = setup({ selections: [] })
   assert.deepEqual((await normal.run('A', [old, user])).messages, [user])
+})
+
+test('successive steps append the same workflow only once until compaction drops it', async () => {
+  const app = setup({ selections: [{ sessionId: 'A', workflow: 'ops-direct-invoke' }] })
+  const user = { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '继续' }] }
+  const history = []
+  const counts = []
+  for (let step = 0; step < 5; step++) {
+    const incoming = step === 0 || step === 3 ? [user] : []
+    const result = await app.run('A', incoming, history)
+    history.push(...result.messages)
+    counts.push(history.filter(message => message.source.kind === 'cannbot-dsh-workflow').length)
+    history.push({ role: 'assistant', source: { kind: 'model' }, content: [] })
+  }
+  assert.deepEqual(counts, [1, 1, 1, 1, 1])
+  assert.equal(history.filter(message => message === user).length, 2)
+  const compacted = [history.at(-1)]
+  const restored = await app.run('A', [], compacted)
+  assert.equal(restored.messages[0].source.name, 'ops-direct-invoke')
+  assert.deepEqual((await app.run('A', [], [...compacted, ...restored.messages])).messages, [])
+})
+
+test('refreshes the instructions when the workflow switches back or its content changes', async () => {
+  const app = setup({}, true)
+  const history = []
+  for (const workflow of ['ops-direct-invoke', 'ops-registry-invoke', 'ops-direct-invoke']) {
+    app.setLegacy({ selections: [{ sessionId: 'A', workflow }] })
+    const result = await app.run('A', [], history)
+    assert.equal(result.messages[0].source.name, workflow)
+    history.push(...result.messages)
+  }
+  const skill = await app.ctx.skills.get()
+  app.ctx.skills.get = async () => ({ ...skill, content: 'UPDATED INSTRUCTIONS' })
+  const updated = await app.run('A', [], history)
+  assert.match(updated.messages[0].content[0].text, /UPDATED INSTRUCTIONS/)
+  assert.deepEqual((await app.run('A', [], [...history, ...updated.messages])).messages, [])
 })
 
 test('legacy namespace settings are read live without raising the DSH minimum', async () => {

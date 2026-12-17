@@ -73,14 +73,20 @@ export function installWorkflowContext(ctx: Context, config: Config, content?: C
       // The normal user message remains untouched. The official pre-step seam
       // supplies the same Skill body as DSH's slash invocation, to the model only.
       const source = { kind: 'cannbot-dsh-workflow' as const, name: id, form: 'instructions' as const }
-      return { ...decision, messages: [...messages, createUserMessage({
-        source, content: [{ type: 'text', text: renderSkillContent(skill) + '\n\n'
-          + 'DSH 会话任务跟踪：在执行多步骤工作前，用 todo_write 建立具体的 PM 任务计划；需求确认、环境准备、工作流组装等启动前工作也要列入。'
-          + '开始、完成或受阻时及时更新计划，不要只在聊天中报告进展。命令返回或文件生成不等于任务验收通过。'
-          + 'CANNBot 自动同步 [工作流] 节点状态；todo_write 只维护你自己的 PM 计划，勿复制或修改工作流节点。'
-          + '在此工作流内启动或续跑编排器使用 cannbot_workflow_run，查询使用 cannbot_workflow_status，节点由 DSH agent loop 执行；不要经 shell 改用其他 provider。'
-          + '若已有外部编排器在运行，不要重复启动；先核实并报告其状态。' }],
-      })] }
+      const text = renderSkillContent(skill) + '\n\n'
+        + 'DSH 会话任务跟踪：在执行多步骤工作前，用 todo_write 建立具体的 PM 任务计划；需求确认、环境准备、工作流组装等启动前工作也要列入。'
+        + '开始、完成或受阻时及时更新计划，不要只在聊天中报告进展。命令返回或文件生成不等于任务验收通过。'
+        + 'CANNBot 自动同步 [工作流] 节点状态；todo_write 只维护你自己的 PM 计划，勿复制或修改工作流节点。'
+        + '在此工作流内启动或续跑编排器使用 cannbot_workflow_run，查询使用 cannbot_workflow_status，节点由 DSH agent loop 执行；不要经 shell 改用其他 provider。'
+        + '若已有外部编排器在运行，不要重复启动；先核实并报告其状态。'
+      // decision.messages only contains this step's input. Check the latest workflow
+      // still visible to the model so a switch or compaction can restore instructions.
+      const previous = agent.session.deriveMessages().findLast(message => message.source.kind === source.kind)
+      if (previous?.source.kind === source.kind && previous.source.name === id && previous.content.length === 1
+        && previous.content[0].type === 'text' && previous.content[0].text === text) {
+        return { ...decision, messages }
+      }
+      return { ...decision, messages: [...messages, createUserMessage({ source, content: [{ type: 'text', text }] })] }
     })
   })
 }
