@@ -9,7 +9,7 @@ DSL 代码与文档不限单一来源；官方站点 [编程模型](https://cann
 ## 领域边界
 
 - 普通 Python 对外调用 `@host`；Kernel 启动遵循实际安装包的调用约定。区分构图期 Python 值、专门化配置和设备运行期值；源码短不代表设备指令少。
-- Channel 选槽不等于等待或调度。依据 Tensor 访问、槽位生命周期和生成同步检查依赖；不能仅统计 produce/consume 次数判断正确性。
+- Buffer/RingBuffer 选槽不等于等待或调度。`RingBuffer` 通过 `next_write()` / `next_read()` 独立推进写/读游标（按 `depth` 取模）并返回按声明布局绑定的 `Tensor` View，`Buffer(...)` 与 `make_buffer(window)` 同样返回 `Tensor` View；编译器依据 Tensor 实际访问与资源身份生成同步，不能仅统计选槽或搬运次数判断正确性（旧 `Channel` 及 `Storage`、`.bare()` 已移除）。
 - 资源按物理布局、capacity、depth、scratch 与并发存活期计算；容量取自目标平台，不硬编码文档中的示例数字。
 - API 与数值约束从当前文档/安装包/样例核验。AscendC 代码可解释机制，不能替代 DSL 能力或编译证据。
 - `ascendc-perf-optimize` 提供公共诊断方法；`ascendc-performance-best-practices` 按语言、架构和计算模式查询实践。领域事实只在本文引用，性能经验维护在族级知识库。
@@ -114,11 +114,17 @@ Python 签名、返回结构、shape/dtype/layout、输入检查、默认参数�
 
 ### 诊断与正式测量
 
-当前安装包提供 `CANNBOTDSL_DUMP_MLIR`、`CANNBOTDSL_DUMP_ASCENDC` 和 `CANNBOTDSL_DUMP_DIR`。相关 dump/print/reuse 开关可能旁路缓存。诊断产物须记录独立配置；正式候选关闭诊断开关，以正常编译/加载身份重新验证。只有源配置与生成结果建立对应后，诊断证据才能解释正式版本。
+当前安装包提供 `CANNBOTDSL_DUMP_MLIR`、`CANNBOTDSL_DUMP_ASCENDC` 和 `CANNBOTDSL_DUMP_DIR`（默认 `./.dump`）。相关 dump/print/reuse 开关可能旁路缓存。诊断产物须记录独立配置；正式候选关闭诊断开关，以正常编译/加载身份重新验证。只有源配置与生成结果建立对应后，诊断证据才能解释正式版本。`dsl_evidence.py` 按框架 `cannbotdsl.core.utils.env` 的真实解析规则，在环境采集和证据校验时强制检查：
 
-`CANNBOTDSL_REUSE_ASCENDC` 可帮助验证后端假设，但手改 `.asc` 不是最终 DSL 交付。最终必须将优化落实到 DSL 或其明确授权的编译配置，并证明重新编译仍成立。
+- 默认开启的 `_getenv_bool` 开关 `CANNBOTDSL_AUTO_BUFFER_SYNC`、`CANNBOTDSL_BUFFER_READ_SHARING` 不得关闭（仅 `0`/`False`/`false`/空串为假；注意空串 `""` 会关闭同步，而 `"off"`/`"no"` 在该解析器中为真）。
+- 默认关闭的 `_getenv_bool` 开关 `CANNBOTDSL_DUMP_MLIR`、`CANNBOTDSL_DUMP_ASCENDC`、`CANNBOTDSL_REUSE_ASCENDC`、`CANNBOTDSL_PRINT_MLIR`、`CANNBOTDSL_PRINT_ASCENDC`、`CANNBOTDSL_DUMP_INPUTS`、`CANNBOTDSL_DUMP_TILING`、`CANNBOTDSL_JIT_TIME_PROFILING`、`CANNBOTDSL_INTRABLOCK_MATCH_MANUAL` 不得开启（除 `0`/`False`/`false`/空串外的非空值均为真）。
+- 非空即覆盖或旁路缓存的 `CANNBOTDSL_PIPE_STAGE`（`transform`/`translate`/`compile` 提前退出）、`CANNBOTDSL_CANNBOTIR_PIPELINE`（替换默认 pass 流水线）必须未设置或为空串；`CANNBOTDSL_DUMP_ASCIR` 仅允许未设置/空串/`0`。
+- `CANNBOTDSL_DEBUG_ASC_SYNC` 仅允许未设置/空串/`0`/`false`/`off`/`none`；仅接受 `0`/`1` 的 `CANNBOTDSL_BARALL`、`CANNBOTDSL_AIC_ERROR_DEBUG`、`CANNBOTDSL_FRONTEND_LINE_INFO` 必须为 `0` 或未设置。
+- `cbd.dump_tensor` / `cbd.dump_reg` 是 Python 调试 API 而非环境变量；`CANNBOTDSL_BINARY_MODE`（`prefer`/`require`/`off`）与 `CANNBOTDSL_CACHE_DIR`（未设置/空串时磁盘缓存默认关闭，无默认 `~/.cache`）不属于禁用项，但会作为 `CANNBOTDSL_*` 身份在基线与候选间冻结。
 
-Channel 路径依赖自动同步；不能通过关闭 `CANNBOTDSL_AUTO_BUFFER_SYNC` 获得看似更快的候选。调试屏障、`cbd.print`、dump_tensor/dump_reg 和设备周期插桩会改变行为，不能混入正式性能样本。数值开关、FTZ、HF32、累加/舍入位置沿原契约保持。
+`CANNBOTDSL_REUSE_ASCENDC` 可帮助验证后端假设，但手改 `.asc` 不是最终 DSL 交付。最终必须将优化落实到 DSL 或其明确授权的编译配置，并证明重新编译仍成立。注意框架默认 `CANNBOTDSL_BINARY_MODE=prefer`，命中安装包内的 Native 预编译二进制或编译缓存时不会本地重新生成 `.asc`；需要本地重新编译取证时，显式设置 `CANNBOTDSL_BINARY_MODE=off` 并确保缓存未命中。
+
+Buffer/RingBuffer 路径依赖自动同步（`CANNBOTDSL_AUTO_BUFFER_SYNC` 控制 ring-buffer 规范化与 `cannbotir-buffer-sync` pass）；不能通过关闭 `CANNBOTDSL_AUTO_BUFFER_SYNC` 获得看似更快的候选。调试屏障、`cbd.print`、`cbd.dump_tensor`/`cbd.dump_reg` 和设备周期插桩会改变行为，不能混入正式性能样本。数值开关、FTZ、HF32、累加/舍入位置沿原契约保持。
 
 先编译/加载再开始稳态测量。分别保存首次编译成本、设备 Task Duration，以及原目标需要时的端到端耗时；不得相互替代。运行模式、缓存状态、预热与所有相关 kernel 的范围在比较前固定。
 
@@ -127,7 +133,7 @@ Channel 路径依赖自动同步；不能通过关闭 `CANNBOTDSL_AUTO_BUFFER_SY
 | 假设 | 编译/运行核验 |
 |---|---|
 | 常量外提减少设备标量计算 | 生成代码确实减少对应指令/表达式；Python 局部化本身不证明收益 |
-| Channel 加深提高重叠 | 预取/消费/排空顺序、物理资源和同步成立；profiling/trace 显示目标空档缩短 |
+| RingBuffer `depth` 加深提高重叠 | `next_write`/`next_read` 预取/消费/排空顺序、物理资源和同步成立；profiling/trace 显示目标空档缩短 |
 | VF 融合减少 UB 中转 | 生成代码中间读写减少，原数值及跨 VF 依赖成立 |
 | 减少专门化 | 编译变体数减少，动态 shape/stride 和路由边界仍通过 |
 
@@ -139,15 +145,15 @@ Channel 路径依赖自动同步；不能通过关闭 `CANNBOTDSL_AUTO_BUFFER_SY
 
 | 当前问题 | 本地编程模型 | API / 实现与样例 |
 |---|---|---|
-| 入口、Kernel 启动、辅助函数 | `introduction.md`、`code-generation.md` | `docs/api/decorators.md`（先定位实际文件）、目标入口和 host 方法 |
-| 静态/动态参数、shape/stride 专门化 | `jit-arguments.md`、`control-flow.md` | host/data-description、control-flow；`flash_kda` 的参数规格 |
-| 布局、物理存储、尾块搬运 | `data-and-layout.md`、`type-system.md` | types-and-views、memory movement；核验完整容量及 stride |
-| Buffer、Channel、流水与生命周期 | `onchip-memory.md`、`synchronization.md` | types-and-views/channel、buffer、resource-management；`flash_attn` 的数据交接 |
-| Cube、Vector、Mix、SIMT | `compute.md`、`vector-registers.md`、`cube-and-mix.md` | cube_compute、reg_compute、目标 sample 的实际选路 |
-| metadata / AI CPU 调度 | `aicpu.md` | 原主算子及配套 metadata 的私有 ABI、同 stream 顺序、复用条件 |
-| 编译、缓存、生成代码、调试 | `compiler-options.md`、`debugging.md`、`limitations.md` | 安装包 compiler、env、channel、runtime；见 [编译与执行边界](#编译与执行边界) |
+| 入口、Kernel 启动、辅助函数 | `README.md`、`docs/usage/HOST_KERNEL_JIT.md` | `python/cannbotdsl/lang/`（`host.py`、`kernel.py`、`jit.py`）、目标入口和 host 方法 |
+| 静态/动态参数、shape/stride 专门化 | `docs/usage/HOST_KERNEL_JIT.md`、`docs/usage/LOOPS.md`、`docs/usage/DEVICE_EXPORT.md` | `python/cannbotdsl/aot/spec.py`（`TensorSpec`/`Dim`/`Constexpr`）；目标样例的参数规格 |
+| 布局、物理存储、尾块搬运 | `docs/tensor_indexing.md`、`docs/usage/ONCHIP_STORAGE.md` | `python/cannbotdsl/tensor.py`、`ops/memcpy.py`；核验完整容量及 stride |
+| Buffer、RingBuffer、流水与生命周期 | `docs/usage/RING_BUFFER.md`、`docs/usage/ONCHIP_STORAGE.md` | `python/cannbotdsl/ring_buffer.py`、`buffer.py`、`ops/sync.py`；目标 sample 的数据交接 |
+| Cube、Vector、Mix、SIMT | `docs/ascendc_capi_reference.md`、`docs/vf_frontend_api.md`、`docs/vf_raw_register_api.md` | `python/cannbotdsl/ops/`（`cube`、`reg`、`simt`）、目标 sample 的实际选路 |
+| metadata / AI CPU 调度 | `docs/aicpu_programming_design.md` | 原主算子及配套 metadata 的私有 ABI、同 stream 顺序、复用条件 |
+| 编译、缓存、生成代码、调试 | `docs/usage/ENV.md`、`docs/ENVIRONMENT_VARIABLE_AUDIT.md`、`docs/ascendc_dump.md`、`docs/debug_print_design.md` | `python/cannbotdsl/core/compiler/`、`core/utils/env.py`、`core/diag/`；见 [编译与执行边界](#编译与执行边界) |
 
-API 文件名随来源与版本变化：先 `rg --files docs/api` 定位，不把上述目录名当作稳定接口。引用到报告时说明是文档事实、包实现事实、源码设计、已编译验证还是已上板验证。
+API 与文档文件名随来源与版本变化：先 `rg --files docs python/cannbotdsl` 定位，不把上述路径当作稳定接口。引用到报告时说明是文档事实、包实现事实、源码设计、已编译验证还是已上板验证。
 
 ### 按阶段交付知识上下文
 

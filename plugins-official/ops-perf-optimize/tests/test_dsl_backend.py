@@ -148,6 +148,91 @@ def test_evidence_validates_and_tracks_all_dependencies(tmp_path):
     assert str(tmp_path / "generated.asc") in paths
 
 
+def _rewrite_environment(root, manifest_path, evidence, compile_environment):
+    package = root / "package.py"
+    env_id = write_json(root / "environment.json", {
+        "schema_version": 1, "dsl_version": "test-version",
+        "package_files": [file_identity(package)],
+        "compile_environment": compile_environment,
+    })
+    manifest = load(manifest_path)
+    manifest["inputs"]["dsl_environment"] = env_id
+    manifest_id = write_json(manifest_path, manifest)
+    evidence["manifest"] = manifest_id
+    evidence["environment"] = env_id
+    compile_config = load(root / "config.json")
+    compile_config["environment"] = env_id
+    variant = evidence["variants"][0]
+    variant["compile_config"] = write_json(root / "config.json", compile_config)
+    generated = variant["generated_sources"]
+    built = variant["built_artifacts"]
+    (root / "build.log").write_text("\n".join([
+        code_identity(root / "source")["sha256"], variant["compile_config"]["sha256"],
+        *[item["sha256"] for item in generated + built],
+    ]))
+    variant["build_log"] = file_identity(root / "build.log")
+    runtime_log = root / "runtime.log"
+    runtime_log.write_text(f"loaded {root / 'program.so'} sha256={built[0]['sha256']}\n")
+    variant["runtime_evidence"] = write_json(root / "runtime.json", {
+        "method": "synthetic provenance validator fixture; no hardware claims",
+        "target_soc": "Ascend950PR", "compile_config": variant["compile_config"],
+        "loaded_artifacts": built, "source_artifacts": [file_identity(runtime_log)],
+    })
+
+
+@pytest.mark.parametrize("compile_env,match", [
+    ({"CANNBOTDSL_AUTO_BUFFER_SYNC": "0"}, "AUTO_BUFFER_SYNC"),
+    ({"CANNBOTDSL_AUTO_BUFFER_SYNC": "False"}, "AUTO_BUFFER_SYNC"),
+    ({"CANNBOTDSL_AUTO_BUFFER_SYNC": "false"}, "AUTO_BUFFER_SYNC"),
+    ({"CANNBOTDSL_AUTO_BUFFER_SYNC": ""}, "AUTO_BUFFER_SYNC"),
+    ({"CANNBOTDSL_BUFFER_READ_SHARING": "0"}, "BUFFER_READ_SHARING"),
+    ({"CANNBOTDSL_DUMP_MLIR": "1"}, "DUMP_MLIR"),
+    ({"CANNBOTDSL_DUMP_MLIR": "True"}, "DUMP_MLIR"),
+    ({"CANNBOTDSL_DUMP_ASCENDC": "true"}, "DUMP_ASCENDC"),
+    ({"CANNBOTDSL_REUSE_ASCENDC": "1"}, "REUSE_ASCENDC"),
+    ({"CANNBOTDSL_PRINT_MLIR": "1"}, "PRINT_MLIR"),
+    ({"CANNBOTDSL_PRINT_ASCENDC": "on"}, "PRINT_ASCENDC"),
+    ({"CANNBOTDSL_DUMP_INPUTS": "1"}, "DUMP_INPUTS"),
+    ({"CANNBOTDSL_DUMP_TILING": "1"}, "DUMP_TILING"),
+    ({"CANNBOTDSL_JIT_TIME_PROFILING": "1"}, "JIT_TIME_PROFILING"),
+    ({"CANNBOTDSL_INTRABLOCK_MATCH_MANUAL": "true"}, "INTRABLOCK_MATCH_MANUAL"),
+    ({"CANNBOTDSL_DUMP_ASCIR": "MyKernel"}, "DUMP_ASCIR"),
+    ({"CANNBOTDSL_PIPE_STAGE": "translate"}, "PIPE_STAGE"),
+    ({"CANNBOTDSL_PIPE_STAGE": "compile"}, "PIPE_STAGE"),
+    ({"CANNBOTDSL_CANNBOTIR_PIPELINE": "builtin.module(canonicalize)"}, "CANNBOTIR_PIPELINE"),
+    ({"CANNBOTDSL_DEBUG_ASC_SYNC": "pipe"}, "DEBUG_ASC_SYNC"),
+    ({"CANNBOTDSL_DEBUG_ASC_SYNC": "vf"}, "DEBUG_ASC_SYNC"),
+    ({"CANNBOTDSL_DEBUG_ASC_SYNC": "all"}, "DEBUG_ASC_SYNC"),
+    ({"CANNBOTDSL_BARALL": "1"}, "BARALL"),
+    ({"CANNBOTDSL_AIC_ERROR_DEBUG": "1"}, "AIC_ERROR_DEBUG"),
+    ({"CANNBOTDSL_FRONTEND_LINE_INFO": "1"}, "FRONTEND_LINE_INFO"),
+])
+def test_dsl_evidence_rejects_unsafe_compile_environment(tmp_path, compile_env, match):
+    manifest, evidence = fixture_evidence(tmp_path)
+    _rewrite_environment(tmp_path, manifest, evidence, compile_env)
+    with pytest.raises(ValueError, match=match):
+        validate(evidence, manifest, "implementation")
+
+
+@pytest.mark.parametrize("compile_env", [
+    {},
+    {"CANNBOTDSL_AUTO_BUFFER_SYNC": "1"},
+    {"CANNBOTDSL_AUTO_BUFFER_SYNC": "true"},
+    # _getenv_bool in cannbotdsl treats any value outside {"0", "False", "false", ""} as true.
+    {"CANNBOTDSL_AUTO_BUFFER_SYNC": "off", "CANNBOTDSL_BUFFER_READ_SHARING": "no"},
+    {"CANNBOTDSL_DUMP_MLIR": "0", "CANNBOTDSL_DUMP_ASCENDC": "False", "CANNBOTDSL_REUSE_ASCENDC": ""},
+    {"CANNBOTDSL_PIPE_STAGE": "", "CANNBOTDSL_CANNBOTIR_PIPELINE": "", "CANNBOTDSL_DUMP_ASCIR": "0"},
+    {"CANNBOTDSL_DEBUG_ASC_SYNC": "off", "CANNBOTDSL_BARALL": "0", "CANNBOTDSL_AIC_ERROR_DEBUG": "0"},
+    {"CANNBOTDSL_BINARY_MODE": "off", "CANNBOTDSL_CACHE_DISK_DISABLE": "1"},
+    # dump_tensor/dump_reg are Python APIs, not environment variables read by cannbotdsl.
+    {"CANNBOTDSL_DUMP_TENSOR": "1", "CANNBOTDSL_DUMP_REG": "1"},
+])
+def test_dsl_evidence_accepts_sync_enabled_and_diagnostics_off(tmp_path, compile_env):
+    manifest, evidence = fixture_evidence(tmp_path)
+    _rewrite_environment(tmp_path, manifest, evidence, compile_env)
+    assert str(tmp_path / "program.so") in validate(evidence, manifest, "implementation")
+
+
 def grouped_fixture(root):
     manifest, evidence = fixture_evidence(root)
     base_variant = evidence["variants"][0]
