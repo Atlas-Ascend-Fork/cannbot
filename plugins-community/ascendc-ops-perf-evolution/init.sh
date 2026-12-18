@@ -213,6 +213,46 @@ if [ "$TOOL" = "opencode" ] && [ -L "$CONFIG_ROOT/teams" ]; then
     rm -f "$CONFIG_ROOT/teams"
 fi
 
+# Render the main AGENTS.md for OpenCode: main entry still uses `.claude/...`,
+# `claude -p`, and colon-form `run_in_background: true/false`. OpenCode loads
+# `<config>/AGENTS.md` in addition to the project-root AGENTS.md, so write the
+# rendered copy there and never overwrite the source file.
+render_opencode_agents_md() {
+    local src="$1" dest="$2"
+    [ -f "$src" ] || return 0
+    # Never render onto the source itself (plugin-dir install keeps the source).
+    if [ "$(realpath "$src")" = "$(realpath -m "$dest")" ]; then
+        return 0
+    fi
+    mkdir -p "$(dirname "$dest")"
+    [ -L "$dest" ] && rm -f "$dest"
+    python3 - "$src" "$dest" "$CONFIG_ROOT" <<'PYMD'
+import sys
+
+src, dest, root = sys.argv[1:4]
+with open(src, encoding="utf-8") as handle:
+    text = handle.read()
+root = root.rstrip("/")
+text = text.replace(".claude/skills/", root + "/skills/")
+text = text.replace(".claude/hooks/", root + "/hooks/")
+text = text.replace(".claude/settings.json", root + "/opencode.json")
+text = text.replace("run_in_background=true", "background=false")
+text = text.replace("run_in_background=false", "background=false")
+text = text.replace("run_in_background: true", "background: false")
+text = text.replace("run_in_background: false", "background: false")
+text = text.replace("claude -p", "opencode run")
+text = text.replace("匿名后台", "前台串行")
+text = text.replace("多 partial 并行必需", "多 partial 顺序执行")
+text = text.replace("多 partial 并行", "多 partial 顺序执行")
+text += (
+    "\n\n> OpenCode 说明：后台派发已统一为前台串行（`background: false`），"
+    "与 Claude Code 的前台阻塞语义一致；Claude CLI 调用已替换为 `opencode run`。\n"
+)
+with open(dest, "w", encoding="utf-8") as handle:
+    handle.write(text)
+PYMD
+}
+
 show_banner
 echo "  Tool:      $TOOL"
 echo "  Level:     $LEVEL"
@@ -525,16 +565,17 @@ agent_in_whitelist() {
 
 # Translate agent markdown for OpenCode/Trae.
 # Claude Code uses Agent(...) for subagent dispatch; OpenCode and Trae use task(...).
-# Usage: translate_agent <source_path> <target_path> <tool>
+# Usage: translate_agent <source_path> <target_path> <tool> [target_root]
 translate_agent() {
     local src="$1"
     local dst="$2"
     local target_tool="$3"
-    python3 - "$src" "$dst" "$target_tool" <<'PYEOF'
+    local target_root="${4:-}"
+    python3 - "$src" "$dst" "$target_tool" "$target_root" <<'PYEOF'
 import sys
 import re
 
-src, dst, tool = sys.argv[1:4]
+src, dst, tool, target_root = sys.argv[1:5]
 
 with open(src, 'r', encoding='utf-8') as f:
     content = f.read()
@@ -588,16 +629,18 @@ while i < len(lines):
             fm_items.append((key, val))
     i += 1
 
-# opencode's agent schema rejects unknown permission keys (external_directory
-# is a CANNBot convention consumed by hooks, not by opencode) with
-# "Configuration is invalid" at startup — drop them during conversion.
+# Keep only the permission keys OpenCode's agent schema understands; unknown
+# keys make startup fail with "Configuration is invalid".
 _OPENCODE_PERMISSION_KEYS = {
     'read', 'write', 'edit', 'bash', 'glob', 'grep', 'webfetch',
-    'websearch', 'task', 'skill',
+    'websearch', 'task', 'skill', 'external_directory',
 }
 
 if tool == 'opencode':
     new_items = []
+    permission_map = {}
+    permission_allow = False
+    permission_scalar = ""
     for key, val in fm_items:
         if key == 'tools':
             if isinstance(val, list):
@@ -613,21 +656,31 @@ if tool == 'opencode':
             # Output as multi-line boolean map (OpenCode convention).
             sorted_tools = '\n'.join([f'  {k}: {v}' for k, v in sorted(tool_map.items())])
             new_items.append(('tools', sorted_tools))
-        elif key == 'permission' and isinstance(val, list):
-            filtered = [(k, v) for k, v in val
-                        if isinstance(k, str) and k in _OPENCODE_PERMISSION_KEYS]
-            if filtered:
-                block = '\n'.join(f'  {k}: {v}' for k, v in filtered)
-                new_items.append(('permission', block))
+        elif key == 'permission':
+            if isinstance(val, list):
+                for k, v in val:
+                    if isinstance(k, str) and k in _OPENCODE_PERMISSION_KEYS:
+                        permission_map[k] = v
+            elif isinstance(val, str) and val:
+                permission_scalar = val
         elif key == 'permissionMode':
             if val == 'bypassPermissions':
-                new_items.append(('permission', 'allow'))
+                permission_allow = True
             # Other permissionMode values are dropped.
         elif key == 'model' and val == 'inherit':
             # OpenCode expects an explicit model name; omit to use caller default.
             continue
         else:
             new_items.append((key, val))
+    if permission_map:
+        # OpenCode's agent schema rejects a `"*"` key inside a permission map;
+        # explicit per-tool entries are the supported form.
+        block = '\n'.join(f'  {k}: {v}' for k, v in sorted(permission_map.items()))
+        new_items.append(('permission', block))
+    elif permission_allow:
+        new_items.append(('permission', 'allow'))
+    elif permission_scalar:
+        new_items.append(('permission', permission_scalar))
     fm_lines = []
     for key, val in new_items:
         if isinstance(val, list):
@@ -641,6 +694,22 @@ if tool == 'opencode':
             fm_lines.append(f'{key}: {val}')
     new_fm = '\n'.join(fm_lines)
     new_body = re.sub(r'\bAgent\s*\(', 'task(', body)
+    # OpenCode 没有项目级 .claude/ 目录；把 agent 正文里的 Claude 相对路径
+    # 渲染成安装后的绝对路径，并把派发参数改成 OpenCode 的语义。
+    if target_root:
+        root = target_root.rstrip('/')
+        new_body = new_body.replace('.claude/skills/', f'{root}/skills/')
+        new_body = new_body.replace('.claude/hooks/', f'{root}/hooks/')
+        new_body = new_body.replace('.claude/settings.json', f'{root}/opencode.json')
+        new_body = new_body.replace('run_in_background=true', 'background=false')
+        new_body = new_body.replace('run_in_background=false', 'background=false')
+        new_body = new_body.replace('run_in_background: true', 'background: false')
+        new_body = new_body.replace('run_in_background: false', 'background: false')
+        new_body = new_body.replace('general-purpose', 'general')
+        new_body = new_body.replace('Agent 工具', 'task 工具')
+        new_body = new_body.replace('claude -p', 'opencode run')
+        new_body = new_body.replace('匿名后台', '前台串行')
+        new_body = new_body.replace('多 partial 并行必需', '多 partial 顺序执行')
 
 elif tool == 'trae':
     new_items = []
@@ -818,7 +887,7 @@ if [ "$TOOL" = "opencode" ]; then
         name=$(basename "$agent_entry")
         base_name="${name%.md}"
         [[ "$base_name" != $INCLUDED_AGENT_PATTERN ]] && continue
-        translate_agent "$agent_entry" "$CANNBOT_DIR/agents/$name" opencode
+        translate_agent "$agent_entry" "$CANNBOT_DIR/agents/$name" opencode "$CANNBOT_DIR"
         agent_count=$((agent_count + 1))
     done
     step1_summary="${step1_summary}agents(${agent_count}) "
@@ -839,6 +908,56 @@ if [ "$TOOL" = "opencode" ]; then
         hook_count=$((hook_count + 1))
     done
     step1_summary="${step1_summary}hooks(${hook_count})"
+
+    # OpenCode: 门禁桥接插件（OpenCode 不读 hooks.json，由 TS 插件转调 shell hooks）
+    mkdir -p "$CANNBOT_DIR/plugin"
+    plugin_count=0
+    if [ -d "$PLUGIN_ROOT/opencode/plugin" ]; then
+        for plugin_entry in "$PLUGIN_ROOT"/opencode/plugin/*; do
+            [ -f "$plugin_entry" ] || continue
+            cp -f "$plugin_entry" "$CANNBOT_DIR/plugin/$(basename "$plugin_entry")"
+            plugin_count=$((plugin_count + 1))
+        done
+    fi
+    step1_summary="${step1_summary}plugin(${plugin_count})"
+
+    # OpenCode 嵌套调度（主 → evo → partial/reviewer）需要 subagent_depth=2。
+    # 合并已有 opencode.json，避免覆盖用户配置。
+    python3 - "$CANNBOT_DIR/opencode.json" <<'PYJSON'
+import json
+import os
+import sys
+
+path = sys.argv[1]
+data = {}
+if os.path.isfile(path):
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            loaded = json.load(handle)
+    except (OSError, json.JSONDecodeError) as exc:
+        sys.stderr.write(f"Error: cannot parse OpenCode config {path}: {exc}\n")
+        sys.exit(1)
+    if not isinstance(loaded, dict):
+        sys.stderr.write(f"Error: OpenCode config must be a JSON object: {path}\n")
+        sys.exit(1)
+    data = loaded
+data.setdefault("$schema", "https://opencode.ai/config.json")
+try:
+    depth = int(data.get("subagent_depth", 0))
+except (TypeError, ValueError):
+    depth = 0
+data["subagent_depth"] = max(depth, 2)
+with open(path, "w", encoding="utf-8") as handle:
+    json.dump(data, handle, ensure_ascii=False, indent=2)
+    handle.write("\n")
+PYJSON
+
+    # AGENTS.md 仍通过 .claude/skills/... 引用 skill 脚本；OpenCode 项目级安装
+    # 没有 .claude 目录时补一个兼容软链，保证知识 trace 等命令可解析。
+    if [ "$LEVEL" = "project" ] && [ ! -e "$PWD/.claude/skills" ] && [ ! -L "$PWD/.claude/skills" ]; then
+        mkdir -p "$PWD/.claude"
+        ln -sfn "$CANNBOT_DIR/skills" "$PWD/.claude/skills"
+    fi
     ok "Linked: $step1_summary"
 else
     # Trae/Claude/Cursor: create directories
@@ -869,30 +988,45 @@ fi
 
 config_src="$PLUGIN_ROOT/AGENTS.md"
 
-if { [ "$TOOL" = "opencode" ] || [ "$TOOL" = "trae" ] || [ "$TOOL" = "cursor" ] || [ "$TOOL" = "codearts" ]; } && [ "$LEVEL" = "project" ] && [ "$PLUGIN_ROOT" = "$PWD" ]; then
-    ok "$(basename "$config_target") already in current directory"
-else
-    if [ "$LEVEL" = "global" ]; then
-        [ -e "$config_target" ] || [ -L "$config_target" ] && rm -f "$config_target"
-        PLUGIN_ROOT_ABS="$(realpath "$PLUGIN_ROOT")"
-        ESCAPED_ROOT="$(echo "$PLUGIN_ROOT_ABS" | sed 's/#/\\#/g')"
-        sed \
-          -e "s#bash workflows/scripts/#bash ${ESCAPED_ROOT}/workflows/scripts/#g" \
-          -e "s#](workflows/#](${ESCAPED_ROOT}/workflows/#g" \
-          -e "s#\`workflows/#\`${ESCAPED_ROOT}/workflows/#g" \
-          "$config_src" > "$config_target"
-        ok "$(basename "$config_target") (absolute paths for global mode)"
-    else
-        ln -sf "$config_src" "$config_target"
-        ok "$(basename "$config_target")"
+if [ "$TOOL" = "opencode" ]; then
+    # OpenCode loads both the project-root AGENTS.md and <config>/AGENTS.md.
+    # Write the OpenCode-rendered copy to the config root; do not touch the
+    # source file when the install target is the plugin repo itself.
+    mkdir -p "$CONFIG_ROOT"
+    render_opencode_agents_md "$config_src" "$CONFIG_ROOT/AGENTS.md"
+    ok "AGENTS.md (OpenCode-rendered) → $(basename "$CONFIG_ROOT")/"
+    if [ "$LEVEL" = "project" ] && [ "$PWD" != "$PLUGIN_ROOT" ]; then
+        render_opencode_agents_md "$config_src" "$config_target"
+        ok "AGENTS.md (OpenCode-rendered)"
+    elif [ "$LEVEL" = "project" ]; then
+        ok "AGENTS.md already in current directory (source unchanged; OpenCode also loads .opencode/AGENTS.md)"
     fi
-fi
+else
+    if { [ "$TOOL" = "opencode" ] || [ "$TOOL" = "trae" ] || [ "$TOOL" = "cursor" ] || [ "$TOOL" = "codearts" ]; } && [ "$LEVEL" = "project" ] && [ "$PLUGIN_ROOT" = "$PWD" ]; then
+        ok "$(basename "$config_target") already in current directory"
+    else
+        if [ "$LEVEL" = "global" ]; then
+            [ -e "$config_target" ] || [ -L "$config_target" ] && rm -f "$config_target"
+            PLUGIN_ROOT_ABS="$(realpath "$PLUGIN_ROOT")"
+            ESCAPED_ROOT="$(echo "$PLUGIN_ROOT_ABS" | sed 's/#/\\#/g')"
+            sed \
+              -e "s#bash workflows/scripts/#bash ${ESCAPED_ROOT}/workflows/scripts/#g" \
+              -e "s#](workflows/#](${ESCAPED_ROOT}/workflows/#g" \
+              -e "s#\`workflows/#\`${ESCAPED_ROOT}/workflows/#g" \
+              "$config_src" > "$config_target"
+            ok "$(basename "$config_target") (absolute paths for global mode)"
+        else
+            ln -sf "$config_src" "$config_target"
+            ok "$(basename "$config_target")"
+        fi
+    fi
 
-if { [ "$TOOL" = "opencode" ] || [ "$TOOL" = "trae" ] || [ "$TOOL" = "cursor" ] || [ "$TOOL" = "codearts" ]; } && [ "$LEVEL" = "project" ]; then
-    if [ "$CONFIG_ROOT/AGENTS.md" != "$config_target" ]; then
-        mkdir -p "$CONFIG_ROOT"
-        ln -sf "$config_src" "$CONFIG_ROOT/AGENTS.md"
-        ok "AGENTS.md → $(basename "$CONFIG_ROOT")/"
+    if { [ "$TOOL" = "opencode" ] || [ "$TOOL" = "trae" ] || [ "$TOOL" = "cursor" ] || [ "$TOOL" = "codearts" ]; } && [ "$LEVEL" = "project" ]; then
+        if [ "$CONFIG_ROOT/AGENTS.md" != "$config_target" ]; then
+            mkdir -p "$CONFIG_ROOT"
+            ln -sf "$config_src" "$CONFIG_ROOT/AGENTS.md"
+            ok "AGENTS.md → $(basename "$CONFIG_ROOT")/"
+        fi
     fi
 fi
 
@@ -1036,6 +1170,23 @@ for sub in skills agents hooks; do
     health_ok=false
   fi
 done
+
+if [ "$TOOL" = "opencode" ]; then
+    [ -f "$CANNBOT_DIR/plugin/cannbot-gate.ts" ] || {
+        health_errors="${health_errors}\n  ${RED}✗${NC} opencode gate plugin missing"
+        health_ok=false
+    }
+    if [ -f "$CANNBOT_DIR/opencode.json" ]; then
+        depth=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('subagent_depth',0))" "$CANNBOT_DIR/opencode.json" 2>/dev/null || echo 0)
+        [ "${depth:-0}" -ge 2 ] 2>/dev/null || {
+            health_errors="${health_errors}\n  ${RED}✗${NC} opencode subagent_depth < 2"
+            health_ok=false
+        }
+    else
+        health_errors="${health_errors}\n  ${RED}✗${NC} opencode.json missing"
+        health_ok=false
+    fi
+fi
 
 if [ "$LEVEL" = "project" ]; then
     if [ "$TOOL" = "opencode" ] || [ "$TOOL" = "trae" ] || [ "$TOOL" = "cursor" ] || [ "$TOOL" = "codearts" ]; then

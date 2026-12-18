@@ -29,7 +29,7 @@ Ascend C 算子性能进化优化模式适用于**已有 AscendC 内核或 ops �
 
 - 已安装 CANN Toolkit（建议 ≥ 9.0.0），具体版本配套关系请查阅 [CANN Release Notes](https://www.hiascend.com/cann/document)
 - 已配置 NPU 设备（支持 Ascend 910/950 PR 等芯片）
-- 已安装 Claude Code
+- 已安装 Claude Code 或 OpenCode（OpenCode 需 1.19+）
 - 已准备待优化的基线内核目录或 ops 仓库算子路径
 - **已安装 cannbot-knowledge 知识仓**（策略 Playbook 正文托管在该仓，运行时按需加载）：
   ```bash
@@ -62,6 +62,19 @@ cd cannbot/plugins-community/ascendc-ops-perf-evolution
 bash init.sh project claude     # 项目级
 bash init.sh global claude      # 全局级
 ```
+
+### OpenCode
+
+```bash
+git clone https://gitcode.com/cann/cannbot.git
+cd cannbot/plugins-community/ascendc-ops-perf-evolution
+bash init.sh project opencode
+```
+
+OpenCode 下门禁由 `.opencode/plugin/cannbot-gate.ts` 转调现有 hooks；`subagent_depth=2`
+支持 `主 → evo → partial/reviewer` 两层调度。`run_in_background` 统一渲染为
+`background: false`（前台串行），与 Claude Code 的前台阻塞语义一致；Stop/SubagentStop
+通过 `session.idle` 近似，并记录 `.cannbot/gate.log` / `.cannbot/subagent-audit.log`。
 
 ## 二、快速上手
 
