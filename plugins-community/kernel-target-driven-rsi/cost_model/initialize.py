@@ -67,8 +67,6 @@ from cost_model.profile import (
     write_manifest,
 )
 
-VERIFIED_VERSION = "26.1.0"
-PROJECTION_DONOR_VERSION = "26.2.0"
 SIMULATOR_SOC_POLICY = "exact-or-cann-ascend910b-family-v1"
 DEFAULT_SIZES = (16, 64, 256, 1024, 4096, 16384)
 DEFAULT_ACTIONS = ("Cast", "Add", "Mul", "Exp", "GM->UB", "UB->GM")
@@ -326,21 +324,16 @@ class MskppBackend:
     def probe(self, device, folder):
         if not self.install:
             return Probe(reason=self.reason)
-        projection_donor = self.install[1] == PROJECTION_DONOR_VERSION and device.soc == "Ascend910B1"
-        if self.install[1] != VERIFIED_VERSION and not projection_donor:
-            return Probe(
-                reason=f"msKPP {self.install[1]} has no verified parser/API adapter"
-            )
+        # Version and build identify cached results. The worker tests the actual
+        # API and each scenario must pass its own CSV and trace checks.
         response = self._worker("probe", device.soc, folder)
         effective = response.get("effective_soc")
-        if not effective:
+        if not isinstance(effective, str) or not effective:
             return Probe(
                 reason=response.get("reason", "msKPP did not report a simulator SoC")
             )
         if effective.casefold() == device.soc.casefold():
             return Probe(modeled_soc=device.soc)
-        if projection_donor:
-            return Probe(reason=f"expected Ascend910B1 projection donor, msKPP selected {effective}")
         members = {name.casefold(): name for name in self.family_models}
         if (
             device.soc_family.casefold() == "ascend910b"
@@ -405,16 +398,6 @@ class MskppBackend:
         return json.loads((folder / "worker.json").read_text(encoding="utf-8"))
 
     def _scenario(self, device, point, folder, modeled_soc):
-        if self.install[1] == PROJECTION_DONOR_VERSION:
-            pipes = {"MTE2", "Vector", "MTE3"}
-            flag = point.op == "Sync" and point.path in {f"{a}->{b}" for a, b in permutations(pipes, 2)}
-            tile = point.op in {"Add", "Mul", "Relu", "GM->UB", "UB->GM"} and point == Primitive.tile(
-                point.op, "float32", "float32", point.elements, 32
-            )
-            if not (flag or tile):
-                raise ValueError(
-                    "msKPP 26.2.0 projection donor covers aligned FP32 Add, Mul, Relu, DMA and IO flag pairs"
-                )
         if point.op not in {"Sync", "Rendezvous"}:
             self._check_tile_constraints(device, point)
         response = self._worker(
@@ -703,6 +686,7 @@ def _publish_profile(
 
 SCENARIO_ERRORS = (
     ValueError,
+    OverflowError,
     OSError,
     TypeError,
     KeyError,
@@ -1188,7 +1172,9 @@ def _plan_calibration_points(args, device, overheads):
             from cost_model.projection import SOURCE
 
             if device.soc != SOURCE:
-                raise ValueError(f"projected campaign calibration requires --soc {SOURCE}")
+                raise ValueError(
+                    f"projected campaign calibration requires --soc {SOURCE}"
+                )
             device_id = SOURCE
     else:
         from cost_model.cli import read_handoff

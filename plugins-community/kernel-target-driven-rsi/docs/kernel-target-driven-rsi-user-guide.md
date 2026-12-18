@@ -88,7 +88,7 @@ python3 -m json.tool "$inputs/profile-info.json"
 profile="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["profile"])' "$inputs/profile-info.json")"
 ```
 
-Check `covered`, `total`, and `coverage_gaps` in the printed summary. Resolve missing timings for the baseline before starting the search. If you already have a compatible profile covering the plan, you can skip initialization and set `profile` to the absolute path of its existing `profile.json`.
+The initializer checks the installed msKPP API and validates each scenario's CSV and trace output. It accepts compatible releases and keeps separate caches for each version and build. Check `covered`, `total`, and `coverage_gaps` in the printed summary. Resolve missing timings for the baseline before starting the search. If you already have a compatible profile covering the plan, you can skip initialization and set `profile` to the absolute path of its existing `profile.json`.
 
 ## 4. Launch from your coding agent
 

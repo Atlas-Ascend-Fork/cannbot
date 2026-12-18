@@ -26,7 +26,7 @@ from cost_model.initialize import (
 )
 from cost_model.lowering import Action, Tile, lower
 from cost_model.mskpp_schema import read_isolated, read_rendezvous, read_sync_pair
-from cost_model.profile import SYNC_PATHS, Cost
+from cost_model.profile import SYNC_PATHS, Cost, digest, write_manifest
 from examples.fake_exp import FAKE_DEVICE, FakeMskpp, fake_overheads
 
 
@@ -352,6 +352,35 @@ class InitializerTests(TestCase):
             self.assertFalse(reused)
             with self.assertRaisesRegex(ValueError, "incompatible profile"):
                 cost_model.Profile.load(original)
+
+    def test_load_legacy_mskpp_formats_but_reject_unknown_schema(self):
+        key = point("Exp")
+        path, _ = initialize(self.cache, FAKE_DEVICE, [key], self.backend)
+        content = json.loads(path.read_text(encoding="utf-8"))["content"]
+        identity = content["identity"]
+        self.assertEqual(identity["csv_schema"], "mindstudio-kpp-isolated-v1")
+        identity.update(
+            csv_schema="mindstudio-kpp-26.1.0-isolated-v1",
+            sync_schema="mindstudio-kpp-26.1.0-flag-pair-v1",
+            rendezvous_schema="mindstudio-kpp-26.1.0-aiv-rendezvous-v1",
+        )
+        profile = cost_model.Profile.load(path)
+
+        def copy_bundle():
+            target = self.cache / digest(identity) / "profile.json"
+            shutil.copytree(path.parent, target.parent)
+            write_manifest(
+                target,
+                identity,
+                profile.records.values(),
+                modeled_soc=profile.modeled_soc,
+            )
+            return target
+
+        self.assertEqual(cost_model.Profile.load(copy_bundle()).lookup(key).ns, 19)
+        identity["sync_schema"] = "unknown"
+        with self.assertRaisesRegex(ValueError, "incompatible profile"):
+            cost_model.Profile.load(copy_bundle())
 
     def test_missing_tool_and_unsupported_scenario(self):
         absent = FakeMskpp(unavailable="no exact SoC backend")

@@ -6,7 +6,7 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 
-"""Built-in plan rules and the verified msKPP 26.1.0 subset."""
+"""Built-in plan rules and supported msKPP operation adapters."""
 
 from math import lcm
 import re

@@ -34,9 +34,17 @@ from .operations import (
 )
 
 SCHEMA = "cost-model-v1"
-CSV_SCHEMA = "mindstudio-kpp-26.1.0-isolated-v1"
-SYNC_SCHEMA = "mindstudio-kpp-26.1.0-flag-pair-v1"
-RENDEZVOUS_SCHEMA = "mindstudio-kpp-26.1.0-aiv-rendezvous-v1"
+CSV_SCHEMA = "mindstudio-kpp-isolated-v1"
+SYNC_SCHEMA = "mindstudio-kpp-flag-pair-v1"
+RENDEZVOUS_SCHEMA = "mindstudio-kpp-aiv-rendezvous-v1"
+
+# Older bundles named the same formats after the first tested simulator.
+# Validate their original identities without changing cache fingerprints.
+_LEGACY_SCHEMAS = (
+    "mindstudio-kpp-26.1.0-isolated-v1",
+    "mindstudio-kpp-26.1.0-flag-pair-v1",
+    "mindstudio-kpp-26.1.0-aiv-rendezvous-v1",
+)
 
 
 def _sync_paths():
@@ -644,17 +652,21 @@ class ResourceRate:
 
 
 def _accepts_profile_identity(identity, content):
-    if identity["schema"] != SCHEMA or identity["csv_schema"] != CSV_SCHEMA:
+    if identity["schema"] != SCHEMA:
         return False
-    if identity.get("sync_schema") not in (None, SYNC_SCHEMA) or identity.get(
-        "rendezvous_schema"
-    ) not in (None, RENDEZVOUS_SCHEMA):
+    schemas = (CSV_SCHEMA, SYNC_SCHEMA, RENDEZVOUS_SCHEMA)
+    if not any(
+        identity["csv_schema"] == csv
+        and identity.get("sync_schema") in (None, sync)
+        and identity.get("rendezvous_schema") in (None, rendezvous)
+        for csv, sync, rendezvous in (schemas, _LEGACY_SCHEMAS)
+    ):
         return False
     return not (content["unit"] != "ns" or digest(identity) != content["fingerprint"])
 
 
 def _interpolated_cost(points, right, key):
-    lo, hi = points[right - 1: right + 1]
+    lo, hi = points[right - 1], points[right]
     if lo.ns is not None and hi.ns is not None:
         fraction = (key.elements - lo.key.elements) / (
             hi.key.elements - lo.key.elements

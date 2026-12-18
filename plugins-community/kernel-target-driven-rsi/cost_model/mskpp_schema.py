@@ -6,7 +6,7 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 
-"""Strict reader for the isolated msKPP 26.1.0 CSV + trace contract."""
+"""Strict reader for the isolated msKPP CSV and trace formats."""
 
 from __future__ import annotations
 
@@ -78,13 +78,21 @@ def _has_valid_instruction_timing(duration, cycles, size, amount):
     return not (cycles <= 0 or int(size) != amount)
 
 
-def _verify_isolated_trace(directory, amount_col, name, tid, cycles, amount, duration):
+def _trace_events(directory):
     trace = json.loads((directory / RAW_NAMES[2]).read_text(encoding="utf-8"))
-    events = trace["traceEvents"]
-    if trace["displayTimeUnit"] != "ns" or any(
-        event.get("ph") not in {"M", "X"} for event in events
+    if not isinstance(trace, dict) or trace.get("displayTimeUnit") != "ns":
+        raise ValueError("unrecognized trace schema")
+    events = trace.get("traceEvents")
+    if not isinstance(events, list) or any(
+        not isinstance(event, dict) or event.get("ph") not in ("M", "X")
+        for event in events
     ):
         raise ValueError("unrecognized trace schema")
+    return events
+
+
+def _verify_isolated_trace(directory, amount_col, name, tid, cycles, amount, duration):
+    events = _trace_events(directory)
     data = [event for event in events if event["ph"] == "X"]
     if len(data) != 1:
         raise ValueError(
@@ -172,12 +180,7 @@ def read_sync_pair(
     if abs(total_us - cycles * cycle_us) > 0.000051:
         raise ValueError("flag scenario total is inconsistent with simulator clock")
 
-    trace = json.loads((directory / RAW_NAMES[2]).read_text(encoding="utf-8"))
-    events = trace["traceEvents"]
-    if trace["displayTimeUnit"] != "ns" or any(
-        event.get("ph") not in {"M", "X"} for event in events
-    ):
-        raise ValueError("unrecognized sync trace schema")
+    events = _trace_events(directory)
     data = [event for event in events if event["ph"] == "X"]
     detail = f"PIPE:{src[0]},TRIGGERPIPE:{dst[0]},FLAGID:0"
     actual = sorted(
@@ -213,12 +216,7 @@ def _has_valid_sync_timing(counters, cycle_us, total_us):
 
 
 def _rendezvous_trace_events(directory, key):
-    trace = json.loads((directory / RAW_NAMES[2]).read_text(encoding="utf-8"))
-    events = trace["traceEvents"]
-    if trace["displayTimeUnit"] != "ns" or any(
-        event.get("ph") not in {"M", "X"} for event in events
-    ):
-        raise ValueError("unrecognized rendezvous trace")
+    events = _trace_events(directory)
     cores = {
         event["pid"]: event["args"]["name"]
         for event in events

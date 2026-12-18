@@ -209,6 +209,14 @@ _OP_HANDLERS = {
 }
 
 
+def _check_chip_api(chip):
+    # Only require the shared API here. Missing operations should
+    # affect their own scenarios, not the rest of the profile.
+    for name in ("enable_metrics", "enable_trace"):
+        if not callable(getattr(chip, name, None)):
+            raise ValueError(f"msKPP Chip.{name} is unavailable")
+
+
 def main():
     mode, soc, expected_import, *params = sys.argv[1:]
     result = Path("worker.json")
@@ -222,6 +230,7 @@ def main():
         chip = mskpp.Chip(soc)
         effective = chip.chip_name
         if mode == "probe":
+            _check_chip_api(chip)
             result.write_text(
                 json.dumps({"effective_soc": effective}), encoding="utf-8"
             )
@@ -245,15 +254,10 @@ def main():
             if handler is None:
                 raise ValueError(f"no verified msKPP adapter for {key.op}")
             handler(mskpp, key)
-        result.write_text(
-            json.dumps(
-                {
-                    "output": Path(chip.output_dir).name,
-                    "cycle_us": arch.cal_duration(1),
-                }
-            ),
-            encoding="utf-8",
-        )
+        response = {"output": Path(chip.output_dir).name}
+        if key.op in {"Sync", "Rendezvous"}:
+            response["cycle_us"] = arch.cal_duration(1)
+        result.write_text(json.dumps(response), encoding="utf-8")
     except Exception as exc:
         result.write_text(
             json.dumps({"reason": f"{type(exc).__name__}: {exc}"}), encoding="utf-8"

@@ -9,9 +9,11 @@
 """Calibration must make bounded progress without changing measurement semantics."""
 
 from dataclasses import replace
+import json
 import os
 from pathlib import Path
 import subprocess
+from tempfile import TemporaryDirectory
 import threading
 import time
 
@@ -24,6 +26,103 @@ from examples.fake_exp import FAKE_DEVICE, FakeMskpp
 
 def key(n):
     return Primitive.tile("Exp", "float16", "float16", n, 32)
+
+
+# Exercise distribution discovery and the real subprocess boundary. This
+# simulator only supports Exp, with incompatible output for two tile sizes.
+_SIMULATOR = """
+from pathlib import Path
+from cost_model import Primitive
+from examples.fake_exp import FakeMskpp
+
+class Chip:
+    output_dir = Path("MSKPP")
+    def __init__(self, soc):
+        self.chip_name = soc
+    def __enter__(self):
+        self.output_dir.mkdir()
+    def __exit__(self, *args):
+        pass
+    def enable_metrics(self):
+        pass
+    def enable_trace(self):
+        pass
+
+def Tensor(space, dtype, shape, layout, **kwargs):
+    return shape[0]
+
+def vexp(x, out):
+    def run():
+        key = Primitive.tile("Exp", "float16", "float16", x, 32)
+        FakeMskpp().run(None, key, Chip.output_dir, None)
+        if x == 128:
+            (Chip.output_dir / "Instruction_statistic.csv").write_text("new_layout")
+        if x == 256:
+            (Chip.output_dir / "trace.json").write_text(
+                '{"displayTimeUnit":"ns","traceEvents":[null]}'
+            )
+    return run
+"""
+
+
+def simulator(site, version, implementation=_SIMULATOR):
+    package = site / "mskpp"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text(implementation, encoding="utf-8")
+    (package / "_C.py").write_text(
+        'class arch:\n    def get(): return "Ascend910B4"\n', encoding="utf-8"
+    )
+    metadata = site / f"mindstudio_kpp-{version}.dist-info"
+    metadata.mkdir()
+    (metadata / "METADATA").write_text(
+        f"Name: mindstudio-kpp\nVersion: {version}\n", encoding="utf-8"
+    )
+    return MskppBackend(site)
+
+
+@pytest.fixture
+def profile_cache():
+    # Keep both the profile and scenario hashes within Windows path limits.
+    with TemporaryDirectory() as cache:
+        yield Path(cache)
+
+
+def test_compatible_mskpp_releases_use_separate_profiles(profile_cache):
+    device = replace(FAKE_DEVICE, soc="Ascend910B4")
+    paths = set()
+    for version in ("26.1.0", "26.1.1", "26.2.0", "27.0.0"):
+        backend = simulator(profile_cache / version, version)
+        path, reused = initialize(profile_cache, device, [key(64)], backend)
+        assert not reused
+        assert Profile.load(path).lookup(key(64)).ns == 19
+        identity = json.loads(path.read_text(encoding="utf-8"))["content"]["identity"]
+        assert identity["profiler"]["version"] == version
+        assert path not in paths
+        paths.add(path)
+
+
+def test_incompatible_api_and_output_only_skip_affected_scenarios(profile_cache):
+    device = replace(FAKE_DEVICE, soc="Ascend910B4")
+    backend = simulator(profile_cache, "27.0.0")
+    add = Primitive.tile("Add", "float16", "float16", 64, 32)
+    points = [key(64), key(128), key(256), add]
+    path, _ = initialize(profile_cache, device, points, backend)
+    records = Profile.load(path).records
+    assert records[key(64)].ns == 19
+    for point, reason in (
+        (add, "vadd"),
+        (key(128), "unrecognized schema"),
+        (key(256), "unrecognized trace schema"),
+    ):
+        assert records[point].ns is None
+        assert reason in records[point].reason
+
+
+def test_incompatible_shared_api_is_reported_by_probe(tmp_path):
+    backend = simulator(tmp_path, "26.1.0", _SIMULATOR + "\nChip.enable_trace = None\n")
+    probe = backend.probe(FAKE_DEVICE, tmp_path)
+    assert probe.modeled_soc is None
+    assert "Chip.enable_trace" in probe.reason
 
 
 def test_parallel_calibration_is_isolated_and_preserves_costs(tmp_path):
