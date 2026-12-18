@@ -12,6 +12,8 @@ CANNBot 是 [CANN](https://hiascend.com/software/cann) 社区的 Infra 智能体
 
 ## ⚡ 快速开始
 
+安装器需要 Node.js 20 或更高版本。请先在当前终端运行 `node --version` 确认版本。npm 安装需要 `npx`，源码安装还需要 Git 和 Bash。
+
 ### npm 安装
 
 ```bash
