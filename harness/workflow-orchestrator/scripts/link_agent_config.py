@@ -28,6 +28,9 @@ CONFIG_ENTRIES = (
     ".trae",
     ".trae-cn",
     ".dsh",
+    ".pi",
+    ".hermes",
+    ".codeartsdoer",
     "AGENTS.md",
     "CLAUDE.md",
 )

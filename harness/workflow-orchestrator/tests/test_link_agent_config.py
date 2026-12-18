@@ -42,7 +42,8 @@ class LinkAgentConfigTest(unittest.TestCase):
     def test_links_installer_configuration_and_instructions(self):
         directories = (
             ".opencode", ".claude", ".codex", ".agents", ".traecli",
-            ".marscode", ".trae", ".trae-cn", ".dsh",
+            ".marscode", ".trae", ".trae-cn", ".dsh", ".pi", ".hermes",
+            ".codeartsdoer",
         )
         for name in directories:
             (self.start_dir / name).mkdir()
