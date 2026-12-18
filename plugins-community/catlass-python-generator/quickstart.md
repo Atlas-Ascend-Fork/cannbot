@@ -38,7 +38,7 @@ bash /path/to/cannbot/plugins-community/catlass-python-generator/init.sh \
 
 | 仓库 | 资源 |
 |---|---|
-| `https://gitcode.com/cann/cannbot-skills.git` | `community/ops/` 下 6 个 `catlass-python-*` Skill |
+| `https://gitcode.com/cann/cannbot-skills.git` | `community/ops/` 下 7 个 `catlass-python-*` Skill |
 | `https://gitcode.com/cann/cannbot-knowledge.git` | `knowledge/ops/catlass-dsl/` 下的知识卡 |
 
 ```text

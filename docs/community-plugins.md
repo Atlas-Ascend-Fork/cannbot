@@ -79,7 +79,7 @@ npx @cannbot-plugin/cannbot@latest install model-train-precision-diagnose \
 
 ## catlass-python-generator
 
-CATLASS Python DSL 算子开发工作流：设计 → 开发 → 全量测试与融合 → 优化 → 交付，由只读门禁 `gate.py` 按 `ITERATIONS.md` 中的真实执行记录逐阶段把关。6 个 Skill 由 cannbot-skills 仓 `community/ops/catlass-python-*` 维护，静态知识由 cannbot-knowledge 仓 `knowledge/ops/catlass-dsl/` 原位供给，项目经验写入 `.catlass-python/knowledge/learned/`。
+CATLASS Python DSL 算子开发工作流：设计 → 开发 → 全量测试与融合 → 优化 → 交付，由只读门禁 `gate.py` 按 `ITERATIONS.md` 中的真实执行记录逐阶段把关。7 个 Skill 由 cannbot-skills 仓 `community/ops/catlass-python-*` 维护，静态知识由 cannbot-knowledge 仓 `knowledge/ops/catlass-dsl/` 原位供给，项目经验写入 `.catlass-python/knowledge/learned/`。
 
 安装：
 

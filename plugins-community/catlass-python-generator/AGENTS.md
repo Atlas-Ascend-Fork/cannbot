@@ -78,8 +78,11 @@ CATLASS Python 静态知识来自 cannbot-knowledge 仓库的 `knowledge/ops/cat
 full test #3 → [benchmark] → finish`，每一步进入前必须运行对应门禁并通过：
 
 ```bash
-python3 skills/catlass-python-workflow/scripts/gate.py <design|develop|fulltest|merge|optimize|benchmark|finish> --workspace <项目根>
+python3 skills/catlass-python-workflow/scripts/gate.py <design|develop|fulltest|merge|optimize|benchmark|finish|qualityreview|status> --workspace <项目根>
 ```
+
+`qualityreview` 仅用于用户显式发起代码质量审查后的落账核验（不在主流程，`benchmark` /
+`finish` 不依赖它）；`status` 用于启动检查时定位最上游未通过项。
 
 - design：五件交付物齐备、definition/workload 合法、dev 子集总数 ≤40（用户用例 ≥30 条
   时为 30~40 条，不足 30 条时全选，无用户用例时按覆盖需要自定，不以下限 30 为目标）、
@@ -118,7 +121,7 @@ python3 skills/catlass-python-workflow/scripts/gate.py <design|develop|fulltest|
 - full test #1 及之后的所有阶段都不接受推迟；`design` 与 `finish` 永不豁免，`finish`
   见到任何 `deferred` 行即 FAIL。
 
-## 五条底线
+## 六条底线
 
 - **默认直通**：design 产物齐备并自检通过后直接进入 develop，不等待用户批准；
   只有用户要求先评审时才暂停展示。
