@@ -13,6 +13,8 @@ import { join, relative, resolve, sep } from 'node:path'
 import { WorkspaceModes } from '../plugin/backend/workspace-mode.ts'
 import { workspaceModeResponse, registerWorkspaceModes } from '../plugin/backend/workspace-mode-host.ts'
 import { ContentManager } from '../plugin/backend/content-manager.ts'
+import { installWorkflowContext } from '../plugin/backend/workflow-context.ts'
+import { NativeWorkflow } from '../plugin/backend/native-workflow.mjs'
 
 const ownedRoot = resolve('.acceptance-workspace-mode-tests')
 async function fixture(t) {
@@ -72,6 +74,75 @@ test('Windows rejects local workflow creation through legacy routes but still al
   assert.equal(response.status, 400); assert.equal((await response.json()).error, 'workflow-linux-only')
   assert.equal(f.initialized.length, 0)
   assert.equal((await f.modes.create(f.project, 'general')).pluginId, 'general')
+})
+
+test('prepared workflow nodes keep their phase prompt without reinstalling the parent workflow', async t => {
+  const f = await fixture(t)
+  const workspace = await f.modes.create(f.project, 'flow-a')
+  const parent = { id: 'parent' }
+  f.session(parent.id, workspace)
+  await f.modes.recordSession(workspace.workspaceId, parent.id)
+  const prepared = []
+  let preStep
+  const ctx = {
+    inject(keys, apply) { if (!keys.includes('settings')) apply(this) },
+    on(event, handler) { if (event === 'agent/pre-step') preStep = handler },
+    workingDirectory: { ensure: async agent => f.sessions.get(agent.id).cwd },
+    skills: { get: async name => ({ name, content: 'PM instructions', invocation: { userInvocable: true },
+      resourceBase: { kind: 'directory', path: f.project } }) },
+  }
+  installWorkflowContext(ctx, {}, {
+    async prepare(cwd) { prepared.push(cwd) },
+    getSource: () => ({ revision: 'fixed', catalog: { exposedSkills: [] } }),
+  }, f.modes)
+  const prompt = { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'phase' }] }
+  const stale = { role: 'user', source: { kind: 'cannbot-dsh-workflow' }, content: [] }
+  const signal = new AbortController().signal
+  const step = async id => {
+    const agent = { id, session: { header: f.sessions.get(id), deriveMessages: () => [] } }
+    const result = await preStep({ agent, signal }, async () => ({ kind: 'enter', messages: [stale, prompt] }))
+    return result.messages
+  }
+  const execution = new NativeWorkflow({ subagents: { async startActivation({ childId, request, ...spec }) {
+    // The child may enter its first step before startActivation returns.
+    assert.ok(childId)
+    assert.equal(spec.parent, request.parent)
+    assert.equal(spec.cwd, request.cwd)
+    assert.equal(spec.prompt, request.prompt)
+    f.session(childId, workspace, request.cwd).parentSession = parent.id
+    assert.equal(await f.modes.workflowForSession(childId), 'flow-a')
+    assert.deepEqual(await step(childId), [prompt])
+    assert.deepEqual(await step(childId), [prompt])
+    return { childId, result: Promise.resolve({ stopReason: 'completed' }), async dispose() {} }
+  } } }, f.modes)
+  t.after(() => execution.dispose())
+  const results = await Promise.all(['0.0', '0.1'].map(async taskId => {
+    const cwd = join(f.project, 'agents', taskId, 'execute')
+    await mkdir(cwd, { recursive: true })
+    const request = { workDir: f.project, role: 'architect', taskId, phase: 'execute' }
+    return execution.executeNode(parent, request, '', signal, async () => ({ cwd, prompt: 'phase' }), 'flow-a')
+  }))
+  assert.deepEqual(prepared, [])
+  assert.notEqual(results[0].childSessionId, results[1].childSessionId)
+  const child = results[0].childSessionId
+  f.session('ordinary', workspace, f.sessions.get(child).cwd).parentSession = parent.id
+  for (const id of [parent.id, 'ordinary', child]) assert.equal((await step(id))[1].source.name, 'flow-a')
+  assert.deepEqual(prepared, [workspace.path, f.sessions.get(child).cwd, f.sessions.get(child).cwd])
+})
+
+test('a prepared node binding is scoped to the activation and released even if startup fails', async t => {
+  const { modes, project, other } = await fixture(t)
+  let child
+  await assert.rejects(modes.withPreparedNode('parent', project, 'flow-a', async id => {
+    child = id
+    assert.ok(modes.isPreparedNode(id, 'parent', project, 'flow-a'))
+    assert.equal(modes.isPreparedNode('other', 'parent', project, 'flow-a'), false)
+    assert.equal(modes.isPreparedNode(id, 'other', project, 'flow-a'), false)
+    assert.equal(modes.isPreparedNode(id, 'parent', other, 'flow-a'), false)
+    assert.equal(modes.isPreparedNode(id, 'parent', project, 'flow-b'), false)
+    throw new Error('activation failed')
+  }), /activation failed/)
+  assert.equal(modes.isPreparedNode(child, 'parent', project, 'flow-a'), false)
 })
 
 test('workflow activation generations freeze history and native descendants across restart and switching back', async t => {

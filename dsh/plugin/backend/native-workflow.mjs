@@ -53,7 +53,13 @@ export async function prepareWorkflow(resources, options) {
 }
 
 export class NativeWorkflow {
-  constructor(ctx) { this.ctx = ctx; this.todos = new WorkflowTodos(ctx); this.runs = new Map(); this.closed = false }
+  constructor(ctx, modes) {
+    this.ctx = ctx
+    this.modes = modes
+    this.todos = new WorkflowTodos(ctx)
+    this.runs = new Map()
+    this.closed = false
+  }
 
   async start(parent, { runner, yaml, cwd, resources, prompt, workflow = '', goalId, prepareNode }) {
     if (this.closed) throw new Error('DSH workflow runner is stopping')
@@ -99,7 +105,7 @@ export class NativeWorkflow {
           run.error = String(error); controller.abort(); child.kill(); return
         }
         // Python's max_parallel controls admission. Independent nodes stay concurrent.
-        const job = this.executeNode(parent, request, resources, controller.signal, prepareNode)
+        const job = this.executeNode(parent, request, resources, controller.signal, prepareNode, workflow)
           .catch(error => ({ ok: false, error: String(error) }))
           .then(result => {
             if (!child.stdin.destroyed && !controller.signal.aborted) child.stdin.write(JSON.stringify({ id: request.id, ...result }) + '\n')
@@ -144,7 +150,7 @@ export class NativeWorkflow {
     poll()
   }
 
-  async executeNode(parent, request, resources, signal, prepareNode) {
+  async executeNode(parent, request, resources, signal, prepareNode, workflow) {
     if (typeof request.role !== 'string' || !/^[\w-]+$/.test(request.role)) throw new Error('Invalid workflow role')
     let cwd = request.workDir, prompt
     if (prepareNode) {
@@ -161,11 +167,20 @@ export class NativeWorkflow {
         + request.prompt
     }
     signal.throwIfAborted()
-    const activation = await this.ctx.subagents.startActivation({
-      provider: 'spawn', delivery: 'caller', signal,
+    const task = { parent, cwd, prompt: [{ type: 'text', text: prompt }] }
+    const activate = childId => this.activateNode({
+      provider: 'spawn', delivery: 'caller', signal, childId,
       label: `CANNBot ${request.taskId} · ${request.phase}`,
-      request: { parent, cwd, prompt: [{ type: 'text', text: prompt }] },
+      // DSH 0.2.2-rc.1 reads request, while rc.5 reads the same fields on the activation.
+      request: task, ...task,
     })
+    if (prepareNode && this.modes) return this.modes.withPreparedNode(parent.id, cwd, workflow, activate)
+    return activate()
+  }
+
+  async activateNode(spec) {
+    const { signal } = spec
+    const activation = await this.ctx.subagents.startActivation(spec)
     const cancel = () => { void activation.dispose().catch(() => {}) }
     signal.addEventListener('abort', cancel, { once: true })
     if (signal.aborted) cancel()

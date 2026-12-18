@@ -16,7 +16,7 @@ import { PmProgress } from './pm-progress.mjs'
 /** Register generic Python workflow scheduling tools when DSH's native loop is available. */
 export function installNativeWorkflowTools(ctx, content, modes) {
   ctx.inject(['tools', 'subagents', 'workingDirectory', 'sessionProjections', 'sessions', 'sessionQuery'], scoped => {
-    const execution = new NativeWorkflow(scoped)
+    const execution = new NativeWorkflow(scoped, modes)
     const progress = new PmProgress(scoped)
     let goals
     scoped.on('dispose', () => execution.dispose())

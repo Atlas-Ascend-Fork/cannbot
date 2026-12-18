@@ -65,6 +65,7 @@ export class WorkspaceModes {
   readonly root: string
   private readonly dependencies: WorkspaceModeDependencies
   private readonly held = new AsyncLocalStorage<{ key: string; pluginId: string }>()
+  private readonly preparedNodes = new Map<string, { parentSession: string; cwd: string; pluginId: string }>()
   constructor(root: string, dependencies: WorkspaceModeDependencies) {
     this.root = resolve(root); this.dependencies = dependencies
   }
@@ -337,6 +338,17 @@ export class WorkspaceModes {
         await this.dependencies.unpinSession(request.sessionId); break
     }
     return { ok: true }
+  }
+  /** Reserve the child before DSH can run its first step. A phase binding lasts only for this activation. */
+  async withPreparedNode<T>(parentSession: string, cwd: string, pluginId: string, activate: (childId: string) => Promise<T>): Promise<T> {
+    const childId = randomUUID()
+    this.preparedNodes.set(childId, { parentSession, cwd, pluginId })
+    try { return await activate(childId) }
+    finally { this.preparedNodes.delete(childId) }
+  }
+  isPreparedNode(sessionId: string, parentSession: string, cwd: string, pluginId: string): boolean {
+    const node = this.preparedNodes.get(sessionId)
+    return !!node && node.parentSession === parentSession && node.pluginId === pluginId && samePath(node.cwd, cwd)
   }
   /** A persisted CANNBot session cannot switch its workflow through legacy settings. */
   async workflowForSession(sessionId: string, requested?: string): Promise<string | undefined> {

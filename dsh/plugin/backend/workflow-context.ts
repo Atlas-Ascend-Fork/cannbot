@@ -59,6 +59,10 @@ export function installWorkflowContext(ctx: Context, config: Config, content?: C
       if (!id) return { ...decision, messages }
       const cwd = await scoped.workingDirectory.ensure(agent, signal)
       await modes?.assertSessionWorkflow(agent.id, cwd, id)
+      // The adapter already supplied the node's prompt and phase Skills. Keep the
+      // inherited workflow checks above, but never install the PM entry into its directory.
+      const parent = agent.session?.header?.parentSession
+      if (parent && modes?.isPreparedNode(agent.id, parent, cwd, id)) return { ...decision, messages }
       if (!content && !WORKFLOWS.some(item => item.id === id)) throw new Error('Workflow is unavailable')
       let skill: Awaited<ReturnType<Context['skills']['get']>>
       for (let attempt = 0; attempt < 3; attempt++) {
