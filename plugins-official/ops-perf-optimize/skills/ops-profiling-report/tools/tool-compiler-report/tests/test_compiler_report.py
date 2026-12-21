@@ -345,7 +345,7 @@ def cited_diagnostic(tmp_path):
     sample = tmp_path / "c1-trace.json"
     sample.write_text('{"events":[{"pc":"0x120"}]}')
     return {
-        "schema_version": 2,
+        "schema_version": 3,
         "status": "diagnostic_valid",
         "provider": "compiler-report",
         "evidence": [receipt(p) for p in (raw, log, sample)],
@@ -356,8 +356,7 @@ def cited_diagnostic(tmp_path):
         "recommendations": [
             {
                 "case_ids": ["c1"],
-                "route": "sampled",
-                "route_citation": "pc",
+                "route": "compiled_only",
                 "location": "target（函数级）",
                 "citations": ["spill", "pc"],
                 "action": "核对热点指令。",
@@ -390,7 +389,7 @@ def test_checked_handoff_and_parent_render_the_same_actions(
             action["verify"],
             action["gap"],
             action["location"],
-            "位置粒度未注明",
+            "仅有编译记录",
             "c1",
             "/events/0/pc",
             "vec.jsonl#L2",
@@ -439,8 +438,8 @@ def test_wrong_citation_fails_even_with_correct_file_hashes(
 
 def test_sampled_claim_needs_device_evidence(cited_diagnostic):
     action = cited_diagnostic["recommendations"][0]
-    action["route_citation"] = "spill"
-    with pytest.raises(ValueError, match="device_sample"):
+    action.update(route="pc_sampled", route_citation="spill")
+    with pytest.raises(ValueError, match="device_pc"):
         diagnostic.validate_citations(cited_diagnostic)
     action.update(case_ids=["c1", "c2"], route_citation="pc")
     with pytest.raises(ValueError, match="each case"):
@@ -487,7 +486,9 @@ def scoped_diagnostic(tmp_path, cited_diagnostic):
         },
     )
     diagnosis["recommendations"][0].update(
-        route="pc_sampled", citations=["spill", "pc", "insn", "base"]
+        route="pc_sampled",
+        route_citation="pc",
+        citations=["spill", "pc", "insn", "base"],
     )
     return diagnosis
 
@@ -530,7 +531,7 @@ def test_scoped_routes_bind_the_actual_sample(
     action["case_ids"] = ["c2"]
     rejected("another case")
     action.update(case_ids=["c1"], route="sampled")
-    rejected("distinguish")
+    rejected("execution route")
 
 
 @pytest.mark.parametrize(
@@ -557,20 +558,11 @@ def test_fault_log_uses_the_complete_current_pc(
             diagnostic.validate_citations(scoped_diagnostic)
 
 
-def test_archived_v2_markdown_still_verifies_with_a_conservative_new_summary(
-    tmp_path, cited_diagnostic, context_file
-):
-    child = tmp_path / "compiler.json"
-    child.write_text(json.dumps(cited_diagnostic))
-    md = render(child, context_file).stdout
-    child.with_suffix(".md").write_text(
-        md.replace("旧报告的设备采样，位置粒度未注明", "板上采样命中")
-    )
-    result = profile_report.consolidate(
-        [child], tmp_path / "merged", context=context_file
-    )
-    assert result["children"][0]["readable_report"] == receipt(child.with_suffix(".md"))
-    assert "位置粒度未注明" in (tmp_path / "merged/性能分析报告.md").read_text()
+@pytest.mark.parametrize("version", [None, 1, 2])
+def test_reject_archived_reports(cited_diagnostic, version):
+    cited_diagnostic["schema_version"] = version
+    with pytest.raises(ValueError, match="unsupported compiler diagnostic schema"):
+        diagnostic.validate_citations(cited_diagnostic)
 
 
 def register_fault_citations(diagnosis, audit, bound):

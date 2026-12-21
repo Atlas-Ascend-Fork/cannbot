@@ -118,12 +118,12 @@ def _add_mark_args(mark: argparse.ArgumentParser) -> None:
     mark.add_argument(
         "--performance-summary",
         type=Path,
-        help="selected implementation vs round baseline effect-summary.json",
+        help="measured candidate vs original baseline effect-summary.json",
     )
     mark.add_argument(
         "--cumulative-performance-summary",
         type=Path,
-        help="same selected performance vs original baseline effect-summary.json",
+        help="optional second reference when the first is incremental",
     )
     mark.add_argument(
         "--selected-candidate",
@@ -168,7 +168,6 @@ def _add_structural_args(sdir: argparse.ArgumentParser) -> None:
 def _add_run_commands(sub, handlers):
     start = _command(sub, "start", "start or resume a run", handlers["start"])
     start.add_argument("--manifest", type=Path, required=True)
-    start.add_argument("--workflow-version")
     sync = _command(
         sub,
         "sync-manifest",
@@ -197,6 +196,11 @@ def _add_control_commands(sub, handlers):
     group.add_argument("--awaiting", action="store_true")
     group.add_argument("--decision")
     decision.add_argument("--question")
+    decision.add_argument(
+        "--performance-standard",
+        type=json.loads,
+        help="partial performance settings as JSON",
+    )
     decision.add_argument("--safe-restore-point")
     _add_structural_args(
         _command(
@@ -205,17 +209,6 @@ def _add_control_commands(sub, handlers):
             "record a structural direction tracked across rounds",
             handlers["structural_direction"],
         )
-    )
-    migrate = _command(
-        sub, "migrate-workflow", "record workflow impact audit", handlers["migrate"]
-    )
-    migrate.add_argument("--audit", type=Path, required=True)
-    migrate.add_argument("--workflow-version", required=True)
-    migrate.add_argument("--invalidate-stage", action="append")
-    migrate.add_argument(
-        "--adopt-schedule-policy",
-        action="store_true",
-        help="explicitly adopt an already frozen policy into a pre-analysis legacy state",
     )
 
 
@@ -236,7 +229,7 @@ def _add_search_commands(sub, handlers):
     frontier.add_argument(
         "--no-go",
         action="store_true",
-        help="audit measured values and evidenced exclusions; exit 2 if incomplete",
+        help="report measured and untested axis values without selecting or blocking",
     )
     replan = _command(
         sub,
@@ -347,7 +340,7 @@ def _checked_performance_summary(path):
         for field, value in expected.items()
     ):
         raise ValueError(
-            f"{path}: effect summary differs from source performance or jitter policy"
+            f"{path}: effect summary differs from source performance or review"
         )
     artifacts = [str(path), str(baseline), str(candidate)] + summary_dependency_paths(
         summary
@@ -359,23 +352,29 @@ def prepare_performance(args: argparse.Namespace) -> tuple[dict[str, str], list[
     """Validate existing effect artifacts without collecting performance again."""
     required = (
         args.performance_summary,
-        args.cumulative_performance_summary,
         args.selected_candidate,
     )
     if not all(required):
         raise ValueError(
             "performance checkpoint requires --performance-summary, "
-            "--cumulative-performance-summary and --selected-candidate"
+            "and --selected-candidate"
         )
     references = {
         "round_summary": str(args.performance_summary.resolve()),
-        "cumulative_summary": str(args.cumulative_performance_summary.resolve()),
+        "cumulative_summary": str(
+            (args.cumulative_performance_summary or args.performance_summary).resolve()
+        ),
         "selected_candidate": args.selected_candidate,
         "scope": args.performance_scope,
     }
     artifacts: list[str] = []
     summaries = []
     for key in ("round_summary", "cumulative_summary"):
+        if (
+            summaries
+            and references["round_summary"] == references["cumulative_summary"]
+        ):
+            return references, artifacts
         reference = references.get(key)
         if reference is None:
             raise ValueError(f"missing performance reference: {key}")
@@ -387,11 +386,5 @@ def prepare_performance(args: argparse.Namespace) -> tuple[dict[str, str], list[
     if current["candidate_path"] != cumulative["candidate_path"]:
         raise ValueError(
             "round and cumulative summaries must reference the same selected performance"
-        )
-    if [case["case_id"] for case in current["cases"]] != [
-        case["case_id"] for case in cumulative["cases"]
-    ]:
-        raise ValueError(
-            "round and cumulative summaries must cover the same ordered cases"
         )
     return references, artifacts

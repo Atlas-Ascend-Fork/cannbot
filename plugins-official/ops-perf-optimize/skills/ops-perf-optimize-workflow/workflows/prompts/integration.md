@@ -14,19 +14,19 @@ BACKEND: <ascendc|cannbot_dsl; frozen request/manifest value>
 DSL_REPO_ROOT: <frozen dsl.repo_root for DSL, otherwise absent>
 DSL_ENTRYPOINT: <frozen dsl.entrypoint for DSL, otherwise absent>
 DSL_EXECUTION_MODE: <jit|aot for DSL, otherwise absent>
-SCHEDULE_POLICY: <frozen manifest.configuration.schedule_policy, or absent for legacy>
+SCHEDULE_POLICY: <frozen manifest.configuration.schedule_policy, omit when disabled>
 CODE_REVIEW_SKILL: <frozen manifest.configuration.code_review_skill, or absent>
-EXPERIENCE_POLICY: <frozen manifest.configuration.experience_policy; disabled skips knowledge reflux, absent preserves legacy>
+EXPERIENCE_POLICY: <frozen manifest.configuration.experience_policy; disabled skips knowledge reflux>
 TUNING_MODE: <standard|generalization>
 TARGET_SOCS: <exact list from RUN_MANIFEST>
 ROUND: absent
-CODE_DIR: <original project absolute path, restricted to frozen integration scope>
+CODE_DIR: <registered delivery code_dir from manifest.inputs.workspace for copy or isolated, original project for worktree>
 INPUT_ARTIFACTS:
   <final tag commit identity and full final validation reports (both backends)>
-  <when knowledge reflux is enabled: confirmed source run roots and all rounds' analysis.md, implementation contracts, selection.json and round/cumulative effects; include early retained improvements, diagnostic rounds and explicit missing/unfinished entries>
-  <actual adopted-card records, including each round's knowledge-decision.json, for closeout usage ratings>
+  <when knowledge reflux is enabled: confirmed source run roots and all rounds' analysis.md, implementation contracts, selection.json and actual effect summaries; include early retained improvements, diagnostic rounds and explicit missing/unfinished entries>
+  <when knowledge reflux is enabled: actual adopted-card records, including each round's knowledge-decision.json, for closeout usage ratings>
   <functional-full inventory, performance-full inventory and performance-targets.json>
-  <workspace-manifest.json (ascendc) or extraction mapping (dsl) and source-compatibility.md>
+  <workspace-manifest.json and source-compatibility.md>
   <final candidate frozen source-isolation scope/gate>
   <final model/runtime schedule contracts, checks and conformance evidence when policy enabled>
   <optimized-involved-cases.csv and ratio evidence when applicable>
@@ -37,19 +37,20 @@ OUTPUT_ARTIFACTS:
   <integration-safety-scope.json and source-isolation-integration.json, frozen before merge on the concurrent-change path>
   <integration-safety-gate.json and source/build/loaded-binary evidence>
   <before/after functional and performance full-inventory precision and profiling evidence on the concurrent-change path; expected-error rows have before/after semantic results rather than kernel time>
-  <postprocess-performance-SoC.json for the run's target SoC>
+  <postprocess-performance-SoC.json for each target SoC>
+  <geir-regression.json when collections.geir_full exists>
   <actual integrated-root schedule runtime conformance gate with integration identity/full-scope postprocess chain when policy enabled>
-  <regression-routing.md and guard/legacy boundary verification>
+  <only if routing changed: regression-routing.md and guard/legacy boundary verification>
   <when CODE_REVIEW_SKILL is enabled: $OUTPUT_DIR/integration/code-review.md>
   <VERIFY_REPORT.md and final integrated source identity>
 ACCEPTANCE:
-  <original invocation preserved; public API/constraints/dtypes have zero diff; safety gates pass; no edits to non-target chip-family implementations/dependencies; fast-forward path proves tree/blob identity, rebuild artifact SHA equality and full L0 smoke pass with an evidence-reuse list; both full inventories pass strict/conditional precision and the integration gate on the run's target SoC; when frozen GEIR cases exist, the four-combination GEIR regression passes after atc kernel-cache invalidation; regressed predicates execute original code and the final routed binary has been fully revalidated; no-op requires original-identity full coverage evidence>
+  <original invocation preserved; public API/constraints/dtypes have zero diff; safety gates pass; no edits to non-target chip-family implementations/dependencies; fast-forward path proves tree/blob identity, rebuild artifact SHA equality and full L0 smoke pass with an evidence-reuse list; both full inventories pass strict/conditional precision and the integration gate on the run's target SoC; when frozen GEIR cases exist, the four-combination GEIR regression passes after atc kernel-cache invalidation; if routing changes, verify the selected paths and revalidate the integrated binary; no-op requires original-identity full coverage evidence>
 CONDITIONAL_SKILLS:
   <when CODE_REVIEW_SKILL is enabled: its frozen name and absolute path to the installed SKILL.md (skill_base = its parent directory)>
   <ascendc-mc2-best-practice for confirmed MC²/multi-rank input; CANN-Bench only when requested>
 ```
 
-AscendC 按 `ops-perf-postprocess` 的执行参考与合并交付协议 `references/merge-protocol.md` 执行（先 `git_workspace.py merge-check` 判定 fast-forward 等价/并发变更条件分路）。
+普通 Git 工作树按 `ops-perf-postprocess` 的 `references/merge-protocol.md` 执行，合并后用 `git_workspace.py merge-check` 核实等价性。
 
 知识回流的逐轮追溯、方法与 case 效果对应、通用命名和检索交接按 `ops-perf-postprocess` 的「知识回流」步骤执行，复用上列阶段产物；选择关闭时在 `VERIFY_REPORT.md` 记录，其他验收照常。
 

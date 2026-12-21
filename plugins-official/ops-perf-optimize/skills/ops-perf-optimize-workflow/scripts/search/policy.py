@@ -17,7 +17,6 @@ owns all writes. This module neither runs experiments nor changes stopping goals
 from __future__ import annotations
 
 import copy
-import csv
 import hashlib
 import json
 import math
@@ -25,11 +24,16 @@ import re
 import statistics
 from pathlib import Path
 
-from performance_effect_evidence import policy as effect_policy
-from summarize_performance_effects import recompute_summary, summary_dependency_paths
+from git_tree import commit_identity as source_identity
+from summarize_performance_effects import (
+    effective_standard,
+    evaluate,
+    recompute_summary,
+    summary_dependency_paths,
+    uses_original_baseline,
+)
 from validate_schedule_contract import (
     ref,
-    source_identity,
     verify_ref as verify_file_ref,
 )
 
@@ -167,11 +171,11 @@ def checked_refs(values, label):
     return dependencies
 
 
-def checked_case_bucket(record, label, *, legacy_null=False):
+def checked_case_bucket(record, label, *, allow_null=False):
     if "case_bucket" not in record:
         return None
     value = record["case_bucket"]
-    if legacy_null and value is None:
+    if allow_null and value is None:
         return None
     require(
         isinstance(value, str) and value.strip(),
@@ -258,6 +262,18 @@ def checked_space(reference, dependencies):
     return load_space(reference["path"], dependencies=dependencies)[0]
 
 
+def _hard_lower_bound(frontier, node):
+    """A model estimate cannot exclude a candidate from measurement."""
+    lower = node.get("lower_bound_us")
+    l0 = (frontier.get("prefilter") or {}).get("l0") or {}
+    if l0.get("mode") == "evidence" and any(
+        item.get("scheme_id") == node["scheme_id"] and item.get("bound_us") == lower
+        for item in l0.get("candidates", [])
+    ):
+        return None
+    return lower
+
+
 def validate_frontier(frontier, contract=None, manifest=None, accepted=()):
     """Validate a candidate frontier and its binding to the frozen contract."""
     require(isinstance(frontier, dict), "frontier must be an object")
@@ -314,13 +330,8 @@ def validate_frontier(frontier, contract=None, manifest=None, accepted=()):
     nodes = frontier.get("nodes")
     require(isinstance(nodes, list) and nodes, "frontier needs candidate nodes")
     dependencies = []
-    minimum = math.ceil(n / p_pass)
     if "candidate_space" in frontier:
         checked_space(frontier["candidate_space"], dependencies)
-    require(
-        len(nodes) >= minimum,
-        f"frontier needs at least {minimum} generated candidates",
-    )
     prefilter = frontier.get("prefilter")
     require(isinstance(prefilter, dict), "frontier needs a prefilter record")
     l0 = prefilter.get("l0")
@@ -451,26 +462,13 @@ def validate_frontier(frontier, contract=None, manifest=None, accepted=()):
                 f"{scheme}: factors must map names to scalar levels",
             )
     _ensure_acyclic(nodes)
-    require(
-        any(node.get("explore_tag") == "open" for node in nodes),
-        "frontier needs at least one open exploration node",
-    )
-    require(
-        len({node["optimization_type"] for node in nodes}) >= 2,
-        "frontier needs at least two optimization types",
-    )
-    if len(nodes) >= 3:
-        require(
-            len({node["level"] for node in nodes}) >= 2,
-            "frontier needs at least two decision levels",
-        )
     remaining = _selectable_nodes(nodes)
     require(
         len(remaining) >= n,
         f"frontier needs at least {n} candidates after pruning",
     )
     for node in remaining:
-        lower = node.get("lower_bound_us")
+        lower = _hard_lower_bound(frontier, node)
         if lower is not None and lower >= best * (1.0 + epsilon):
             raise ValueError(
                 f"search: {node['scheme_id']} has an optimistic lower bound that "
@@ -560,7 +558,7 @@ def prune(frontier, best_total_us=None, epsilon=None):
         if not node.get("trigger"):
             reason = "no_trigger"
         else:
-            lower = node.get("lower_bound_us")
+            lower = _hard_lower_bound(frontier, node)
             if lower is not None and float(lower) >= best * (1.0 + eps):
                 reason = "lower_bound"
             elif gain_range(node.get("expected_gain_range"))[1] <= eps:
@@ -594,7 +592,7 @@ def _observation_matches_node(observation, node):
     A bucketed observation (trial run only on a shape regime / case cluster)
     counts exclusively against nodes declaring the same ``case_bucket``;
     an unbucketed observation was run on the whole tuning set and keeps the
-    legacy all-case semantics. A bucket-local failure therefore cannot
+    all-case semantics. A bucket-local failure therefore cannot
     globally poison the same mechanism for other shape regimes.
     """
     mechanism = observation.get("mechanism_id") or observation.get("mechanism")
@@ -646,10 +644,12 @@ def utility(node, observations=(), *, total_nodes=None, max_cost=None, weights=N
 
 
 def _selectable_nodes(nodes):
-    return [
-        node for node in nodes
-        if node.get("status") not in ("pruned", "rejected", "failed", "no_go") and not node.get("prune_reason")
-    ]
+    excluded = {"pruned", "rejected", "failed", "no_go"}
+    selectable = []
+    for node in nodes:
+        if node.get("status") not in excluded and not node.get("prune_reason"):
+            selectable.append(node)
+    return selectable
 
 
 def rank(frontier, observations=(), *, weights=None):
@@ -801,6 +801,10 @@ def mcts_rank(
                 candidates,
                 key=lambda sid: (uct(sid, parent_visits), utilities[sid]),
             )
+            # A recorded list may describe cyclic dependencies. Stop this
+            # optional ranking instead of looping while rendering the report.
+            if current in path:
+                raise ValueError("cyclic dependency in MCTS ranking")
             path.append(current)
             if visits[current] == 0:
                 break
@@ -1167,14 +1171,16 @@ def backprop(frontier, observation):
     if result_data.get("retry_condition"):
         node["retry_condition"] = result_data["retry_condition"]
     evidence = result_data.get("evidence", [])
-    node["evidence"] = list(node.get("evidence", []))
+    node["evidence"] = (
+        list(node["evidence"]) if isinstance(node.get("evidence"), list) else []
+    )
     for item in evidence:
         if item not in node["evidence"]:
             node["evidence"].append(item)
     node["children"] = [
         item["scheme_id"]
         for item in result.get("nodes", [])
-        if scheme in item.get("depends_on", [])
+        if isinstance(item.get("depends_on"), list) and scheme in item["depends_on"]
     ]
     return result
 
@@ -1186,8 +1192,8 @@ def observed_frontier(frontier, observations=()):
     return result
 
 
-def validate_observation(result, frontier):
-    """Require the statistical evidence promised by the frontier contract."""
+def validate_observation(result):
+    """Check explicitly supplied statistical evidence against its measurement."""
     require(
         result.get("outcome") == "measured", "observation extension needs measurement"
     )
@@ -1202,16 +1208,15 @@ def validate_observation(result, frontier):
     )
     for sample in samples:
         _finite_number(sample, "score_distribution sample", positive=True)
-    case_medians = (
-        isinstance(distribution, dict)
-        and distribution.get("unit") == "case_median_ratio"
+    case_ratios = (
+        isinstance(distribution, dict) and distribution.get("unit") == "case_ratio"
     )
-    if case_medians:
+    if case_ratios:
         identifiers = distribution.get("case_ids", [])
         require(
             len(identifiers) == len(samples)
             and len(set(identifiers)) == len(identifiers),
-            "case median ratios need unique case IDs",
+            "case ratios need unique case IDs",
         )
         source = distribution.get("effect_summary")
         require(
@@ -1222,19 +1227,26 @@ def validate_observation(result, frontier):
         summary = load(source["path"])
         require(
             recompute_summary(summary) == summary,
-            "case median summary is stale or altered",
+            "case summary is stale or altered",
         )
         require(
-            identifiers == [c["case_id"] for c in summary["cases"]]
+            distribution.get("statistic") == summary["standard"]["statistic"]
+            and distribution.get("metric") == "candidate_over_reference"
+            and identifiers == [c["case_id"] for c in summary["cases"]]
             and samples
             == [
                 c["candidate_total_us"] / c["baseline_total_us"]
                 for c in summary["cases"]
             ],
-            "case median ratios differ from effect summary",
+            "case ratios differ from effect summary",
         )
-    # A case's median is not a repeat. Do not invent a CI across case medians.
-    if not case_medians or result.get("confidence_interval") is not None:
+    # A case's median is not a repeat. Do not invent a CI across cases.
+    if case_ratios:
+        require(
+            result.get("confidence_interval") is None,
+            "case ratios are not repeated samples",
+        )
+    else:
         interval = result.get("confidence_interval")
         require(
             isinstance(interval, dict)
@@ -1298,18 +1310,18 @@ def reanchor_targets(summary, source, *, ratio=0.95):
     }
 
 
-def case_ids(path):
-    with Path(path).open(encoding="utf-8-sig", newline="") as stream:
-        rows = list(csv.DictReader(stream))
-    ids = []
-    for index, row in enumerate(rows):
-        # 与 prepare_case_sets.case_id 的 ID 解析对齐：无 ID 列时回退到
-        # 位置编号 row-{index+2}（表头占第 1 行的 Excel 行号口径）。
-        value = next(
-            (row[k] for k in ("case_id", "id", "case", "name") if row.get(k)),
+def case_ids(path, manifest=None):
+    from prepare_case_sets import case_id, read_csv
+
+    _, rows = read_csv(Path(path))
+    inventory = None
+    if manifest:
+        collections = manifest.get("collections", {}).values()
+        inventory = next(
+            (item for item in collections if item and item.get("path") == str(path)),
             None,
         )
-        ids.append(value if value else f"row-{index + 2}")
+    ids = [case_id(row, index, inventory) for index, row in enumerate(rows)]
     require(
         ids and all(ids) and len(ids) == len(set(ids)), "workload needs unique case IDs"
     )
@@ -1326,7 +1338,7 @@ def validate_workload(contract, manifest, ids, dependencies):
     inventory = manifest.get("collections", {}).get(key, {})
     frozen = {k: inventory[k] for k in ("path", "sha256") if k in inventory}
     verify_ref(frozen, dependencies)
-    frozen_ids = case_ids(frozen["path"])
+    frozen_ids = case_ids(frozen["path"], manifest)
     require(set(ids) <= set(frozen_ids), "workload escapes frozen inventory")
     if key == "performance_tuning":
         require(ids == frozen_ids, "standard workload differs from frozen tuning set")
@@ -1342,28 +1354,12 @@ def validate_workload(contract, manifest, ids, dependencies):
 
 def validate_parent(search, baseline):
     parent = search.get("parent")
-    # Git-native form (AscendC worktree flow): the parent implementation is the
-    # frozen baseline revision; conformance enforces commit/tree equality there.
-    if is_git_identity(parent):
-        require(
-            all(
-                re.fullmatch(r"[0-9a-f]{40}", parent[name])
-                for name in ("commit", "tree")
-            ),
-            "invalid git parent identity",
-        )
-        require(
-            baseline is None,
-            "git parent identity cannot be checked against a directory baseline",
-        )
-        return
     require(
-        isinstance(parent, dict) and set(parent) == {"path", "sha256"},
-        "missing parent source identity",
-    )
-    require(
-        source_identity(Path(parent["path"])) == parent,
-        "parent source identity changed",
+        is_git_identity(parent)
+        and all(
+            re.fullmatch(r"[0-9a-f]{40}", parent[name]) for name in ("commit", "tree")
+        ),
+        "invalid git parent identity",
     )
     if baseline is not None:
         require(
@@ -1382,11 +1378,8 @@ def validate_contract(contract, manifest=None, baseline=None):
     require(isinstance(search, dict), "contract.search must be an object")
     checked_case_bucket(search, "search.case_bucket")
     require(search.get("kind") in ("architecture", "local"), "invalid decision kind")
-    for name in ("mechanism", "mechanism_check"):
-        require(
-            isinstance(search.get(name), str) and search[name].strip(),
-            f"missing {name}",
-        )
+    mechanism = search.get("mechanism")
+    require(isinstance(mechanism, str) and mechanism.strip(), "missing mechanism")
     scheme = contract.get("scheme_id")
     require(
         isinstance(scheme, str) and re.fullmatch(r"[A-Za-z0-9_-]+", scheme),
@@ -1429,21 +1422,36 @@ def validate_contract(contract, manifest=None, baseline=None):
             "search.candidate_bindings must be an object",
         )
     validate_parent(search, baseline)
-    dependencies = checked_refs(search.get("trigger"), "trigger")
+    triggers = search.get("trigger")
+    request = (manifest or {}).get("request", {})
+    if (
+        request.get("path")
+        and is_git_identity(search["parent"])
+        and isinstance(triggers, list)
+    ):
+        from git_tree import pin_workspace_refs
+
+        # Re-verify a source trigger from the design's parent revision rather
+        # than later edits to the live checkout used for implementation.
+        triggers = pin_workspace_refs(
+            triggers, Path(request["path"]).parent, manifest, search["parent"]
+        )
+    dependencies = checked_refs(triggers, "trigger")
     if "candidate_evidence" in search:
         dependencies.extend(
             checked_refs(search["candidate_evidence"], "candidate_evidence")
         )
-    for name in ("workload", "baseline_performance"):
-        verify_ref(search.get(name), dependencies)
-    ids = case_ids(search["workload"]["path"])
+    verify_ref(search.get("workload"), dependencies)
+    ids = case_ids(search["workload"]["path"], manifest)
     require(
         contract.get("case_ids") == ids, "contract cases must match ordered workload"
     )
-    require(
-        case_ids(search["baseline_performance"]["path"]) == ids,
-        "baseline performance coverage differs",
-    )
+    if not uses_original_baseline(manifest) or "baseline_performance" in search:
+        verify_ref(search.get("baseline_performance"), dependencies)
+        require(
+            case_ids(search["baseline_performance"]["path"]) == ids,
+            "baseline performance coverage differs",
+        )
     if manifest is not None:
         validate_workload(contract, manifest, ids, dependencies)
     retry = search.get("retry")
@@ -1467,13 +1475,117 @@ def contracts(paths):
     return found
 
 
-def frontiers(paths):
-    found = []
-    for raw_path in paths:
-        path = Path(raw_path)
-        if path.suffix == ".json" and path.name.startswith("candidate-frontier-"):
-            found.append((path, load(path)))
-    return found
+def _candidate_notes(path):
+    """Keep the attachment even when it has no machine-readable content."""
+    try:
+        return load(path)
+    except (OSError, ValueError):
+        return {}
+
+
+def read_frontier(path, round_name):
+    """Read candidate notes for display. The checkpoint owns the round."""
+    data = _candidate_notes(path)
+    nodes = data.get("nodes")
+    data["round"] = round_name
+    data["nodes"] = []
+    for node in nodes if isinstance(nodes, list) else []:
+        scheme = node.get("scheme_id") if isinstance(node, dict) else None
+        if isinstance(scheme, str) and scheme:
+            data["nodes"].append(node)
+    return data
+
+
+def pending_candidates(current):
+    """Carry untried ideas across rounds, even when the latest list is empty."""
+    scopes = {
+        plan["round"]: context(contract)
+        for plan, contract in current["decisions"].values()
+    }
+    pending, tried = {}, set()
+    for name, frontier in current["frontiers"].items():
+        generated = name in scopes and frontier.get("candidate_space")
+        for node in frontier["nodes"]:
+            scheme = node["scheme_id"]
+            key = scheme
+            # Generated IDs include the round. Merge equivalent parameter points
+            # only within the same parent, workload, platform and mechanism.
+            if (
+                generated
+                and isinstance(node.get("factors"), dict)
+                and node.get("mechanism")
+            ):
+                key = (
+                    scopes[name],
+                    json.dumps(
+                        [
+                            node.get(k)
+                            for k in ("mechanism", "case_bucket", "factors", "bindings")
+                        ],
+                        sort_keys=True,
+                    ),
+                )
+            if scheme in current["decisions"]:
+                tried.add(key)
+            if (
+                key in tried
+                or node.get("status", "candidate") not in ("candidate", "deferred")
+                or node.get("prune_reason")
+            ):
+                pending.pop(key, None)
+                continue
+            pending[key] = {
+                "round": name,
+                "scheme_id": scheme,
+                "mechanism": node.get("mechanism"),
+                "reason": node.get("reason"),
+                **{
+                    k: node[k]
+                    for k in ("case_bucket", "factors", "retry_condition")
+                    if node.get(k)
+                },
+            }
+    return list(pending.values())
+
+
+def _record_frontier(state, round_name, paths, selected):
+    """Record the list as a note. Freeze supplied receipts like other evidence."""
+    for path in map(Path, paths):
+        if (
+            path.match("candidate-frontier-*.json")
+            or path.name == "candidate-frontier.json"
+        ):
+            break
+    else:
+        return []
+    receipt = ref(path)
+    for event in state.get("events", []):
+        if (
+            event.get("kind") == "search_frontier"
+            and event["round"] == round_name
+            and event["frontier"] == receipt
+        ):
+            return event["artifacts"]
+    # Pin the declared inputs, without traversing auxiliary evidence of proposals.
+    dependencies = [receipt]
+    frontier = read_frontier(path, round_name)
+    for key in ("workload", "candidate_space"):
+        item = frontier.get(key)
+        if isinstance(item, dict) and set(item) == {"path", "sha256"}:
+            verify_ref(item, dependencies)
+    append_once(
+        state,
+        {
+            "kind": "search_frontier",
+            "round": round_name,
+            "frontier": receipt,
+            "selected": selected,
+            "artifacts": dependencies,
+            "sources": [],
+        },
+        "round",
+    )
+    return dependencies
 
 
 def context(contract):
@@ -1508,16 +1620,19 @@ def replay(state):
     reanchor = None
     action = "analyze"
     for event in state.get("events", []):
-        if event.get("invalidated"):
-            continue  # Legacy invalidated events remain audit-only.
         kind = event.get("kind")
         if kind == "search_plan":
             contract = load(event["contract"]["path"])
+            if "explore_from" in event:
+                anchor, anchor_decision = (
+                    contract["search"]["parent"],
+                    event["explore_from"],
+                )
             decisions[contract["scheme_id"]] = (event, contract)
             anchor = anchor or contract["search"]["parent"]
             action = "implement"
         elif kind == "search_frontier":
-            frontier = load(event["frontier"]["path"])
+            frontier = read_frontier(event["frontier"]["path"], event["round"])
             frontiers_by_round[event["round"]] = frontier
         elif kind == "search_result":
             result = event["result"]
@@ -1526,10 +1641,11 @@ def replay(state):
                 results[scheme] = event
             if event.get("context") != scope:
                 streak, scope = 0, event.get("context")
-            if event["classification"] == "no_improvement":
+            if event["classification"] in ("no_improvement", "exploration"):
                 streak += 1
+            if event.get("anchor"):
+                anchor, anchor_decision = event["anchor"], scheme
             if event.get("promoted"):
-                anchor, anchor_decision = event["promoted"], scheme
                 accepted.add(scheme)
                 streak = 0
                 if event.get("reanchor"):
@@ -1576,34 +1692,6 @@ def append_once(state, event, key):
     return True
 
 
-def validate_retry(current, contract):
-    search = contract["search"]
-    for prior_id, prior in reversed(list(current["results"].items())):
-        previous = current["decisions"][prior_id][1]["search"]
-        if (
-            prior.get("context") == context(contract)
-            and previous["mechanism"] == search["mechanism"]
-            and prior["classification"]
-            in (
-                "no_improvement",
-                "implementation_failed",
-                "precision_failed",
-                "evidence_invalid",
-            )
-        ):
-            retry = search.get("retry", {})
-            require(
-                retry.get("decision_id") == prior_id,
-                "retry needs the failed decision and changed conditions",
-            )
-            known = {r["sha256"] for r in prior["artifacts"]}
-            require(
-                any(r["sha256"] not in known for r in retry.get("evidence", [])),
-                "retry needs new evidence",
-            )
-            break
-
-
 def require_analysis_ready(state, current):
     require(
         not verify(state),
@@ -1620,10 +1708,6 @@ def require_analysis_ready(state, current):
         all(e["round"] in finished for e, _ in current["decisions"].values()),
         "complete the current round before freezing another decision",
     )
-    require(
-        current["next_action"] != "replan",
-        "architecture review required before another decision",
-    )
 
 
 def register_analysis(state, stage, paths, manifest):
@@ -1631,105 +1715,40 @@ def register_analysis(state, stage, paths, manifest):
     require(len(found) <= 1, "each round may freeze only one implementation contract")
     if not enabled(manifest):
         return []
-    found_frontiers = frontiers(paths)
-    require(len(found_frontiers) <= 1, "each round may register one candidate frontier")
+    round_name = stage.removesuffix(".analysis")
     if not found:
-        if not found_frontiers:
-            return []
-        frontier_path, frontier = found_frontiers[0]
-        require(
-            frontier.get("nodes") == [], "analysis without a contract needs nodes: []"
-        )
-        require(
-            frontier.get("round") == stage.removesuffix(".analysis"),
-            "frontier round differs from the analysis round",
-        )
-        _, scope, dependencies = coverage_inputs(state, frontier)
-        require(scope is not None, "analysis-only frontier needs a workload receipt")
-        current = replay(state)
-        dependencies.append(ref(frontier_path))
-        event = {
-            "kind": "search_frontier",
-            "round": frontier["round"],
-            "frontier": ref(frontier_path),
-            "selected": None,
-            "pruned": [],
-            "artifacts": dependencies,
-            "sources": [frontier["parent"]],
-        }
-        if frontier["round"] in current["frontiers"]:
-            append_once(state, event, "round")
-            return dependencies
-        require_analysis_ready(state, current)
-        if current["anchor"]:
-            require(
-                frontier["parent"] == current["anchor"],
-                "audit parent is not the retained implementation",
-            )
-        append_once(state, event, "round")
-        return dependencies
+        return _record_frontier(state, round_name, paths, None)
     path, contract = found[0]
     dependencies = validate_contract(contract, manifest)
     current = replay(state)
     scheme = contract["scheme_id"]
-    round_name = stage.removesuffix(".analysis")
-    integration = manifest.get("configuration", {}).get("search_integration", "off")
-    if integration == "medium" and not found_frontiers:
-        raise ValueError(
-            "search: medium integration requires candidate-frontier-<scheme_id>.json"
-        )
-    if found_frontiers:
-        frontier_path, frontier = found_frontiers[0]
-        require(
-            frontier.get("round") == round_name,
-            "frontier round differs from the analysis round",
-        )
-        for name in ("frontier_parent", "fidelity", "expected_gain_range", "cost"):
-            require(
-                name in contract["search"],
-                f"search.{name} is required when a candidate frontier is attached",
-            )
-        dependencies.extend(
-            validate_frontier(
-                frontier,
-                contract,
-                manifest,
-                accepted=current["accepted"] - current["retired"],
-            )
-        )
-        dependencies.append(ref(frontier_path))
-    else:
-        require(
-            not any(
-                name in contract["search"]
-                for name in (
-                    "frontier_parent",
-                    "fidelity",
-                    "expected_gain_range",
-                    "cost",
-                )
-            ),
-            "frontier metadata requires candidate-frontier-<scheme_id>.json",
-        )
     old = current["decisions"].get(scheme)
     if old:
         require(
             old[0]["contract"] == ref(path) and old[0]["round"] == round_name,
             "decision IDs are immutable and round-specific",
         )
-        return dependencies
+        return dependencies + _record_frontier(state, round_name, paths, scheme)
     require_analysis_ready(state, current)
     search = contract["search"]
-    if current["anchor"]:
+    switch = current["anchor"] and search["parent"] != current["anchor"]
+    if switch:
+        # Exploration may resume from an earlier measured version or the
+        # original. Reuse its verified identity, never an arbitrary checkout.
+        sources = {
+            sid: item["sources"][-1]
+            for sid, item in current["results"].items()
+            if item["result"]["outcome"] == "measured" and sid not in current["retired"]
+        }
+        sources[None] = next(iter(current["decisions"].values()))[1]["search"]["parent"]
         require(
-            search["parent"] == current["anchor"],
+            uses_original_baseline(manifest) and search["parent"] in sources.values(),
             "decision parent is not the retained implementation",
         )
     require(
         set(search["depends_on"]) <= current["accepted"] - current["retired"],
         "dependencies must be accepted, applicable decisions",
     )
-    validate_retry(current, contract)
     for event, _ in current["decisions"].values():
         require(
             event["round"] != round_name,
@@ -1742,34 +1761,12 @@ def register_analysis(state, stage, paths, manifest):
         "artifacts": [ref(path), *dependencies],
         "sources": [search["parent"]],
     }
-    if found_frontiers:
-        event["frontier"] = ref(found_frontiers[0][0])
-    append_once(state, event, "round")
-    if found_frontiers:
-        frontier_path, frontier = found_frontiers[0]
-        selected = next(
-            node
-            for node in frontier["nodes"]
-            if node["scheme_id"] == contract["scheme_id"]
+    if switch:
+        event["explore_from"] = next(
+            k for k, v in sources.items() if v == search["parent"]
         )
-        frontier_event = {
-            "kind": "search_frontier",
-            "round": round_name,
-            "frontier": ref(frontier_path),
-            "selected": selected["scheme_id"],
-            "pruned": [
-                {
-                    "scheme_id": node["scheme_id"],
-                    "prune_reason": node.get("prune_reason"),
-                }
-                for node in frontier["nodes"]
-                if node.get("status") == "pruned"
-            ],
-            "artifacts": [ref(frontier_path)],
-            "sources": [],
-        }
-        append_once(state, frontier_event, "round")
-    return dependencies
+    append_once(state, event, "round")
+    return dependencies + _record_frontier(state, round_name, paths, scheme)
 
 
 def check_handoff(state, stage):
@@ -1809,14 +1806,6 @@ def checked_summary(reference, manifest):
     dependencies = []
     verify_ref(reference, dependencies)
     summary = load(reference["path"])
-    frozen = effect_policy(manifest["configuration"].get("performance_effect_policy"))
-    actual = effect_policy(
-        {
-            "id": summary.get("policy_id", "legacy_jitter_v1"),
-            "version": summary.get("policy_version", 1),
-        }
-    )
-    require(actual == frozen, "effect policy differs from manifest")
     computed = recompute_summary(summary)
     require(
         all(summary.get(k) == v for k, v in computed.items()),
@@ -1832,14 +1821,9 @@ def checked_summary(reference, manifest):
 
 
 def classify(summary):
-    if summary.get("inconclusive_case_count", 0):
+    if summary["decision"] == "confirmation_required":
         return "inconclusive"
-    if (
-        summary.get("effective_improvement_count", 0)
-        and (summary.get("effective_geomean_speedup") or 0) > 1
-    ):
-        return "improvement"
-    return "no_improvement"
+    return "improvement" if summary["improved"] else "no_improvement"
 
 
 def round_plan(state, current, round_name):
@@ -1885,9 +1869,7 @@ def round_selection(record, plan):
         (result["outcome"] == "no_candidate") == (plan is None),
         "no_candidate requires an analysis without a contract",
     )
-    checked_case_bucket(
-        result, "selection.search.case_bucket", legacy_null=True
-    )
+    checked_case_bucket(result, "selection.search.case_bucket", allow_null=True)
     if plan:
         contract_search = plan[1]["search"]
         checked_case_bucket(contract_search, "search.case_bucket")
@@ -1968,38 +1950,17 @@ def candidate_gate(state, plan, result, artifacts):
 def checked_measurement(result, manifest, contract, identity, artifacts):
     summary, dependencies = checked_summary(result.get("effect_summary"), manifest)
     artifacts.extend(dependencies)
-    require(
-        ref(summary["baseline_path"]) == contract["search"]["baseline_performance"],
-        "comparison uses a different baseline",
-    )
+    if "baseline_performance" in contract["search"]:
+        require(
+            ref(summary["baseline_path"]) == contract["search"]["baseline_performance"],
+            "comparison uses a different baseline",
+        )
     require(
         [c["case_id"] for c in summary["cases"]] == contract["case_ids"],
         "effect coverage differs",
     )
-    for case in summary["cases"]:
-        if not case.get("proof_path"):
-            continue
-        proof = load(case["proof_path"])
-        require(
-            proof["target_soc"] in contract["target_socs"],
-            "performance proof targets another SoC",
-        )
-        for side in ("baseline", "candidate"):
-            measured_source = proof["source_identities"][proof[f"{side}_variant"]][
-                "source"
-            ]
-            checked_source_identity(
-                measured_source,
-                identity[side],
-                f"performance proof belongs to another {side} implementation",
-            )
     if result.get("outcome") == "screened":
         checked_screening(result, manifest, contract, identity, summary, artifacts)
-    else:
-        require(
-            classify(summary) != "inconclusive",
-            "comparison is inconclusive; confirm before completing this round",
-        )
     return summary
 
 
@@ -2007,21 +1968,24 @@ def candidate_selection(record, result, summary, candidate, manifest, baseline_n
     selected = record["performance"]["selected_candidate"]
     classification = classify(summary)
     screened = result.get("outcome") == "screened"
-    # Git-mode candidate identity: {commit, tree}; directory mode: {path, sha256}.
     candidate_names = {result["scheme_id"]}
     if isinstance(candidate, dict):
-        candidate_names.add(candidate.get("path", candidate.get("commit")))
+        candidate_names.add(candidate.get("commit"))
     if selected not in candidate_names:
         require(
             selected in baseline_names,
             "selection is neither the candidate nor the retained baseline",
         )
         # Ratio/retreat/complexity selection remains owned by the stage's existing policy.
+        if classification == "inconclusive":
+            return classification, None
         return ("screening_retained" if screened else "no_improvement"), None
-    if screened:
-        ratios = [c["speedup"] for c in summary["cases"]]
+    if record["performance"].get("candidate") and not screened:
+        if classification == "no_improvement":
+            classification = "exploration"
+    elif screened:
         require(
-            sum(math.log(r) for r in ratios) > 0,
+            summary["aggregate_speedup"] > 1,
             "provisional selection needs observed net improvement",
         )
         classification = "provisional_improvement"
@@ -2063,34 +2027,49 @@ def complete_round(state, stage, record, manifest):
     )
     plan = round_plan(state, current, round_name)
     result, artifacts = round_selection(record, plan)
-    if needs_observation_gate(result, round_name in current["frontiers"]):
-        validate_observation(result, current["frontiers"][round_name])
-    classification, promoted = result["outcome"], None
+    if result["outcome"] == "measured" and "score_distribution" in result:
+        validate_observation(result)
+    classification, anchor = result["outcome"], None
     reanchor = None
     sources = [plan[1]["search"]["parent"]] if plan else []
     baseline_names = {"baseline", current["anchor_decision"]}
     if current["anchor"]:
-        anchor = current["anchor"]
-        if is_git_identity(anchor):
-            # Git-mode anchor: identified by commit hash, not a directory path.
-            baseline_names.add(anchor["commit"])
-        else:
-            baseline_names.add(anchor["path"])
+        baseline_names.add(current["anchor"]["commit"])
+    config = manifest["configuration"]
+    direct = uses_original_baseline(manifest)
     if needs_measurement(result):
+        require(
+            bool(record.get("performance")),
+            "measured trial needs a performance summary",
+        )
         identity = candidate_gate(state, plan, result, artifacts)
         summary = checked_measurement(result, manifest, plan[1], identity, artifacts)
         sources.append(identity["candidate"])
-        classification, promoted = candidate_selection(
+        perf = record["performance"]
+        perf["screened"] = result["outcome"] == "screened"
+        if direct:
+            require(
+                ref(perf["cumulative_summary"]) == result["effect_summary"],
+                "trial summary must measure the candidate against the original baseline",
+            )
+            perf["candidate"] = result["scheme_id"]
+            perf["candidate_source"] = identity["candidate"]
+            summary = evaluate(summary, effective_standard(config, state))
+        classification, anchor = candidate_selection(
             record, result, summary, identity["candidate"], manifest, baseline_names
         )
-        if promoted is not None:
+        if direct and classification != "improvement":
+            record["performance"]["retained_previous"] = True
+        if classification == "improvement" and not direct:
             reanchor = reanchor_targets(summary, result["effect_summary"])
+    elif not record.get("performance"):
+        record["outcome"] = result["outcome"]
     else:
         require(
             record["performance"]["selected_candidate"] in baseline_names,
             "unevaluated candidate cannot be promoted",
         )
-    if promoted is None:
+    if anchor is None and record.get("performance") and not direct:
         retained_summary(record, manifest, plan, artifacts)
     event = {
         "kind": "search_result",
@@ -2098,7 +2077,8 @@ def complete_round(state, stage, record, manifest):
         "result": result,
         "classification": classification,
         "context": context(plan[1]) if plan else None,
-        "promoted": promoted,
+        "anchor": anchor,
+        "promoted": anchor if classification == "improvement" else None,
         "reanchor": reanchor,
         "artifacts": artifacts,
         "sources": sources,
@@ -2166,8 +2146,6 @@ def verify(state, *, check_stages=True):
     for event in state.get("events", []):
         if not event.get("kind", "").startswith("search_"):
             continue
-        if event.get("invalidated"):
-            continue  # Legacy invalidated events remain audit-only.
         owners = event_owners(event) if check_stages else []
         errors.extend(
             {
@@ -2181,15 +2159,6 @@ def verify(state, *, check_stages=True):
         try:
             for artifact in event.get("artifacts", []):
                 verify_ref(artifact, [])
-            for source in event.get("sources", []):
-                if is_git_identity(source):
-                    # Git-mode parent: identity is the commit+tree pair; validated
-                    # by conformance's _validate_search_parent_git, not directory hashing.
-                    continue
-                require(
-                    source_identity(Path(source["path"])) == source,
-                    "search source changed",
-                )
         except (OSError, ValueError, KeyError, TypeError) as error:
             errors.append(
                 {
@@ -2276,7 +2245,10 @@ def coverage_inputs(state, frontier, contract=None):
         )
         verify_ref(scope["workload"], dependencies)
         validate_workload(
-            contract, manifest, case_ids(scope["workload"]["path"]), dependencies
+            contract,
+            manifest,
+            case_ids(scope["workload"]["path"], manifest),
+            dependencies,
         )
     return space, contract, dependencies
 
@@ -2327,8 +2299,10 @@ def axis_coverage(state, frontier, contract=None):
         verify_ref(old_source, [])
         if definition(load(old_source["path"])) != definition(space):
             continue
-        node = next(n for n in old_frontier["nodes"] if n["scheme_id"] == scheme)
-        measured.append(node.get("factors", {}))
+        factors = previous["search"].get("candidate_factors")
+        if not factors:
+            continue
+        measured.append(factors)
         evidence.append(
             {
                 "contract": plan["contract"],
@@ -2376,36 +2350,6 @@ def verify_exclusion(entry):
     verify_ref(proof, [])
 
 
-def require_no_go(state, coverage):
-    """Require measured values or explicit, scoped exclusions in the existing ledger."""
-    require(coverage.get("status") == "audited", "no-go needs candidate-space coverage")
-    ledger = {entry["id"]: entry for entry in state.get("structural_directions", [])}
-    for direction in coverage["untested_directions"]:
-        entry = ledger.get(direction["id"], {})
-        label = f"{direction['axis']}={direction['value']} ({direction['id']})"
-        require(
-            entry.get("status") in EXCLUDED_DIRECTION_STATUSES,
-            f"no-go blocked: unmeasured direction needs evidenced exclusion: {label}",
-        )
-        verify_exclusion(entry)
-
-
-def require_search_no_go(state):
-    """Audit all registered search spaces before a terminal no-go claim."""
-    verify_ref({key: state["manifest"][key] for key in ("path", "sha256")}, [])
-    errors = verify(state)
-    require(not errors, f"restore accepted search evidence before no-go: {errors}")
-    current = replay(state)
-    for event, _ in current["decisions"].values():
-        require(
-            event["round"] in current["frontiers"],
-            f"no-go needs a candidate space for {event['round']}",
-        )
-    require(current["frontiers"], "no-go needs a registered candidate space")
-    for frontier in current["frontiers"].values():
-        require_no_go(state, axis_coverage(state, frontier))
-
-
 def view(state):
     if "search_policy" not in state:
         return None
@@ -2416,6 +2360,7 @@ def view(state):
     action = (
         "complete"
         if state.get("terminal", {}).get("status") == "success"
+        or state.get("terminal", {}).get("reason_code") == "budget_exhausted"
         else current["next_action"]
     )
     frontier_state = None
@@ -2425,9 +2370,12 @@ def view(state):
             node
             for node in observed.get("nodes", [])
             if node.get("status") in ("candidate", "selected")
+            and node["scheme_id"] not in current["results"]
             and not node.get("prune_reason")
         ]
-        explore_every = observed.get("explore_every", DEFAULT_EXPLORE_EVERY)
+        explore_every = observed.get("explore_every")
+        if type(explore_every) is not int or explore_every < 1:
+            explore_every = DEFAULT_EXPLORE_EVERY
         explore_due = (
             bool(current["results"])
             and (len(current["results"]) % explore_every == 0)
@@ -2437,21 +2385,29 @@ def view(state):
             observation_payload(sid, event, current["decisions"])
             for sid, event in current["results"].items()
         ]
-        choice = (
-            select(
-                observed,
-                observations,
-                strategy=observed.get("strategy", DEFAULT_STRATEGY),
-                force_explore=explore_due,
-            )
-            if pending
-            else None
-        )
+        choice, ranking_error = None, None
+        # A partial list can still provide directions even if it cannot be ranked.
+        if pending and observed.get("prefilter"):
+            try:
+                choice = select(
+                    {**observed, "nodes": pending},
+                    observations,
+                    strategy=observed.get("strategy", DEFAULT_STRATEGY),
+                    force_explore=explore_due,
+                )
+            except (
+                ValueError,
+                KeyError,
+                TypeError,
+                AttributeError,
+                ArithmeticError,
+            ) as error:
+                ranking_error = str(error)
         utility_by_id = {
             item["scheme_id"]: item["utility"]
             for item in (choice["ranking"] if choice else [])
         }
-        if action in ("analyze", "explore", "exploit", "race") and pending:
+        if action in ("analyze", "explore", "exploit", "race") and choice:
             last = list(current["results"].values())[-1] if current["results"] else None
             if last and last["result"].get("race", {}).get("decision") == "continue":
                 action = "race"
@@ -2461,6 +2417,7 @@ def view(state):
                 action = "exploit"
         frontier_state = {
             "round": observed.get("round"),
+            **({"ranking_error": ranking_error} if ranking_error else {}),
             "n": observed.get("n", DEFAULT_N),
             "best_total_us": observed.get("best_total_us"),
             "selected": choice["selected"] if choice else None,
@@ -2494,10 +2451,17 @@ def view(state):
         "stagnation": current["stagnation"],
         "patience": PATIENCE,
         "anchor": current["anchor"],
+        "anchor_decision": current["anchor_decision"],
         "reanchor": current.get("reanchor"),
         "frontier": frontier_state,
+        "pending_candidates": pending_candidates(current),
         "anchor_status": (
-            "provisional"
+            "exploration"
+            if current["results"]
+            .get(current["anchor_decision"], {})
+            .get("classification")
+            == "exploration"
+            else "provisional"
             if current["results"]
             .get(current["anchor_decision"], {})
             .get("classification")
@@ -2519,7 +2483,7 @@ def view(state):
 
 
 def checked_screening(result, manifest, contract, identity, summary, artifacts):
-    """Allow an explicit diagnostic reference without manufacturing confidence evidence."""
+    """Allow an explicit diagnostic reference with its own measurement receipts."""
     from validate_execution_identity import dependency_paths, validate_document
     import sys
 
@@ -2527,11 +2491,6 @@ def checked_screening(result, manifest, contract, identity, summary, artifacts):
     sys.path.insert(0, str(scripts))
     from report_contract import validate_screening
 
-    require(
-        effect_policy(manifest["configuration"].get("performance_effect_policy"))["id"]
-        == "confidence_effect_v1",
-        "screening requires the confidence policy",
-    )
     require(
         result.get("provisional") is True,
         "screened selection must explicitly be provisional",
@@ -2584,21 +2543,11 @@ def checked_screening(result, manifest, contract, identity, summary, artifacts):
 
 
 def identity_path(identity):
-    """Get a comparable path/key from either identity form; None for git mode."""
-    if isinstance(identity, dict) and set(identity) == {"commit", "tree"}:
-        return identity.get("commit")
-    if isinstance(identity, dict) and "path" in identity:
-        return identity["path"]
-    return None
+    return identity["commit"] if identity else None
 
 
 def identity_label(identity):
-    """Render a search identity for display, handling both git and directory forms."""
-    if isinstance(identity, dict) and set(identity) == {"commit", "tree"}:
-        return identity["commit"][:12]
-    if isinstance(identity, dict) and "path" in identity:
-        return identity["path"]
-    return str(identity)
+    return identity["commit"][:12] if identity else str(identity)
 
 
 def is_git_identity(identity):
@@ -2607,17 +2556,13 @@ def is_git_identity(identity):
 
 
 def checked_source_identity(source, expected, message):
-    """Match report source receipts to the conformance gate's identity format."""
-    if is_git_identity(expected):
-        commit = source.get("commit") or (source.get("git") or {}).get("head_commit")
-        tree = source.get("tree")
-        if source.get("identity_method") == "git-tree-v1":
-            tree = source.get("sha256")
-        require(commit == expected["commit"] and tree == expected["tree"], message)
-    else:
-        require(
-            Path(source["path"]).resolve() == Path(expected["path"]).resolve(), message
-        )
+    commit = source.get("commit") or (source.get("git") or {}).get("head_commit")
+    tree = (
+        source.get("sha256")
+        if source.get("identity_method") == "git-tree-v1"
+        else source.get("tree")
+    )
+    require(commit == expected["commit"] and tree == expected["tree"], message)
 
 
 def needs_measurement(result):
@@ -2628,13 +2573,11 @@ def needs_measurement(result):
 
 
 def observation_payload(sid, event, decisions):
-    """One observation row with both legacy and explicit mechanism keys."""
+    """One observation row with the mechanism and its measured scope."""
     result = event["result"]
     mechanism = result["mechanism"]
     contract = decisions[sid][1]["search"] if sid in decisions else {}
-    result_bucket = checked_case_bucket(
-        result, "result.case_bucket", legacy_null=True
-    )
+    result_bucket = checked_case_bucket(result, "result.case_bucket", allow_null=True)
     contract_bucket = checked_case_bucket(contract, "search.case_bucket")
     if "case_bucket" in result:
         require(
@@ -2651,18 +2594,9 @@ def observation_payload(sid, event, decisions):
         "mechanism": mechanism,
         "mechanism_status": mechanism.get("status"),
         "retry_condition": result["retry_condition"],
-        # Consistent declarations are propagated; legacy unbucketed rows keep
+        # Consistent declarations are propagated; unbucketed rows keep
         # the whole-tuning-set semantics.
         "case_bucket": (
             result_bucket if result_bucket is not None else contract_bucket
         ),
     }
-
-
-def needs_observation_gate(result, frontier_present):
-    """Only a measured result can extend a frontier observation.
-
-    Screened/provisional results retain the baseline but cannot satisfy
-    validate_observation's measured contract.
-    """
-    return bool(frontier_present and result.get("outcome") == "measured")

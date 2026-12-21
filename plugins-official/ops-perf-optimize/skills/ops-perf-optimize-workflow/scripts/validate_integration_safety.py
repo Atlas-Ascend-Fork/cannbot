@@ -28,8 +28,6 @@ from sdk_products import runtime_family, sdk_product_names
 from cli_output import emit
 from git_tree import (
     GitTree,
-    TreeSource,
-    as_tree,
     candidate_ranges,
     git_diff_name_status,
 )
@@ -43,7 +41,6 @@ from validate_implementation_conformance import (  # noqa: E402
     validate_candidate_safety,
 )
 from validate_source_isolation import (  # noqa: E402
-    validate_source_isolation,
     validate_source_isolation_git,
 )
 
@@ -102,26 +99,12 @@ def parse_location(location: str, *, require_line: bool) -> tuple[str, int | Non
     return raw_path, line_number
 
 
-def evidence_text(
-    root: "TreeSource | Path", location: str, *, require_line: bool
-) -> str:
-    tree = as_tree(root)
+def evidence_text(root: GitTree, location: str, *, require_line: bool) -> str:
     raw_path, line_number = parse_location(location, require_line=require_line)
     path = Path(raw_path)
-    if hasattr(tree, "root"):  # directory tree: resolve and enforce containment
-        resolved = (
-            (tree.root / path).resolve() if not path.is_absolute() else path.resolve()
-        )
-        try:
-            resolved.relative_to(tree.root)
-        except ValueError as error:
-            raise ContractError(f"evidence escapes source root: {location}") from error
-        relative = resolved.relative_to(tree.root).as_posix()
-    else:
-        if path.is_absolute() or ".." in path.parts:
-            raise ContractError(f"evidence escapes source root: {location}")
-        relative = path.as_posix()
-    text = tree.read_text(relative)
+    if path.is_absolute() or ".." in path.parts:
+        raise ContractError(f"evidence escapes source root: {location}")
+    text = root.read_text(path.as_posix())
     if text is None:
         raise ContractError(f"evidence file does not exist: {location}")
     if line_number is None:
@@ -140,7 +123,9 @@ def normalize_soc(value: str) -> str:
     return re.sub(r"[^a-z0-9]", "", value.lower())
 
 
-def standalone_coverage(verified_socs, supported_socs, preflight, declarations):
+def ascendc_coverage(
+    verified_socs, supported_socs, preflight, declarations, registered
+):
     measured = {soc.casefold() for soc in verified_socs}
     declared = set().union(*declarations.values())
     if declared == measured:
@@ -153,14 +138,26 @@ def standalone_coverage(verified_socs, supported_socs, preflight, declarations):
         if soc in sdk_versions:
             arch, short = sdk_versions[soc]
             measured_arches.add(arch)
-            aliases.update((f"dav-{arch}", f"dav_{arch}", arch))
-            aliases.add(f"socversion::{runtime_family(short)}")
+            if not registered:
+                aliases.update((f"dav-{arch}", f"dav_{arch}", arch))
+                aliases.add(f"socversion::{runtime_family(short)}")
             if families.get(short) == {arch}:
                 aliases.add(short)
+        elif not registered:
+            # A standalone target may already be the SDK short name. Its
+            # SocVersion enum is the same route only for an unambiguous arch.
+            enum = f"socversion::{runtime_family(soc)}"
+            arches = families.get(soc, set())
+            if len(arches) == 1 and arches == families.get(enum):
+                measured_arches.update(arches)
+                aliases.add(enum)
         if aliases.isdisjoint(declared):
             raise ContractError(f"target SoCs are absent from supported_socs: {soc}")
         covered.update(aliases)
     unverified = [soc for soc in supported_socs if declarations[soc] - covered]
+    if registered:
+        # Even a sibling product on the same arch may have a distinct AddConfig route.
+        return unverified, bool(unverified)
     needs_isolation = any(
         not families.get(key, {None}).issubset(measured_arches)
         for key in declared - covered
@@ -220,14 +217,13 @@ def declaration_evidence(
     return result
 
 
-def discover_add_config_socs(root: "TreeSource | Path") -> dict[str, list[str]]:
+def discover_add_config_socs(root: GitTree) -> dict[str, list[str]]:
     """Discover explicit operator support declarations while ignoring commented examples."""
-    tree = as_tree(root)
     discovered: dict[str, list[str]] = {}
-    for relative in tree.entries(IGNORED_DIRS):
+    for relative in root.entries(IGNORED_DIRS):
         if Path(relative).suffix.lower() not in SOURCE_SUFFIXES:
             continue
-        text = tree.read_text(relative) or ""
+        text = root.read_text(relative) or ""
         uncommented = CPP_COMMENT.sub(
             lambda match: "\n" * match.group(0).count("\n"), text
         )
@@ -240,10 +236,10 @@ def discover_add_config_socs(root: "TreeSource | Path") -> dict[str, list[str]]:
 
 
 def changed_candidate_hunks(
-    baseline: "TreeSource | Path", candidate: "TreeSource | Path", relative: str
+    baseline: GitTree, candidate: GitTree, relative: str
 ) -> list[tuple[int, int]]:
     """1-based inclusive candidate-side changed ranges for one shared file."""
-    return candidate_ranges(as_tree(baseline), as_tree(candidate), relative)
+    return candidate_ranges(baseline, candidate, relative)
 
 
 def location_matches_file(location: str, relative: str) -> tuple[bool, int]:
@@ -252,29 +248,17 @@ def location_matches_file(location: str, relative: str) -> tuple[bool, int]:
     return normalized == Path(relative).as_posix(), int(line)
 
 
-def changed_source_files(
-    baseline: "TreeSource | Path", candidate: "TreeSource | Path"
-) -> list[str]:
+def changed_source_files(baseline: GitTree, candidate: GitTree) -> list[str]:
     """Source-suffixed paths whose content differs between the two trees."""
-    baseline_tree, candidate_tree = as_tree(baseline), as_tree(candidate)
-    before = baseline_tree.entries(IGNORED_DIRS)
-    after = candidate_tree.entries(IGNORED_DIRS)
-    if isinstance(baseline_tree, GitTree) and isinstance(candidate_tree, GitTree):
-        diffed = git_diff_name_status(
-            baseline_tree.repo, baseline_tree.commit, candidate_tree.commit
-        )
-    else:
-        diffed = None
-    changed = []
-    for relative in sorted(set(before) | set(after)):
-        if Path(relative).suffix.lower() not in SOURCE_SUFFIXES:
-            continue
-        content_changed = baseline_tree.read_bytes(
-            relative
-        ) != candidate_tree.read_bytes(relative)
-        if content_changed or (diffed is not None and relative in diffed):
-            changed.append(relative)
-    return changed
+    changes = git_diff_name_status(baseline.repo, baseline.commit, candidate.commit)
+    sources = []
+    for name in changes:
+        path = Path(name)
+        if path.suffix.lower() in SOURCE_SUFFIXES and not IGNORED_DIRS.intersection(
+            path.parts
+        ):
+            sources.append(name)
+    return sorted(sources)
 
 
 def declaration_names(name, evidence):
@@ -478,9 +462,9 @@ def scope_coverage(
     supported_socs, supported_keys, discovered, declarations = _supported_socs(
         scope, baseline_tree, backend, external_receipts
     )
-    if backend == "ascendc" and not discovered:
-        unverified, needs_isolation = standalone_coverage(
-            verified_socs, supported_socs, preflight, declarations
+    if backend == "ascendc":
+        unverified, needs_isolation = ascendc_coverage(
+            verified_socs, supported_socs, preflight, declarations, bool(discovered)
         )
     else:
         verified_keys = {normalize_soc(soc) for soc in verified_socs}
@@ -507,39 +491,34 @@ def scope_coverage(
 
 def validate_scope(
     scope: dict[str, Any],
-    baseline: "TreeSource | Path",
-    candidate: "TreeSource | Path",
+    baseline: GitTree,
+    candidate: GitTree,
     candidate_safety: dict[str, Any],
     expected_target_socs: list[str] | None = None,
     backend: str = "ascendc",
     preflight: Path | None = None,
 ) -> dict[str, Any]:
-    baseline_tree, candidate_tree = as_tree(baseline), as_tree(candidate)
     external_receipts = []
     coverage = scope_coverage(
         scope,
-        baseline_tree,
+        baseline,
         backend,
         expected_target_socs,
         preflight,
         external_receipts,
     )
-    source_changes = changed_source_files(baseline_tree, candidate_tree)
+    source_changes = changed_source_files(baseline, candidate)
     failures = list(candidate_safety["failures"])
     shared: list[str] = []
     if coverage["isolation_required"]:
-        markers, tokens = _isolation_style(
-            scope, baseline_tree, backend, external_receipts
-        )
+        markers, tokens = _isolation_style(scope, baseline, backend, external_receipts)
         shared = _shared_changes(source_changes, markers)
-        failures.extend(
-            _validate_routes(scope, (baseline_tree, candidate_tree), shared, tokens)
-        )
+        failures.extend(_validate_routes(scope, (baseline, candidate), shared, tokens))
     report = {
         "schema_version": SCHEMA_VERSION,
         "decision": "pass" if not failures else "fail",
-        "baseline": baseline_tree.label(),
-        "candidate": candidate_tree.label(),
+        "baseline": baseline.label(),
+        "candidate": candidate.label(),
         **coverage,
         "changed_source_files": source_changes,
         "changed_shared_generation_files": shared,
@@ -562,15 +541,9 @@ def validate_scope(
 
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description=__doc__)
-    result.add_argument(
-        "--baseline", type=Path, help="directory baseline (legacy mode)"
-    )
-    result.add_argument(
-        "--candidate", type=Path, help="directory candidate (legacy mode)"
-    )
-    result.add_argument("--git-repo", type=Path, help="git repository (git mode)")
-    result.add_argument("--baseline-rev", help="baseline revision (git mode)")
-    result.add_argument("--candidate-rev", help="candidate revision (git mode)")
+    result.add_argument("--git-repo", type=Path, required=True)
+    result.add_argument("--baseline-rev", required=True)
+    result.add_argument("--candidate-rev", required=True)
     result.add_argument("--manifest", type=Path, required=True)
     result.add_argument("--scope", type=Path, required=True)
     result.add_argument("--isolation-scope", type=Path, required=True)
@@ -579,12 +552,8 @@ def parser() -> argparse.ArgumentParser:
 
 
 def run_validation(args):
-    if args.git_repo is not None:
-        baseline_tree = GitTree(args.git_repo.resolve(), args.baseline_rev)
-        candidate_tree = GitTree(args.git_repo.resolve(), args.candidate_rev)
-    else:
-        baseline_tree = as_tree(args.baseline.resolve())
-        candidate_tree = as_tree(args.candidate.resolve())
+    baseline_tree = GitTree(args.git_repo.resolve(), args.baseline_rev)
+    candidate_tree = GitTree(args.git_repo.resolve(), args.candidate_rev)
     manifest = load_json(args.manifest.resolve())
     candidate_safety = validate_candidate_safety(
         baseline_tree,
@@ -604,36 +573,18 @@ def run_validation(args):
         manifest.get("configuration", {}).get("backend", "ascendc"),
         args.manifest.parent / "baseline/preflight-report.json",
     )
-    if args.git_repo is not None:
-        isolation = validate_source_isolation_git(
-            load_json(args.isolation_scope.resolve()),
-            args.git_repo.resolve(),
-            args.baseline_rev,
-            args.candidate_rev,
-            expected_target_socs,
-        )
-    else:
-        isolation = validate_source_isolation(
-            load_json(args.isolation_scope.resolve()),
-            Path(baseline_tree.root),
-            Path(candidate_tree.root),
-            expected_target_socs,
-        )
+    isolation = validate_source_isolation_git(
+        load_json(args.isolation_scope.resolve()),
+        args.git_repo.resolve(),
+        args.baseline_rev,
+        args.candidate_rev,
+        expected_target_socs,
+    )
     return report, isolation
 
 
 def main() -> int:
     args = parser().parse_args()
-    git_mode = args.git_repo is not None
-    dir_mode = args.baseline is not None or args.candidate is not None
-    if git_mode == dir_mode:
-        parser().error(
-            "choose either --baseline/--candidate or --git-repo/--baseline-rev/--candidate-rev"
-        )
-    if git_mode and (not args.baseline_rev or not args.candidate_rev):
-        parser().error("git mode requires --baseline-rev and --candidate-rev")
-    if dir_mode and (args.baseline is None or args.candidate is None):
-        parser().error("legacy mode requires both --baseline and --candidate")
     try:
         report, isolation = run_validation(args)
         report["source_isolation"] = isolation

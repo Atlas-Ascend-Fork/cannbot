@@ -9,10 +9,13 @@
 # -----------------------------------------------------------------------------------------------------------
 
 import argparse
+import subprocess
 import json
 from pathlib import Path
 
 import pytest
+
+from test_git_validator_clis import commit_fixture
 
 from test_search_evidence import make_index, write
 import search_round
@@ -22,6 +25,7 @@ def options(tmp_path):
     source = tmp_path / "baseline"
     source.mkdir()
     (source / "kernel.cpp").write_text("value=0\n")
+    commit_fixture(source)
     trigger = tmp_path / "trigger.txt"
     trigger.write_text("synthetic")
     space = write(
@@ -87,7 +91,11 @@ def run_with_summaries(tmp_path, holdout_time):
 def test_round_adapts_existing_summaries_without_executing_runner(
     tmp_path, monkeypatch
 ):
+    original = subprocess.run
+
     def forbidden(*args, **kwargs):
+        if args[0][0] == "git":
+            return original(*args, **kwargs)
         raise AssertionError("search must not launch a device process")
 
     monkeypatch.setattr("subprocess.run", forbidden)
@@ -102,7 +110,7 @@ def test_fast_candidate_with_failed_holdout_stays_unselected(tmp_path):
     result = run_with_summaries(tmp_path, 120)
     assert result["status"] == "completed"
     assert result["ready_for_confirmation"] is False
-    assert result["confirmation_blocker"] == "holdout_regression"
+    assert result["confirmation_blocker"] == "evidence_pending"
     assert result["selection"] is None
 
 

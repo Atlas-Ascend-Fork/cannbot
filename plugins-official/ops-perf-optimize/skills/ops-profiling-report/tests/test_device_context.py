@@ -47,10 +47,14 @@ def test_runtime_mapping_is_not_inferred_from_visible_numbers(
     bind_plan(plan, application=application, physical=physical, visible=visible)
     assert backend.report_device_id(plan) == physical
     row = {"op_name": "A", "device_id": physical}
-    assert backend.select_record({"records": [row]}, {"kernel_name": "A"}, plan) == row
+    assert (
+        backend.select_record({"records": [row]}, {"report_op_name": "A"}, plan) == row
+    )
     with pytest.raises(ValueError, match="DEVICE_ID_MISMATCH"):
         backend.select_record(
-            {"records": [dict(row, device_id=physical + 1)]}, {"kernel_name": "A"}, plan
+            {"records": [dict(row, device_id=physical + 1)]},
+            {"report_op_name": "A"},
+            plan,
         )
 
 
@@ -159,15 +163,15 @@ def test_read_boundary_rejects_wrong_card_without_rewriting_csv(tmp_path):
     raw = "Op Name,Device Id,Task Duration(us),Pid\nA,4,12,1234\n"
     csv.write_text(raw)
     assert (
-        backend.read_bound_records(tmp_path, {"kernel_name": "A"}, plan)["records"][0][
-            "device_id"
-        ]
+        backend.read_bound_records(tmp_path, {"report_op_name": "A"}, plan)["records"][
+            0
+        ]["device_id"]
         == 4
     )
     assert csv.read_text() == raw
     csv.write_text(raw + "A,0,1,5678\n")
     with pytest.raises(ValueError, match="DEVICE_ID_MISMATCH"):
-        backend.read_bound_records(tmp_path, {"kernel_name": "A"}, plan)
+        backend.read_bound_records(tmp_path, {"report_op_name": "A"}, plan)
 
 
 def test_raw_sample_rejects_wrong_pid_and_accepts_offline_environment(
@@ -175,7 +179,7 @@ def test_raw_sample_rejects_wrong_pid_and_accepts_offline_environment(
 ):
     plan = bare_plan(backend.PROTOCOL)
     plan["frequency_policy"] = "record_only"
-    identity = {"kernel_name": "A", "runner": ["/fake/runner"]}
+    identity = {"report_op_name": "A", "runner": ["/fake/runner"]}
     output = tmp_path / "output"
     output.mkdir()
     source = output / "OpBasicInfo.csv"
@@ -213,7 +217,7 @@ def test_live_mapping_change_prevents_profiler_start(tmp_path, monkeypatch):
     plan = bare_plan(backend.PROTOCOL)
     plan.update(
         frequency_policy="record_only",
-        identities={"baseline": {"kernel_name": "A", "runner": ["/fake/app"]}},
+        identities={"baseline": {"report_op_name": "A", "runner": ["/fake/app"]}},
     )
     changed = copy.deepcopy(plan["device_binding"])
     changed["physical_device"] = 5
@@ -244,3 +248,26 @@ def test_application_replay_is_rejected_before_device_probe(tmp_path, monkeypatc
         backend.validate_measurement(plan)
     plan["protocol"]["replay_mode"] = "range"
     backend.validate_measurement(plan)
+
+
+def test_device_probe_shared_only_within_session_and_environment(monkeypatch):
+    import device_lease
+
+    calls = []
+
+    def run(app, env):
+        calls.append(app)
+        return binding(
+            application=app, physical=4, visible=env["ASCEND_RT_VISIBLE_DEVICES"]
+        )
+
+    monkeypatch.setattr(devices, "_probe", run)
+    env = {"ASCEND_RT_VISIBLE_DEVICES": "4"}
+    with device_lease.probe_session():
+        devices.probe(0, env)["physical_device"] = 0
+        assert devices.probe(0, env)["physical_device"] == 4
+        assert calls == [0]
+        devices.probe(0, dict(env, ASCEND_RT_VISIBLE_DEVICES="4,5"))
+        assert len(calls) == 2
+    devices.probe(0, env)
+    assert len(calls) == 3

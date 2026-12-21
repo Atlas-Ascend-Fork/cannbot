@@ -27,18 +27,25 @@ from pathlib import Path
 from typing import Any, Iterable, Iterator
 
 from cli_output import emit, run_cli
+from git_tree import pin_workspace_refs
 import workflow_report
 from workflow_state_cli import (
     PHASES,
-    UNRESOLVED_STRUCTURAL_STATUSES,
     build_parser,
     prepare_performance,
     progress_payload,
     validate_mark_args,
 )
-from summarize_performance_effects import summary_dependency_paths
-from validate_postprocess_performance import regressed_case_ids
-from performance_effect_evidence import policy
+from summarize_performance_effects import (
+    compatible_measurement,
+    effective_standard,
+    evaluate,
+    measurement_settings,
+    merge_settings,
+    uses_original_baseline,
+    score,
+    summary_dependency_paths,
+)
 from validate_execution_identity import dependency_paths, validate_execution_identity
 import search_policy
 import case_ledger
@@ -51,8 +58,7 @@ from strict_precision_state import (
 )
 
 
-SCHEMA_VERSION = 4
-WORKFLOW_VERSION = "unified-workflow-v12-execution-identity"
+SCHEMA_VERSION = 5
 TUNING_MODES = ("standard", "generalization")
 
 
@@ -145,11 +151,14 @@ def read_manifest(path: Path) -> dict[str, Any]:
     from workflow_backend import validate_backend
 
     validate_backend(payload["configuration"], validate_live=False)
+    from prepare_case_sets import validate_experience_policy
+
+    validate_experience_policy(payload["configuration"])
     precision_policy = payload["configuration"].get("precision_diagnosis_policy")
     if precision_policy != "persistent":
         raise ValueError(f"invalid precision diagnosis policy: {precision_policy}")
     _strict_settings(payload)
-    policy(payload["configuration"].get("performance_effect_policy"))
+    effective_standard(payload["configuration"])
     from validate_schedule_contract import policy_enabled
 
     policy_enabled(payload)
@@ -227,6 +236,8 @@ def recorded_performance(
     summaries = []
     for key in ("round_summary", "cumulative_summary"):
         path = record["performance"][key]
+        if summaries and path == record["performance"]["round_summary"]:
+            return summaries[0], summaries[0]
         if artifact_identity(path) != artifacts.get(path):
             raise ValueError(f"performance artifact changed or not registered: {path}")
         summary = read_json(Path(path))
@@ -328,19 +339,30 @@ def _ledger_inputs(state: dict[str, Any], manifest: dict[str, Any]) -> dict[str,
     except (OSError, KeyError, TypeError, ValueError) as error:
         inputs["targets_error"] = str(error)
         return inputs
+    code = manifest.get("inputs", {}).get("code") or {}
+    inputs["baseline_identity"] = (code.get("git") or {}).get(
+        "head_commit"
+    ) or code.get("sha256")
     inputs["targets"] = payload
     inputs["targets_identity"] = artifact
     return inputs
 
 
-def _ledger_checkpoints(state: dict[str, Any]) -> tuple[list[dict], dict[str, str]]:
+def _ledger_checkpoints(
+    state: dict[str, Any], standard=None
+) -> tuple[list[dict], dict[str, str]]:
     result: list[dict] = []
     errors: dict[str, str] = {}
     for name, record in _completed_checkpoints(state):
-        if record.get("status") != "complete" or not record.get("performance"):
+        perf = record.get("performance")
+        if record.get("status") != "complete" or not perf:
+            continue
+        if perf.get("retained_previous") or perf.get("screened"):
             continue
         try:
             _, cumulative = recorded_performance(record)
+            if standard and not compatible_measurement(cumulative, standard):
+                continue
         except (OSError, KeyError, ValueError) as error:
             errors[name] = str(error)
             continue
@@ -348,7 +370,10 @@ def _ledger_checkpoints(state: dict[str, Any]) -> tuple[list[dict], dict[str, st
             {
                 "name": name,
                 "soc": case_ledger.soc_from_stage(name),
-                "selected_candidate": record["performance"]["selected_candidate"],
+                "selected_candidate": (
+                    (record["performance"].get("candidate_source") or {}).get("commit")
+                    or record["performance"]["selected_candidate"]
+                ),
                 "cumulative": {
                     case["case_id"]: case["candidate_total_us"]
                     for case in cumulative["cases"]
@@ -386,7 +411,9 @@ def _recompute_case_ledger(
     state: dict[str, Any], manifest: dict[str, Any]
 ) -> dict[str, Any]:
     inputs = _ledger_inputs(state, manifest)
-    checkpoints, errors = _ledger_checkpoints(state)
+    checkpoints, errors = _ledger_checkpoints(
+        state, effective_standard(manifest["configuration"], state)
+    )
     inputs["checkpoints"] = checkpoints
     inputs["invalid_verdicts"] = _stale_converged_verdicts(state)
     ledger = case_ledger.recompute(state.get("case_convergence"), inputs, utc_now())
@@ -545,7 +572,7 @@ def _recorded_value(record: dict) -> tuple[object, str | None]:
     if record.get("status") != "complete":
         return None, f"保存点状态为 {record.get('status')}"
     if not record.get("performance"):
-        return None, "尚未登记性能摘要；需用已有采集补齐"
+        return None, record.get("outcome") or "尚未登记性能摘要；需用已有采集补齐"
     try:
         return recorded_performance(record), None
     except (OSError, KeyError, ValueError) as error:
@@ -563,10 +590,34 @@ def _performance_availability(completed: list[tuple[str, dict]]) -> tuple[dict, 
     return available, errors
 
 
-def performance_report(state: dict[str, Any]) -> list[str]:
+def performance_view(state, manifest):
+    standard = effective_standard(manifest["configuration"], state)
     completed = _completed_checkpoints(state)
     available, errors = _performance_availability(completed)
-    return workflow_report.performance_lines(completed, available, errors)
+    for name, (current, cumulative) in list(available.items()):
+        if not compatible_measurement(cumulative, standard):
+            errors[name] = "采样协议已变更，需提供符合新标准的测量"
+            del available[name]
+            continue
+        trial = evaluate(current, standard)
+        available[name] = (
+            trial,
+            trial if current is cumulative else evaluate(cumulative, standard),
+        )
+    return completed, available, errors
+
+
+def performance_report(state, manifest=None):
+    if manifest is None:
+        manifest = (
+            read_manifest(Path(state["manifest"]["path"]))
+            if "manifest" in state
+            else {"configuration": {}}
+        )
+    return workflow_report.performance_lines(
+        *performance_view(state, manifest),
+        standard=effective_standard(manifest["configuration"], state),
+    )
 
 
 def report_text(state: dict[str, Any]) -> str:
@@ -576,7 +627,7 @@ def report_text(state: dict[str, Any]) -> str:
         if manifest_path.exists()
         else {"inputs": {}, "collections": {}, "configuration": {}}
     )
-    return workflow_report.render(state, manifest, performance_report(state))
+    return workflow_report.render(state, manifest, performance_report(state, manifest))
 
 
 def commit(state_path: Path, state: dict[str, Any]) -> None:
@@ -586,12 +637,8 @@ def commit(state_path: Path, state: dict[str, Any]) -> None:
     atomic_text(state_path.parent / "性能调优报告.md", report)
 
 
-def workflow_version(args: argparse.Namespace) -> str:
-    return getattr(args, "workflow_version", None) or WORKFLOW_VERSION
-
-
 def _resume_payload(
-    state: dict, state_path: Path, manifest_path: Path, manifest_id: dict, version: str
+    state: dict, state_path: Path, manifest_path: Path, manifest_id: dict
 ) -> tuple[dict, int]:
     manifest_entry = state.get("manifest", {})
     if (
@@ -599,12 +646,8 @@ def _resume_payload(
         or manifest_entry.get("sha256") != manifest_id["sha256"]
     ):
         return {"status": "stale_inputs", "reason": "run_manifest_changed"}, 3
-    if state.get("workflow_version") != version:
-        return {
-            "status": "resume_with_workflow_change",
-            "current": state.get("workflow_version"),
-            "requested": version,
-        }, 5
+    if state.get("schema_version") != SCHEMA_VERSION:
+        raise ValueError("unsupported workflow state; start a new run")
     invalid = [
         name
         for name, record in state.get("stages", {}).items()
@@ -616,8 +659,9 @@ def _resume_payload(
     )
 
 
-def _new_state(manifest: dict, manifest_id: dict, version: str) -> dict:
+def _new_state(manifest: dict, manifest_id: dict) -> dict:
     policy_keys = (
+        "performance_standard",
         "schedule_policy",
         "search_policy",
         "code_review_skill",
@@ -625,7 +669,6 @@ def _new_state(manifest: dict, manifest_id: dict, version: str) -> dict:
     )
     return {
         "schema_version": SCHEMA_VERSION,
-        "workflow_version": version,
         "created_at": utc_now(),
         "updated_at": utc_now(),
         "manifest": manifest_id,
@@ -636,15 +679,6 @@ def _new_state(manifest: dict, manifest_id: dict, version: str) -> dict:
             for key in policy_keys
             if key in manifest["configuration"]
         },
-        **(
-            {
-                "performance_effect_policy": policy(
-                    manifest["configuration"]["performance_effect_policy"]
-                )
-            }
-            if "performance_effect_policy" in manifest["configuration"]
-            else {}
-        ),
         "tuning_mode": manifest["configuration"].get("tuning_mode", "standard"),
         "reference_perf": manifest["configuration"].get("reference_perf"),
         "current_stage": None,
@@ -670,17 +704,16 @@ def command_start(args: argparse.Namespace) -> int:
     manifest_path = args.manifest.resolve()
     manifest = read_manifest(manifest_path)
     manifest_id = artifact_identity(manifest_path)
-    version = workflow_version(args)
     with state_lock(state_path):
         if state_path.exists():
             state = read_json(state_path)
-            _check_strict_settings(state, manifest)
+            validate_frozen_settings(state, manifest)
             payload, code = _resume_payload(
-                state, state_path, manifest_path, manifest_id, version
+                state, state_path, manifest_path, manifest_id
             )
             emit(json.dumps(payload, ensure_ascii=False))
             return code
-        state = _new_state(manifest, manifest_id, version)
+        state = _new_state(manifest, manifest_id)
         append_event(state, "start", message="输入与配置已冻结")
         commit(state_path, state)
     emit(
@@ -696,7 +729,11 @@ def command_start(args: argparse.Namespace) -> int:
     return 0
 
 
-def validate_frozen_effect_policy(state, manifest):
+def validate_frozen_settings(state, manifest):
+    if state.get("performance_standard") != manifest["configuration"].get(
+        "performance_standard"
+    ):
+        raise ValueError("frozen performance standard changed; use decision")
     if state.get("experience_policy") != manifest["configuration"].get(
         "experience_policy"
     ):
@@ -710,10 +747,8 @@ def validate_frozen_effect_policy(state, manifest):
         raise ValueError("search policy changed; start a new run")
     if state.get("schedule_policy") != manifest["configuration"].get("schedule_policy"):
         raise ValueError("schedule policy changed; start a new run")
-    if policy(state.get("performance_effect_policy")) != policy(
-        manifest["configuration"].get("performance_effect_policy")
-    ):
-        raise ValueError("performance effect policy changed; start a new run")
+    if state.get("schema_version") != SCHEMA_VERSION:
+        raise ValueError("unsupported workflow state; start a new run")
 
 
 def command_sync_manifest(args: argparse.Namespace) -> int:
@@ -722,7 +757,7 @@ def command_sync_manifest(args: argparse.Namespace) -> int:
         state = read_json(state_path)
         manifest_path = Path(state["manifest"]["path"])
         manifest = read_manifest(manifest_path)
-        validate_frozen_effect_policy(state, manifest)
+        validate_frozen_settings(state, manifest)
         fresh_manifest = artifact_identity(manifest_path)
         if state.get("strict_baseline") and fresh_manifest != state["manifest"]:
             raise ValueError(
@@ -797,61 +832,12 @@ def _check_model_schedule(value, manifest_path, extra):
     extra.extend([str(contract), str(gate), *checked["dependencies"]])
 
 
-def _recheck_conformance(path, identity):
-    import subprocess
-    from validate_schedule_contract import require
-
-    command = [
-        "timeout",
-        "60s",
-        sys.executable,
-        str(Path(__file__).with_name("validate_implementation_conformance.py")),
-    ]
-    git_identity = identity.get("git")
-    if git_identity:
-        # git 模式：identity 的 baseline/candidate 为 {commit, tree}，物理路径
-        # 与仓信息在 git 块；传 git 参数而非 legacy 目录参数。
-        command.extend(
-            [
-                "--git-repo",
-                git_identity["repo"],
-                "--baseline-rev",
-                git_identity["baseline_rev"],
-                "--candidate-rev",
-                git_identity["candidate_rev"],
-            ]
-        )
-        if git_identity.get("candidate_root"):
-            command.extend(["--candidate-root", git_identity["candidate_root"]])
-        for key in ("contract", "result", "manifest", "isolation_scope"):
-            command.extend(["--" + key.replace("_", "-"), identity[key]["path"]])
-    else:
-        for key in (
-            "contract",
-            "result",
-            "manifest",
-            "isolation_scope",
-            "baseline",
-            "candidate",
-        ):
-            command.extend(["--" + key.replace("_", "-"), identity[key]["path"]])
-    result = subprocess.run(
-        command + ["--verify-existing", str(path)],
-        capture_output=True,
-        text=True,
-        timeout=65,
-    )
-    require(
-        result.returncode == 0,
-        "implementation conformance is stale/invalid: " + result.stdout + result.stderr,
-    )
-
-
 def _check_implementation_schedule(
     value, level, manifest_path, selected_candidate, extra, path
 ):
     """Re-run implementation conformance and append its bound artifacts."""
-    from validate_schedule_contract import ref, require, verify_report
+    from validate_implementation_conformance import verify_gate
+    from validate_schedule_contract import ref, require
 
     identity = value["evidence_identity"]
     require(
@@ -876,14 +862,13 @@ def _check_implementation_schedule(
             ),
             "selected candidate differs from schedule conformance",
         )
-    _recheck_conformance(path, identity)
-    checked = verify_report(
-        value["schedule"]["runtime"]["path"],
-        manifest_path,
-        "runtime",
-        identity["candidate"].get("path")
-        or (identity.get("git", {}).get("candidate_root")),
-    )
+    try:
+        # The conformance gate already recomputes the runtime schedule.
+        checked = verify_gate(path)["schedule"]["report"]
+    except (OSError, KeyError, ValueError, TypeError, RuntimeError) as error:
+        raise ValueError(
+            f"implementation conformance is stale/invalid: {error}"
+        ) from error
     if level == "integration":
         require(
             checked.get("integration"),
@@ -1020,6 +1005,11 @@ def _baseline_artifacts(files: dict, manifest_path: Path) -> list[str]:
 
         _dsl_env_extra = verify_file(preflight["dsl_environment"])
     manifest = read_manifest(manifest_path)
+    if (
+        "performance_reference" not in manifest["configuration"]
+        or "request" not in manifest
+    ):
+        raise ValueError("baseline requires frozen request and performance_reference")
     if preflight.get("request_sha256") != manifest["request"]["sha256"]:
         raise ValueError("preflight request identity mismatch")
     saved = read_json(files["performance-targets.json"])
@@ -1039,74 +1029,85 @@ def _baseline_artifacts(files: dict, manifest_path: Path) -> list[str]:
     return extra
 
 
-def _gate_evidence_pair(gate: dict, key: str) -> tuple[Path, Path] | None:
-    side = gate["collections"].get("functional", {}).get(key)
-    if not side:
-        return None
-    return (
-        Path(side["baseline"]["evidence"]["path"]),
-        Path(side["candidate"]["evidence"]["path"]),
+def _geir_artifacts(manifest, files):
+    """Require fresh results for every frozen case on each of the four GEIR routes."""
+    import csv
+    import shlex
+
+    from prepare_case_sets import case_ids_from_collection
+    from validate_schedule_contract import require, verify_ref
+
+    cases = manifest.get("collections", {}).get("geir_full")
+    if cases is None:
+        return []
+    require("geir-regression.json" in files, "GEIR regression report required")
+    report = read_json(files["geir-regression.json"])
+    require(
+        report["cases"] == cases and file_sha(Path(cases["path"])) == cases["sha256"],
+        "GEIR inventory changed",
     )
-
-
-def _check_postprocess_gate(gate: dict, manifest_path: Path) -> list[str]:
-    from validate_postprocess_performance import validate
-
-    paths_by_kind = {
-        kind: (Path(item["baseline"]["path"]), Path(item["candidate"]["path"]))
-        for kind, item in gate["collections"].items()
-    }
-    functional_errors = _gate_evidence_pair(gate, "expected_errors")
-    functional_host_checks = _gate_evidence_pair(gate, "host_checks")
-    functional_baseline_failures = _gate_evidence_pair(gate, "baseline_failures")
-    host_gate = gate["collections"].get("functional", {}).get("host_checks") or {}
-    baseline_failure_gate = (
-        gate["collections"].get("functional", {}).get("baseline_failures") or {}
+    expected = case_ids_from_collection(cases)
+    require(expected, "GEIR inventory is empty")
+    refs = {}
+    kernel = verify_ref(report["kernel"], refs)
+    cache = report["cache"]
+    require(
+        cache["action"] in ("invalidate", "isolated"), "GEIR cache refresh required"
     )
-    effect_evidence = {
-        k: [Path(p) for p in v] for k, v in gate.get("effect_evidence", {}).items()
+    receipt = verify_ref(cache["receipt"], refs)
+    require(kernel.stat().st_size and receipt.stat().st_size, "empty GEIR evidence")
+    variants = {}
+    for source, binary in (("src", "false"), ("bin", "release")):
+        variants[f"{source}-static"] = {"-c=true", "-d=false", f"-b={binary}"}
+        variants[f"{source}-dyn"] = {"-c=false", "-d=true", f"-b={binary}"}
+    pending = {
+        (soc, v) for soc in manifest["configuration"]["target_socs"] for v in variants
     }
-    same_implementation = {
-        k: Path(p) for k, p in gate.get("same_implementation", {}).items()
-    }
-    if (
-        validate(
-            manifest_path,
-            gate["target_soc"],
-            paths_by_kind,
-            functional_errors=functional_errors,
-            functional_host_checks=functional_host_checks,
-            functional_baseline_failures=functional_baseline_failures,
-            effect_evidence=effect_evidence,
-            same_implementation=same_implementation,
+    results = set()
+    for run in report["runs"]:
+        key = run["soc"], run["variant"]
+        require(key in pending, "unexpected or duplicate GEIR route")
+        pending.remove(key)
+        command = shlex.split(run["command"])
+        flags = [v for v in command if v.startswith(("-c=", "-d=", "-b="))]
+        require(
+            len(command) >= 2
+            and Path(command[0]).name == "ttk"
+            and command[1] == "geir"
+            and len(flags) == 3
+            and set(flags) == variants[key[1]],
+            "wrong GEIR command",
         )
-        != gate
-        or gate["decision"] != "pass"
-    ):
-        raise ValueError("postprocess gate is stale or has regressions")
-    extra = [str(p) for pair in paths_by_kind.values() for p in pair]
-    if functional_errors:
-        extra.extend(str(p) for p in functional_errors)
-    if functional_host_checks:
-        extra.extend(str(p) for p in functional_host_checks)
-        extra.extend(
-            item["path"] for side in host_gate.values() for item in side["raw_evidence"]
+        loaded = verify_ref(run["loaded"], refs)
+        require(loaded.stat().st_size, "empty GEIR loaded artifact")
+        path = verify_ref(run["result"], refs)
+        require(
+            path not in results
+            and path.stat().st_mtime_ns > receipt.stat().st_mtime_ns,
+            "stale or reused GEIR result",
         )
-    if functional_baseline_failures:
-        extra.extend(str(p) for p in functional_baseline_failures)
-        extra.extend(
-            item["path"]
-            for side in baseline_failure_gate.values()
-            for item in side["raw_evidence"]
+        results.add(path)
+        with path.open(encoding="utf-8-sig", newline="") as stream:
+            rows = list(csv.DictReader(stream))
+        require(
+            len(rows) == len(expected)
+            and {row["case_id"] for row in rows} == expected
+            and all(row["status"] == "PASS" for row in rows),
+            "GEIR coverage or status failed",
         )
-    return extra
+    require(not pending, "missing GEIR routes")
+    return [cases["path"], *refs]
 
 
-def _integration_artifacts(files: dict, manifest_path: Path) -> list[str]:
+def _integration_artifacts(files: dict, manifest_path: Path, paths):
+    from git_workspace import verify_reuse
+    from validate_postprocess_performance import checked_gate_dependencies
+
     manifest = read_manifest(manifest_path)
     gates = {}
-    extra: list[str] = []
-    for path in files.values():
+    extra = _geir_artifacts(manifest, files)
+    # Each SoC may use the same basename in its own directory.
+    for path in dict.fromkeys(Path(raw).resolve() for raw in paths):
         if path.suffix != ".json":
             continue
         gate = read_json(path)
@@ -1116,27 +1117,29 @@ def _integration_artifacts(files: dict, manifest_path: Path) -> list[str]:
             "fast_forward",
             "merge",
         ):
+            verify_reuse(gate, manifest["configuration"]["target_socs"])
             smoke = gate.get("smoke")
             if isinstance(smoke, dict) and smoke.get("path"):
                 extra.append(smoke["path"])
             continue
         if (
-            gate.get("schema_version") not in (1, 2)
+            gate.get("schema_version") != 3
             or "target_soc" not in gate
             or "collections" not in gate
         ):
             continue
         if gate["target_soc"] in gates:
             raise ValueError("duplicate postprocess gate for target SoC")
-        extra.extend(_check_postprocess_gate(gate, manifest_path))
+        extra.extend(checked_gate_dependencies(gate, manifest_path))
         gates[gate["target_soc"]] = gate
-        for item in gate["collections"].values():
-            extra.extend(summary_dependency_paths(item["summary"]))
     if set(gates) != set(manifest["configuration"]["target_socs"]):
         raise ValueError(
             "postprocess requires both full inventories on every target SoC"
         )
-    return extra
+    return extra, {
+        soc: gate["collections"]["performance"]["summary"]
+        for soc, gate in gates.items()
+    }
 
 
 def _dsl_phase_artifacts(phase, files, manifest, manifest_path):
@@ -1232,7 +1235,7 @@ def check_phase_artifacts(
         extra.extend(_baseline_artifacts(files, manifest_path))
     if phase == "integration":
         check_code_review_report(manifest["configuration"], registered, manifest_path)
-        extra.extend(_integration_artifacts(files, manifest_path))
+        extra.extend(_integration_artifacts(files, manifest_path, registered)[0])
     return list(dict.fromkeys(paths + extra))
 
 
@@ -1242,10 +1245,8 @@ def _phase_artifact_check(
     manifest_path: Path,
     user_artifacts: list[str] | None = None,
 ) -> list[str]:
-    manifest = read_manifest(manifest_path)
-    if manifest["configuration"].get(
-        "workflow_layout"
-    ) != "four-stage-v1" or not args.stage.startswith("phase."):
+    read_manifest(manifest_path)
+    if not args.stage.startswith("phase."):
         return args.artifact or []
     phase = args.stage.removeprefix("phase.")
     if phase not in PHASES:
@@ -1278,28 +1279,18 @@ def _record_completion(record, state, args, timestamp):
     record["artifacts"] = [artifact_identity(path) for path in (args.artifact or [])]
 
 
-def _validate_checkpoint_summaries(stage, performance, manifest):
-    frozen_policy = policy(manifest["configuration"].get("performance_effect_policy"))
-    for key in ("round_summary", "cumulative_summary"):
-        saved = read_json(Path(performance[key]))
-        saved_policy = policy(
-            {
-                "id": saved.get("policy_id", "legacy_jitter_v1"),
-                "version": saved.get("policy_version", 1),
-            }
-        )
-        if saved_policy != frozen_policy:
-            raise ValueError("performance summary policy differs from frozen manifest")
-        if stage.startswith("integration.performance.") and regressed_case_ids(saved):
-            raise ValueError(
-                "integrated performance has regressions requiring original-code routing"
-            )
-        if (
-            stage == "final.performance" or stage.startswith("integration.performance.")
-        ) and saved.get("inconclusive_case_count", 0):
-            raise ValueError(
-                "final performance has inconclusive cases requiring confirmation"
-            )
+def _validate_checkpoint_summaries(stage, performance, manifest, standard=None):
+    standard = standard or effective_standard(manifest["configuration"])
+    for path in dict.fromkeys(
+        [performance["round_summary"], performance["cumulative_summary"]]
+    ):
+        saved = read_json(Path(path))
+        if not compatible_measurement(saved, standard):
+            raise ValueError("performance summary uses different measurement settings")
+        if stage == "final.performance" or stage.startswith("integration.performance."):
+            result = evaluate(saved, standard)
+            if result["decision"] != "pass":
+                raise ValueError(f"performance acceptance: {result['decision']}")
 
 
 def _complete_record(
@@ -1310,10 +1301,34 @@ def _complete_record(
     has_performance: bool,
 ) -> None:
     _record_completion(record, state, args, timestamp)
-    if has_performance or performance_checkpoint(args.stage):
+    manifest = read_manifest(Path(state["manifest"]["path"]))
+    # A screened or rejected trial may have no formal measurements. The search
+    # result below records the outcome and checks measured candidates.
+    search_round = "search_policy" in state and re.fullmatch(
+        rf"{search_policy.ROUND}\.complete", args.stage
+    )
+    if has_performance or (performance_checkpoint(args.stage) and not search_round):
         performance, paths = prepare_performance(args)
-        manifest = read_manifest(Path(state["manifest"]["path"]))
-        _validate_checkpoint_summaries(args.stage, performance, manifest)
+        _validate_checkpoint_summaries(
+            args.stage,
+            performance,
+            manifest,
+            effective_standard(manifest["configuration"], state),
+        )
+        if uses_original_baseline(manifest):
+            collection = manifest.get("collections", {}).get("performance_full")
+            if collection:
+                from prepare_case_sets import case_ids_from_collection
+
+                summary = read_json(Path(performance["cumulative_summary"]))
+                if {r["case_id"] for r in summary["cases"]} == case_ids_from_collection(
+                    collection
+                ):
+                    performance["scope"] = "full"
+                elif performance["scope"] == "full":
+                    raise ValueError(
+                        "full performance requires the complete performance inventory"
+                    )
         record["performance"] = performance
         paths = list(
             dict.fromkeys([item["path"] for item in record["artifacts"]] + paths)
@@ -1321,8 +1336,20 @@ def _complete_record(
         record["artifacts"] = [artifact_identity(path) for path in paths]
     else:
         record.pop("performance", None)
-    state["safe_restore_point"] = args.stage
-    state.setdefault("operator", {})["safe_restore_point"] = args.stage
+    # Rechecking an earlier checkpoint must not move recovery behind later work.
+    last = state.get("safe_restore_point")
+    rechecked = any(
+        event.get("kind") == "stage"
+        and event.get("stage") == args.stage
+        and event.get("status") == "complete"
+        for event in state.get("events", [])
+    )
+    if (
+        not rechecked
+        or state.get("stages", {}).get(last, {}).get("status") != "complete"
+    ):
+        state["safe_restore_point"] = args.stage
+        state.setdefault("operator", {})["safe_restore_point"] = args.stage
     current_stage = state.get("current_stage") or ""
     round_prefix = args.stage.removesuffix(".complete") + "."
     stage_matches = current_stage == args.stage
@@ -1428,7 +1455,8 @@ def _should_recompute_case_ledger(
     args: argparse.Namespace, record: dict, previous: dict
 ) -> bool:
     performance_affected = (
-        performance_checkpoint(args.stage)
+        args.stage == "phase.baseline"
+        or performance_checkpoint(args.stage)
         or record.get("performance")
         or previous.get("performance")
     )
@@ -1446,7 +1474,7 @@ def command_mark(args: argparse.Namespace) -> int:
         state = read_json(state_path)
         manifest_path = Path(state["manifest"]["path"])
         manifest = read_manifest(manifest_path)
-        validate_frozen_effect_policy(state, manifest)
+        validate_frozen_settings(state, manifest)
         strict_result = _check_mark_handoffs(args, state, manifest, manifest_path)
         previous = state.setdefault("stages", {}).get(args.stage, {})
         timestamp = utc_now()
@@ -1457,7 +1485,14 @@ def command_mark(args: argparse.Namespace) -> int:
         if args.context:
             record["context"] = args.context
         state["stages"][args.stage] = record
+        first_new_event = len(state.get("events", []))
         _complete_search_checkpoint(args, state, record, manifest)
+        if args.status == "complete":
+            for owner in [record, *state.get("events", [])[first_new_event:]]:
+                if owner.get("artifacts"):
+                    owner["artifacts"] = pin_workspace_refs(
+                        owner["artifacts"], state_path.parent, manifest
+                    )
         record.pop("strict_precision", None)
         if strict_result is not None:
             record["strict_precision"] = strict_result
@@ -1571,7 +1606,36 @@ def command_decision(args: argparse.Namespace) -> int:
         if args.safe_restore_point:
             operator["safe_restore_point"] = args.safe_restore_point
             state["safe_restore_point"] = args.safe_restore_point
-        append_event(state, "decision", message=message, awaiting=args.awaiting)
+        changes = getattr(args, "performance_standard", None)
+        if changes is None:
+            changes = {}
+        if not isinstance(changes, dict):
+            raise ValueError("--performance-standard expects a JSON object")
+        if changes:
+            if args.awaiting:
+                raise ValueError("performance settings need a decision")
+            manifest = read_manifest(Path(state["manifest"]["path"]))
+            config = manifest["configuration"]
+            previous = effective_standard(config, state)
+            operator["performance_overrides"] = merge_settings(
+                operator.get("performance_overrides", {}), changes
+            )
+            current = effective_standard(config, state)
+            if "objective" in changes:
+                from prepare_case_sets import _validate_objective
+
+                _validate_objective({"optimization_objective": current["objective"]})
+            if current != previous:
+                state.pop("terminal", None)
+                if measurement_settings(current) != measurement_settings(previous):
+                    _recompute_case_ledger(state, manifest)
+        append_event(
+            state,
+            "decision",
+            message=message,
+            awaiting=args.awaiting,
+            **({"performance_changes": changes} if changes else {}),
+        )
         commit(state_path, state)
     emit(
         json.dumps(
@@ -1633,87 +1697,6 @@ def command_structural_direction(args: argparse.Namespace) -> int:
     return 0
 
 
-def _adopt_schedule_policy(state, args, audit):
-    if not getattr(args, "adopt_schedule_policy", False):
-        return False
-    from validate_schedule_contract import policy_enabled, require
-
-    require(
-        "schedule_policy" not in state,
-        "schedule policy adoption requires an absent state field",
-    )
-    require(
-        audit["kind"] == "file" and Path(audit["path"]).stat().st_size > 0,
-        "schedule policy adoption requires a nonempty audit file",
-    )
-    manifest_path = Path(state["manifest"]["path"])
-    require(
-        artifact_identity(manifest_path) == state["manifest"],
-        "cannot adopt policy after manifest identity changed",
-    )
-    manifest = read_manifest(manifest_path)
-    require(
-        manifest.get("request", {}).get("path") and policy_enabled(manifest),
-        "policy adoption requires a matching frozen request and manifest policy",
-    )
-    occurred = set(state.get("stages", {}))
-    occurred.update(
-        event.get("stage") for event in state.get("events", []) if event.get("stage")
-    )
-    if state.get("current_stage"):
-        occurred.add(state["current_stage"])
-    require(
-        not any(
-            schedule_stage_kind(name) or ".acceptance." in name or ".selection" in name
-            for name in occurred
-        ),
-        "cannot adopt schedule policy after analysis/implementation/integration activity",
-    )
-    state["schedule_policy"] = manifest["configuration"]["schedule_policy"]
-    append_event(
-        state,
-        "schedule_policy_adopted",
-        audit=audit,
-        manifest=state["manifest"],
-        policy=state["schedule_policy"],
-        reason="explicit pre-analysis migration of an already frozen policy",
-    )
-    return True
-
-
-def command_migrate(args: argparse.Namespace) -> int:
-    state_path = args.state.resolve()
-    audit = artifact_identity(args.audit)
-    with state_lock(state_path):
-        state = read_json(state_path)
-        adopted = _adopt_schedule_policy(state, args, audit)
-        for stage in args.invalidate_stage or []:
-            record = state.setdefault("stages", {}).setdefault(stage, {})
-            record.update(
-                {
-                    "status": "invalid",
-                    "invalidated_at": utc_now(),
-                    "reason": "workflow_migration",
-                }
-            )
-        state["workflow_version"] = args.workflow_version
-        append_event(
-            state,
-            "workflow_migration",
-            audit=audit,
-            invalidated=args.invalidate_stage or [],
-            schedule_policy_adopted=adopted,
-        )
-        commit(state_path, state)
-    emit(
-        json.dumps(
-            {"status": "workflow_migrated", "invalidated": args.invalidate_stage or []},
-            ensure_ascii=False,
-        )
-    )
-    return 0
-
-
 def command_search_frontier(args: argparse.Namespace) -> int:
     """Validate, prune and rank a frontier; state remains owned by workflow events."""
     state = read_json(args.state.resolve())
@@ -1723,17 +1706,14 @@ def command_search_frontier(args: argparse.Namespace) -> int:
     )
     frontier = search_policy.load(args.frontier)
     contract = search_policy.load(args.contract) if args.contract else None
-    accepted = search_policy.accepted_from_state(args.state)
     payload = {"status": "valid", "round": frontier.get("round")}
     if args.no_go:
+        payload["advisory_only"] = True
         payload["axis_coverage"] = search_policy.axis_coverage(
             state, frontier, contract
         )
-        try:
-            search_policy.require_no_go(state, payload["axis_coverage"])
-        except ValueError as error:
-            payload.update(status="blocked", error=str(error))
     else:
+        accepted = search_policy.accepted_from_state(args.state)
         pruned = search_policy.prune(frontier, args.best_us)
         search_policy.validate_frontier(pruned, contract, manifest, accepted=accepted)
         observations = search_policy.view(state).get("observations", [])
@@ -1754,7 +1734,7 @@ def command_search_frontier(args: argparse.Namespace) -> int:
             json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
         )
     emit(json.dumps(payload, ensure_ascii=False))
-    return 2 if payload["status"] == "blocked" else 0
+    return 0
 
 
 def command_search_replan(args: argparse.Namespace) -> int:
@@ -1762,7 +1742,7 @@ def command_search_replan(args: argparse.Namespace) -> int:
     with state_lock(state_path):
         state = read_json(state_path)
         manifest = read_manifest(Path(state["manifest"]["path"]))
-        validate_frozen_effect_policy(state, manifest)
+        validate_frozen_settings(state, manifest)
         search_policy.require(
             search_policy.enabled(manifest), "search policy is not enabled"
         )
@@ -1858,7 +1838,7 @@ def command_verify(args: argparse.Namespace) -> int:
     with state_lock(state_path):
         state = read_json(state_path)
         manifest = read_manifest(Path(state["manifest"]["path"]))
-        validate_frozen_effect_policy(state, manifest)
+        validate_frozen_settings(state, manifest)
         current_manifest = artifact_identity(state["manifest"]["path"])
         if current_manifest["sha256"] != state["manifest"]["sha256"]:
             invalid.append({"kind": "manifest", "path": current_manifest["path"]})
@@ -1902,6 +1882,7 @@ def command_inspect(args: argparse.Namespace) -> int:
     if file_sha(Path(manifest_id["path"])) != manifest_id["sha256"]:
         raise ValueError("stale_inputs: run_manifest_changed")
     manifest = read_manifest(Path(manifest_id["path"]))
+    standard = effective_standard(manifest["configuration"], state)
     stages = state.get("stages", {})
     selected = args.stage or (
         [state["current_stage"]] if state.get("current_stage") else []
@@ -1913,7 +1894,17 @@ def command_inspect(args: argparse.Namespace) -> int:
         json.dumps(
             {
                 "manifest": manifest_id,
-                "configuration": manifest["configuration"],
+                "configuration": {
+                    **manifest["configuration"],
+                    "optimization_objective": standard["objective"],
+                    "performance_standard": standard,
+                },
+                "performance_standard": standard,
+                "best_performance": workflow_report.best_performance(
+                    *performance_view(state, manifest)
+                )
+                if uses_original_baseline(manifest)
+                else None,
                 "inputs": manifest["inputs"],
                 "collections": _inspect_collections(manifest),
                 "current_stage": state.get("current_stage"),
@@ -1953,43 +1944,15 @@ def command_render(args: argparse.Namespace) -> int:
     return 0
 
 
-def _check_structural_directions(state: dict, args: argparse.Namespace) -> None:
-    if args.status != "success" or args.reason_code != "completed":
-        return
-    unresolved = [
-        d
-        for d in state.get("structural_directions", [])
-        if d.get("status") in UNRESOLVED_STRUCTURAL_STATUSES
-    ]
-    if not unresolved:
-        return
-    ids = ", ".join(f"{d.get('id')}[{d.get('status')}]" for d in unresolved)
-    raise ValueError(
-        "cannot finish success/completed with unrealized structural directions: "
-        f"{ids}. Address each direction within the user's authorized scope, "
-        "or record it as realized / "
-        "infeasible_evidenced / blocked_by_precision. "
-        "If parking for a human decision, finish with "
-        "--status awaiting_operator --reason-code structural_headroom_unrealized."
-    )
-
-
-def _check_phase_completion(state: dict, args: argparse.Namespace) -> None:
+def _check_phase_completion(state: dict, args: argparse.Namespace) -> dict | None:
     if args.status != "success":
-        return
+        return None
     manifest_path = Path(state["manifest"]["path"])
     manifest = read_manifest(manifest_path)
-    validate_frozen_effect_policy(state, manifest)
-    if "search_policy" in state:
-        search_policy.require(
-            not search_policy.verify(state),
-            "search evidence changed; verify before finishing",
-        )
+    validate_frozen_settings(state, manifest)
     if artifact_identity(manifest_path) != state["manifest"]:
         raise ValueError("run manifest changed; verify before finishing")
     _check_strict_finish(state, manifest, manifest_path)
-    if manifest["configuration"].get("workflow_layout") != "four-stage-v1":
-        return
     for stage, saved in state.get("stages", {}).items():
         kind = schedule_stage_kind(
             stage,
@@ -2017,7 +1980,8 @@ def _check_phase_completion(state: dict, args: argparse.Namespace) -> None:
             files = {}
             for path in map(Path, paths):
                 files.setdefault(path.name, path)
-            _integration_artifacts(files, manifest_path)
+            return _integration_artifacts(files, manifest_path, paths)[1]
+    return None
 
 
 def _finish_case_ledger(
@@ -2032,7 +1996,7 @@ def _finish_case_ledger(
     try:
         manifest = read_manifest(Path(state["manifest"]["path"]))
         ledger = _recompute_case_ledger(state, manifest)
-        objective = manifest["configuration"].get("optimization_objective") or {}
+        objective = effective_standard(manifest["configuration"], state)["objective"]
         scope = (
             objective.get("scope")
             if objective.get("mode") == "target"
@@ -2051,8 +2015,65 @@ def _finish_case_ledger(
         return None, None
 
 
+def _record_delivery(state, manifest, summaries=None, ledger=None):
+    """Use only full-inventory gates revalidated at this finish."""
+    terminal = state["terminal"]
+    summaries = summaries or {}
+    config = manifest["configuration"]
+    targets = set(config["target_socs"])
+    complete = (
+        state.get("stages", {}).get("phase.integration", {}).get("status") == "complete"
+        and bool(targets)
+        and set(summaries) == targets
+    )
+    scores = {soc: score(summary) for soc, summary in summaries.items()}
+    accepted = complete and all(
+        row["decision"] == "pass" and scores[soc] is not None
+        for soc, row in summaries.items()
+    )
+    terminal.update(
+        execution_complete=complete,
+        delivery_scores=scores,
+        performance_accepted=accepted,
+        target_met=None,
+    )
+    objective = effective_standard(config, state)["objective"]
+    if objective.get("mode") != "target" or not accepted:
+        return
+    if objective.get("scope") == "per_case":
+        if ledger and not ledger.get("targets_error"):
+            terminal["target_met"] = not case_ledger.unresolved_cases(ledger)
+        return
+    if objective.get("scope") != "aggregate" or objective["metric"] not in (
+        "speedup",
+        "geomean_speedup",
+        "mean_speedup",
+        "min_speedup",
+    ):
+        return
+    import operator
+
+    compare = {"ge": operator.ge, "le": operator.le, "eq": operator.eq}[
+        objective["comparison"]
+    ]
+    terminal["target_met"] = all(
+        compare(value, float(objective["value"])) for value in scores.values()
+    )
+    if (
+        terminal["status"] == "success"
+        and terminal["reason_code"] == "completed"
+        and not terminal["target_met"]
+    ):
+        raise ValueError(
+            "the current full performance does not meet the active objective"
+        )
+
+
 def _record_terminal(
-    state: dict[str, Any], args: argparse.Namespace, ledger: dict[str, Any] | None
+    state: dict[str, Any],
+    args: argparse.Namespace,
+    ledger: dict[str, Any] | None,
+    summaries=None,
 ) -> None:
     state["terminal"] = {
         "status": args.status,
@@ -2060,6 +2081,12 @@ def _record_terminal(
         "message": args.message,
         "at": utc_now(),
     }
+    if args.status in ("success", "failed"):
+        path = state.get("manifest", {}).get("path")
+        if path and Path(path).is_file():
+            manifest = read_manifest(Path(path))
+            if uses_original_baseline(manifest):
+                _record_delivery(state, manifest, summaries, ledger)
     # Machine-generated honesty block: an unresolved case ledger is attached to
     # every terminal record, so "优化不动" cannot silently absorb "预算耗尽".
     summary = case_ledger.terminal_summary(ledger) if ledger else None
@@ -2081,11 +2108,15 @@ def command_finish(args: argparse.Namespace) -> int:
     state_path = args.state.resolve()
     with state_lock(state_path):
         state = read_json(state_path)
-        if "search_policy" in state and args.reason_code in (
-            "no_material_improvement",
-            "ceiling_bound",
+        if "search_policy" in state and (
+            args.status == "success"
+            or args.reason_code in case_ledger.CONVERGENCE_REASON_CODES
         ):
-            search_policy.require_search_no_go(state)
+            errors = search_policy.verify(state)
+            search_policy.require(
+                not errors,
+                f"search evidence changed; verify before finishing: {errors}",
+            )
         ledger, objective_scope = _finish_case_ledger(state, args)
         if args.reason_code in case_ledger.CONVERGENCE_REASON_CODES:
             case_ledger.gate_convergence_finish(ledger)
@@ -2097,9 +2128,8 @@ def command_finish(args: argparse.Namespace) -> int:
             # Issue #205: an aggregate metric passing (e.g. geomean >= 1.48)
             # must not be reported ACHIEVED while per-case bottom lines fail.
             case_ledger.gate_per_case_objective(ledger)
-        _check_structural_directions(state, args)
-        _check_phase_completion(state, args)
-        _record_terminal(state, args, ledger)
+        summaries = _check_phase_completion(state, args)
+        _record_terminal(state, args, ledger, summaries)
         append_event(state, "finish", message=args.message, status=args.status)
         commit(state_path, state)
     emit(
@@ -2123,7 +2153,6 @@ def parser() -> argparse.ArgumentParser:
             "finish": command_finish,
             "inspect": command_inspect,
             "mark": command_mark,
-            "migrate": command_migrate,
             "progress": command_progress,
             "remaining_work": command_remaining_work,
             "render": command_render,

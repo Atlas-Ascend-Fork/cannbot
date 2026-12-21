@@ -163,7 +163,7 @@ def test_unfrozen_target_is_rejected_before_any_device_probe(
 ):
     from device_fixture import bare_plan
 
-    identity = {"kernel_name": "A", "runner": ["/frozen/app"]}
+    identity = {"report_op_name": "A", "runner": ["/frozen/app"]}
     plan = bare_plan(backend.PROTOCOL)
     plan.update(frequency_policy="record_only", identities={"baseline": identity})
     target = (

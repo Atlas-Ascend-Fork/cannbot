@@ -16,6 +16,8 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import shutil
+from tempfile import NamedTemporaryFile
 from pathlib import Path
 from typing import Any
 
@@ -51,24 +53,16 @@ def read_json(path: Path) -> dict[str, Any]:
     return value
 
 
-def validate_source(manifest: dict[str, Any], run_root: Path | None = None) -> dict[str, Any]:
+def validate_source(manifest: dict[str, Any]) -> dict[str, Any]:
     frozen = manifest.get("inputs", {}).get("code")
-    if not isinstance(frozen, dict) or not frozen.get("path") or not frozen.get("sha256"):
+    if (
+        not isinstance(frozen, dict)
+        or not frozen.get("path")
+        or not frozen.get("sha256")
+    ):
         raise ValueError("run manifest has no frozen code identity")
-    current = code_identity(Path(frozen["path"]), recorded=frozen)
+    current = code_identity(Path(frozen["path"]))
     if current["sha256"] != frozen["sha256"]:
-        # Integration writeback legitimately rewrites the original project after the
-        # baseline freeze. The frozen content is preserved by the run's canonical
-        # snapshot (five-stage layout); accept it only on an exact frozen-SHA match.
-        if run_root is not None:
-            # New four-stage layout keeps the archive under baseline/; older
-            # five-stage runs keep it under preparation/ (read-only legacy path).
-            for snapshot in (
-                run_root / "baseline" / "original_snapshot",
-                run_root / "preparation" / "original_snapshot",
-            ):
-                if snapshot.is_dir() and code_identity(snapshot)["sha256"] == frozen["sha256"]:
-                    return frozen
         raise ValueError("frozen source identity changed")
     return frozen
 
@@ -86,26 +80,11 @@ def file_contains_any(path: Path, values: list[str]) -> bool:
     return False
 
 
-def _effective_source_identity(item: dict[str, Any], run_root: Path | None) -> dict[str, str]:
-    """Live path when intact; else the run-snapshot copy with the RECORDED sha."""
-    recorded_path = Path(item["path"])
-    actual = file_identity(recorded_path)
-    if actual["sha256"] == item["sha256"]:
-        return actual
-    if run_root is not None:
-        for candidate in (
-            run_root / "baseline" / "original_snapshot" / recorded_path.name,
-            run_root / "preparation" / "original_snapshot" / recorded_path.name,
-        ):
-            if candidate.is_file() and sha256_file(candidate) == item["sha256"]:
-                return file_identity(candidate)
-    raise ValueError(f"runtime source artifact identity changed: {actual['path']}")
-
-
 def validate_runtime_evidence(
     path: Path,
-    run_root: Path | None = None,
+    retained: dict[str, str] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, str]], list[dict[str, str]]]:
+    retained = retained or {}
     evidence = read_json(path)
     if not str(evidence.get("method", "")).strip():
         raise ValueError("runtime evidence requires a non-empty method")
@@ -116,7 +95,11 @@ def validate_runtime_evidence(
     for item in raw_sources:
         if not isinstance(item, dict) or not item.get("path") or not item.get("sha256"):
             raise ValueError("runtime source_artifacts require path and sha256")
-        sources.append(_effective_source_identity(item, run_root))
+        source = retained.get(item["path"], item["path"])
+        actual = file_identity(Path(source))
+        if actual["sha256"] != item["sha256"]:
+            raise ValueError(f"runtime source artifact identity changed: {source}")
+        sources.append(actual)
     raw_artifacts = evidence.get("loaded_artifacts")
     if not isinstance(raw_artifacts, list) or not raw_artifacts:
         raise ValueError("runtime evidence requires loaded_artifacts")
@@ -124,7 +107,7 @@ def validate_runtime_evidence(
     for item in raw_artifacts:
         if not isinstance(item, dict) or not item.get("path") or not item.get("sha256"):
             raise ValueError("runtime loaded_artifacts require path and sha256")
-        actual = file_identity(Path(item["path"]))
+        actual = file_identity(Path(retained.get(item["path"], item["path"])))
         if actual["sha256"] != item["sha256"]:
             raise ValueError(f"loaded artifact identity changed: {actual['path']}")
         if not any(
@@ -134,45 +117,26 @@ def validate_runtime_evidence(
             )
             for source in sources
         ):
-            raise ValueError(f"runtime evidence does not identify loaded artifact: {actual['path']}")
+            raise ValueError(
+                f"runtime evidence does not identify loaded artifact: {actual['path']}"
+            )
         loaded.append(actual)
     return evidence, loaded, sources
 
 
-def _run_root(identity_path: Path) -> Path | None:
-    """Nearest ancestor directory holding the run manifest (run root)."""
-    for ancestor in identity_path.resolve().parents:
-        if (ancestor / "run-manifest.json").is_file():
-            return ancestor
-    return None
-
-
-def _baseline_anchor(run_root: Path | None) -> dict[str, str] | None:
-    """The frozen baseline commit recorded by baseline finalize (four-stage git flow).
-
-    Under the default (b) dirty policy the manifest's source-tree hash covers the
-    user worktree (HEAD + uncommitted changes) while the measured baseline is the
-    committed state; the execution-identity chain therefore anchors on the
-    immutable baseline commit, and the directory hash stays a user-worktree
-    reference.
-    """
-    if run_root is None:
+def _baseline_anchor(run_root: Path) -> dict[str, str] | None:
+    path = run_root / "baseline" / "baseline.json"
+    if not path.is_file():
         return None
-    payload = None
-    for name in ("baseline.json", "baseline-finalize.json"):
-        path = run_root / "baseline" / name
-        if path.is_file():
-            payload = json.loads(path.read_text(encoding="utf-8"))
-            break
-    if payload is None:
-        return None
-    commit, tree = payload.get("baseline_commit"), payload.get("baseline_tree_sha")
-    if isinstance(commit, str) and isinstance(tree, str):
-        return {"kind": "git-baseline", "commit": commit, "tree_sha": tree}
-    return None
+    info = read_json(path)
+    return {
+        "kind": "git-baseline",
+        "commit": info["baseline_commit"],
+        "tree_sha": info["baseline_tree_sha"],
+    }
 
 
-def _anchor_worktree_check(run_root: Path, anchor: dict[str, str]) -> None:
+def _anchor_worktree_check(worktree: Path, anchor: dict[str, str]) -> None:
     """The build source (run worktree) must equal the frozen baseline tree.
 
     Both conditions matter: HEAD must sit on the frozen baseline commit AND the
@@ -183,15 +147,17 @@ def _anchor_worktree_check(run_root: Path, anchor: dict[str, str]) -> None:
 
     from git_tree import GitError, tree_sha
 
-    worktree = run_root / "worktree"
     if not worktree.is_dir():
-        return
+        raise ValueError("prepared workspace missing at baseline build")
     status = _sp.run(
         ("git", "-C", str(worktree), "status", "--porcelain"),
-        capture_output=True, text=True,
+        capture_output=True,
+        text=True,
     )
     if status.returncode != 0:
-        raise ValueError(f"cannot inspect the run worktree status: {status.stderr.strip()}")
+        raise ValueError(
+            f"cannot inspect the run worktree status: {status.stderr.strip()}"
+        )
     if status.stdout.strip():
         raise ValueError(
             "run worktree has uncommitted changes: the measured source differs "
@@ -215,7 +181,7 @@ def _anchor_resolves(anchor: dict[str, str], manifest: dict[str, Any]) -> bool:
 
     repo = Path(manifest["inputs"]["code"]["path"])
     try:
-        actual = run_git(repo, "rev-parse", f'{anchor["commit"]}^{{tree}}').strip()
+        actual = run_git(repo, "rev-parse", f"{anchor['commit']}^{{tree}}").strip()
     except (GitError, OSError):
         return False
     return actual == anchor["tree_sha"]
@@ -224,24 +190,27 @@ def _anchor_resolves(anchor: dict[str, str], manifest: dict[str, Any]) -> bool:
 def validate_document(
     manifest: dict[str, Any],
     document: dict[str, Any],
-    run_root: Path | None = None,
 ) -> dict[str, Any]:
     if document.get("schema_version") != SCHEMA_VERSION:
-        raise ValueError(f"unsupported execution identity schema: {document.get('schema_version')}")
+        raise ValueError(
+            f"unsupported execution identity schema: {document.get('schema_version')}"
+        )
     anchor = document.get("source_anchor")
-    if isinstance(anchor, dict) and anchor.get("kind") == "git-baseline":
-        if not _anchor_resolves(anchor, manifest):
+    source = manifest["inputs"]["code"]
+    if anchor is not None:
+        mismatch = (
+            anchor.get("kind") != "git-baseline"
+            or anchor.get("commit") != (source.get("git") or {}).get("head_commit")
+            or anchor.get("tree_sha") != source["sha256"]
+        )
+        if mismatch or not _anchor_resolves(anchor, manifest):
             raise ValueError(
                 "execution identity baseline anchor does not resolve to the recorded "
                 "tree; the frozen baseline commit is missing or rewritten"
             )
-    if anchor is not None:
-        # With a git-baseline anchor the immutable commit is the identity source;
-        # a drifted user worktree (directory hash) does not invalidate the chain.
-        source = manifest["inputs"]["code"]
     else:
-        source = validate_source(manifest, run_root)
-    if document.get("source") != source and anchor is None:
+        validate_source(manifest)
+    if document.get("source") != source:
         raise ValueError("execution identity source does not match the run manifest")
 
     targets = document.get("targets")
@@ -256,11 +225,11 @@ def validate_document(
         )
 
     for target in targets:
-        _validate_target(target, run_root)
+        _validate_target(target)
     return document
 
 
-def _validate_target(target: dict[str, Any], run_root: Path | None) -> None:
+def _validate_target(target: dict[str, Any]) -> None:
     target_soc = target["target_soc"]
     build = target.get("build", {})
     runtime = target.get("runtime", {})
@@ -280,18 +249,14 @@ def _validate_target(target: dict[str, Any], run_root: Path | None) -> None:
     evidence_path = Path(evidence_identity.get("path", ""))
     if file_identity(evidence_path) != evidence_identity:
         raise ValueError(f"{target_soc}: runtime evidence identity changed")
-    evidence, loaded, sources = validate_runtime_evidence(evidence_path, run_root)
+    evidence, loaded, sources = validate_runtime_evidence(
+        evidence_path, runtime.get("retained")
+    )
     if evidence.get("target_soc") not in (None, target_soc):
         raise ValueError(f"{target_soc}: runtime evidence target SoC mismatch")
     if loaded != runtime.get("loaded_artifacts"):
         raise ValueError(f"{target_soc}: runtime loaded artifact identity changed")
-    recorded_sources = runtime.get("source_artifacts")
-    expected_sources = [
-        _effective_source_identity(item, run_root)
-        for item in recorded_sources
-        if isinstance(item, dict)
-    ] if isinstance(recorded_sources, list) else []
-    if sources != expected_sources:
+    if sources != runtime.get("source_artifacts"):
         raise ValueError(f"{target_soc}: runtime source artifact identity changed")
     built_hashes = {item["sha256"] for item in built}
     missing = [item["path"] for item in loaded if item["sha256"] not in built_hashes]
@@ -301,10 +266,12 @@ def _validate_target(target: dict[str, Any], run_root: Path | None) -> None:
         )
 
 
-def validate_execution_identity(manifest_path: Path, identity_path: Path) -> dict[str, Any]:
+def validate_execution_identity(
+    manifest_path: Path, identity_path: Path
+) -> dict[str, Any]:
     manifest = load_manifest(manifest_path.resolve())
     document = read_json(identity_path.resolve())
-    return validate_document(manifest, document, _run_root(identity_path))
+    return validate_document(manifest, document)
 
 
 def dependency_paths(document: dict[str, Any]) -> list[str]:
@@ -318,22 +285,65 @@ def dependency_paths(document: dict[str, Any]) -> list[str]:
     return list(dict.fromkeys(paths))
 
 
+def _retain_workspace_files(target: dict, run: Path, workspace: Path) -> None:
+    """Keep only referenced artifacts, keyed by their verified byte digest."""
+    build, runtime = target["build"], target["runtime"]
+    files = [
+        build["log"],
+        *build["artifacts"],
+        runtime["evidence"],
+        *runtime["source_artifacts"],
+        *runtime["loaded_artifacts"],
+    ]
+    for item in files:
+        source = Path(item["path"])
+        if not source.is_relative_to(workspace):
+            continue
+        stable = run / "baseline" / "build-evidence" / item["sha256"]
+        if not stable.is_file():
+            stable.parent.mkdir(parents=True, exist_ok=True)
+            with (
+                NamedTemporaryFile(dir=stable.parent) as tmp,
+                source.open("rb") as stream,
+            ):
+                shutil.copyfileobj(stream, tmp)
+                tmp.flush()
+                if sha256_file(Path(tmp.name)) != item["sha256"]:
+                    raise ValueError(
+                        f"workspace artifact changed during record: {source}"
+                    )
+                try:
+                    stable.hardlink_to(tmp.name)
+                except FileExistsError:
+                    pass  # The complete identity is verified against its hashes below.
+        if stable.resolve() != stable:
+            raise ValueError(f"invalid archived workspace evidence: {stable}")
+        # Original loader logs and the runtime JSON keep their original paths.
+        runtime.setdefault("retained", {})[str(source)] = str(stable)
+        item["path"] = str(stable)
+
+
 def record(args: argparse.Namespace) -> dict[str, Any]:
     manifest_path = args.manifest.resolve()
     manifest = load_manifest(manifest_path)
-    anchor = _baseline_anchor(_run_root(args.out))
-    if anchor:
-        # With a git-baseline anchor the immutable baseline commit is the
-        # identity source; a drifted user worktree (e.g. cleaned per the frozen
-        # dirty policy) does not invalidate the chain. The build source itself
-        # is checked against the frozen baseline tree below.
+    run = manifest_path.parent
+    anchor = None
+    registration = manifest["inputs"].get("workspace")
+    if registration:
+        actual = file_identity(manifest_path.parent / "baseline/baseline.json")
+        if any(registration.get(k) != v for k, v in actual.items()):
+            raise ValueError("prepared workspace registration changed")
+        anchor = _baseline_anchor(run)
+        workspace = Path(read_json(Path(registration["path"]))["path"])
+        _anchor_worktree_check(workspace, anchor)
         source = manifest["inputs"]["code"]
-        _anchor_worktree_check(_run_root(args.out), anchor)
     else:
         source = validate_source(manifest)
     expected_socs = set(manifest["configuration"]["target_socs"])
     if args.target_soc not in expected_socs:
-        raise ValueError(f"target SoC is not frozen in the run manifest: {args.target_soc}")
+        raise ValueError(
+            f"target SoC is not frozen in the run manifest: {args.target_soc}"
+        )
     if not str(args.build_command).strip():
         raise ValueError("build command is missing")
 
@@ -359,39 +369,59 @@ def record(args: argparse.Namespace) -> dict[str, Any]:
             "loaded_artifacts": loaded,
         },
     }
+    if anchor:
+        _retain_workspace_files(target, run, workspace)
     document = (
         read_json(args.out)
         if args.out.is_file()
         else {"schema_version": SCHEMA_VERSION, "source": source, "targets": []}
     )
-    if document.get("schema_version") != SCHEMA_VERSION or document.get("source") != source:
-        raise ValueError("existing execution identity belongs to another source or schema")
+    if (
+        document.get("schema_version") != SCHEMA_VERSION
+        or document.get("source") != source
+    ):
+        raise ValueError(
+            "existing execution identity belongs to another source or schema"
+        )
     if anchor:
         document["source_anchor"] = anchor
-    targets = [item for item in document.get("targets", []) if item.get("target_soc") != args.target_soc]
+    targets = [
+        item
+        for item in document.get("targets", [])
+        if item.get("target_soc") != args.target_soc
+    ]
     targets.append(target)
     document["targets"] = sorted(targets, key=lambda item: item["target_soc"])
     complete = {item["target_soc"] for item in targets} == expected_socs
     if complete:
         validate_document(manifest, document)
     atomic_json(args.out, document)
-    return {"status": "complete" if complete else "pending", "identity": str(args.out.resolve())}
+    return {
+        "status": "complete" if complete else "pending",
+        "identity": str(args.out.resolve()),
+    }
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    record_parser = subparsers.add_parser("record", help="record one target SoC build/load identity")
+    record_parser = subparsers.add_parser(
+        "record", help="record one target SoC build/load identity"
+    )
     record_parser.add_argument("--manifest", type=Path, required=True)
     record_parser.add_argument("--target-soc", required=True)
     record_parser.add_argument("--build-command", required=True)
     record_parser.add_argument("--build-log", type=Path, required=True)
-    record_parser.add_argument("--built-artifact", type=Path, action="append", required=True)
+    record_parser.add_argument(
+        "--built-artifact", type=Path, action="append", required=True
+    )
     record_parser.add_argument("--runtime-evidence", type=Path, required=True)
     record_parser.add_argument("--out", type=Path, required=True)
 
-    validate_parser = subparsers.add_parser("validate", help="validate complete target coverage and provenance")
+    validate_parser = subparsers.add_parser(
+        "validate", help="validate complete target coverage and provenance"
+    )
     validate_parser.add_argument("--manifest", type=Path, required=True)
     validate_parser.add_argument("--identity", type=Path, required=True)
     return parser.parse_args()
@@ -410,7 +440,9 @@ def main() -> int:
                 "dependencies": dependency_paths(document),
             }
     except (OSError, ValueError, KeyError, TypeError) as error:
-        emit(json.dumps({"status": "invalid", "reason": str(error)}, ensure_ascii=False))
+        emit(
+            json.dumps({"status": "invalid", "reason": str(error)}, ensure_ascii=False)
+        )
         return 2
     emit(json.dumps(result, ensure_ascii=False, sort_keys=True))
     return 0

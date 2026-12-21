@@ -34,23 +34,11 @@ def test_dispatcher_reads_role_template_before_dispatch() -> None:
     assert "workflows/prompts/<role>.md" in routes
     assert "派发准备未完成" in routes
 
-    orchestration = read(WORKFLOW / "SKILL.md")
-    assert "派发前检查" in orchestration
-    assert "workflows/prompts/<role>.md" in orchestration
-
-    contract = read(WORKFLOW / "references/workflow-contract.md")
-    assert "workflows/prompts/<role>.md" in contract
-    assert "逐字段填写信封" in contract
-
 
 def test_envelope_paths_are_absolute_and_placeholders_are_not_env_vars() -> None:
     routes = read(WORKFLOW / "workflows/task-prompts.md")
     assert "不是环境变量" in routes
     assert "工作流脚本" in routes
-
-    contract = read(WORKFLOW / "references/workflow-contract.md")
-    assert "占位符而非环境变量" in contract
-    assert "常规相对路径操作不受影响" in contract
 
 
 def test_path_rule_is_scoped_not_a_general_relative_path_ban() -> None:

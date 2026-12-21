@@ -18,20 +18,19 @@ import csv
 import fcntl
 import json
 import os
-import statistics
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
 
+from receipts import check_receipt, read, receipt
 from profile_evidence import (
-    check_receipt,
-    raw_sample,
-    read,
-    receipt,
     require,
     timestamp,
     validate_plan,
+    measurement_standard,
 )
 import report_contract
+from report_common import account, operation, timed
 
 
 def now():
@@ -63,7 +62,7 @@ def sample_value(attempt, identity, plan):
     report_contract.check_command(attempt["command"], identity, plan)
     for key in ("run_log", "archive", "import_log", "summary"):
         check_receipt(attempt[key])
-    report_contract.validate_publication(
+    return report_contract.publication_sample(
         attempt,
         Path(attempt["archive"]["path"]),
         Path(attempt["summary"]["path"]),
@@ -71,7 +70,11 @@ def sample_value(attempt, identity, plan):
         Path(attempt["import_log"]["path"]).read_text(errors="replace"),
         plan,
     )
-    return raw_sample(Path(attempt["summary"]["path"]), identity, plan)
+
+
+def sample_count(plan, variant):
+    """The order includes reused samples and any extra samples for this side."""
+    return sum(slot["variant"] == variant for slot in plan["order"])
 
 
 def reused_samples(plan):
@@ -80,7 +83,7 @@ def reused_samples(plan):
         isinstance(reuse, dict) and set(reuse) <= set(plan["identities"]),
         "invalid reuse variants",
     )
-    samples, archives, pids = {}, set(), set()
+    samples = {}
     for variant, source in reuse.items():
         collection = read(check_receipt(source["collection"])["path"])
         previous = read(check_receipt(collection["plan"])["path"])
@@ -101,7 +104,6 @@ def reused_samples(plan):
                     "environment",
                     "snapshot",
                     "precision_policy",
-                    "samples_per_variant",
                 )
             )
             and previous.get("frequency_policy", "rated")
@@ -112,9 +114,11 @@ def reused_samples(plan):
         rows = [
             row for row in collection["samples"] if row["variant"] == source["variant"]
         ]
+        # Reuse the entire old side as a prefix, never a handpicked subset.
+        count = sample_count(previous, source["variant"])
         require(
-            sorted(row["sample_index"] for row in rows)
-            == list(range(plan["samples_per_variant"])),
+            previous["samples_per_variant"] <= count <= sample_count(plan, variant)
+            and sorted(row["sample_index"] for row in rows) == list(range(count)),
             "reuse requires the complete side's samples",
         )
         for row in rows:
@@ -139,25 +143,179 @@ def reused_samples(plan):
             # identity must match even after candidate -> baseline promotions.
             value, pid = sample_value(
                 {**attempt, "variant": source["variant"]},
-                previous["identities"][source["variant"]], previous,
+                previous["identities"][source["variant"]],
+                previous,
             )
-            archive = attempt["archive"]["path"]
-            require(
-                archive not in archives and pid not in pids,
-                "reused capture duplicated across slots",
-            )
-            archives.add(archive)
-            pids.add(pid)
             samples[variant, row["sample_index"]] = (
                 {"attempts": attempts, "reused_from": source},
                 value,
+                pid,
             )
     return samples
 
 
 def collect(plan_path, registration_path, output, report_context=None):
+    with operation() as totals:
+        try:
+            _collect(plan_path, registration_path, output, report_context, totals)
+        except (OSError, ValueError, KeyError) as error:
+            error.timing = totals
+            raise
+    print(
+        json.dumps(
+            {
+                "status": "complete",
+                "collection": str(Path(output).resolve() / "collection.json"),
+                "timing": totals,
+            }
+        )
+    )
+    return totals
+
+
+def _bind_collection(output, plan_path, registration_path):
+    binding = {
+        "plan": receipt(plan_path),
+        "registration": receipt(registration_path),
+    }
+    binding_path = output / "collection-binding.json"
+    if binding_path.exists():
+        require(
+            read(binding_path) == binding,
+            "collection belongs to another plan or registration",
+        )
+    else:
+        require(
+            not any(output.glob("sample-*/attempt-*")),
+            "existing attempts have no plan binding; audit before resuming",
+        )
+        atomic(binding_path, binding)
+    return binding["plan"]
+
+
+def _recover(plan, identity, directory, attempt):
+    attempt_path = directory / "attempt.json"
+    check_receipt(plan["tool"])
+    recovery = directory / f"recovery-{len(attempt.get('recovery_history', [])):02d}"
+    recovery.mkdir()
+    atomic(recovery / "attempt.json", attempt)
+    history = [
+        *attempt.get("recovery_history", []),
+        receipt(recovery / "attempt.json"),
+    ]
+    with timed("parse_seconds"):
+        attempt = report_contract.recover_attempt(plan, identity, attempt, recovery)
+    attempt["recovery_history"] = history
+    atomic(attempt_path, attempt)
+    return attempt
+
+
+def _resume(folder, slot, plan, reuse):
+    attempts = []
+    complete = None
+    identity = plan["identities"][slot["variant"]]
+    for directory in sorted(folder.glob("attempt-*")):
+        require(reuse is None, "reused slot also has local captures")
+        attempt_path = directory / "attempt.json"
+        require(
+            attempt_path.is_file(),
+            f"retain/audit interrupted attempt before resuming: {directory}",
+        )
+        attempt = read(attempt_path)
+        require(not complete, "attempt exists after a successful capture")
+        require(
+            {k: attempt.get(k) for k in slot} == slot,
+            "existing attempt belongs to another slot",
+        )
+        check_receipt(attempt["run_log"])
+        if attempt.get("status") == "needs_review":
+            attempt = _recover(plan, identity, directory, attempt)
+        if attempt.get("status") == "valid":
+            complete = attempt
+        else:
+            require(
+                attempt.get("status") == "failed" and not attempt.get("archive"),
+                f"published/ambiguous capture needs review, not resampling: {directory}",
+            )
+            report_contract.validate_failure(
+                attempt, Path(attempt["run_log"]["path"]).read_text(), plan
+            )
+        attempts.append(receipt(attempt_path))
+    return attempts, complete
+
+
+def _capture(plan, slot, folder, attempts, report_context):
+    identity = plan["identities"][slot["variant"]]
+    attempt_dir = folder / f"attempt-{len(attempts):02d}"
+    attempt_dir.mkdir()
+    try:
+        attempt = report_contract.collect_attempt(
+            plan, identity, slot, attempt_dir, report_context
+        )
+    except BaseException:
+        # Pure preflight can fail before creating evidence. Preserve
+        # any partial files, but do not let an empty directory block retry.
+        try:
+            attempt_dir.rmdir()
+        except OSError:
+            pass
+        raise
+    atomic(attempt_dir / "attempt.json", attempt)
+    attempts.append(receipt(attempt_dir / "attempt.json"))
+    require(
+        attempt["status"] == "valid",
+        f"retained {attempt['status']} attempt: {attempt_dir}; inspect before resuming",
+    )
+    return attempt
+
+
+def _publish(output, plan, plan_receipt, statistic, rows, values, totals, start):
+    import time
+
+    collection = output / "collection.json"
+    payload = dict(
+        schema_version=1,
+        kind=plan["kind"],
+        plan=plan_receipt,
+        statistic=statistic,
+        samples=rows,
+    )
+    old = read(collection) if collection.exists() else {}
+    if any(old.get(k) != v for k, v in payload.items()):
+        # Unchanged offline reads must not alter a registered collection's SHA.
+        atomic(
+            collection,
+            {
+                **payload,
+                "timing": {**totals, "wall_seconds": time.monotonic() - start},
+            },
+        )
+    outputs = {plan["baseline_variant"]: "baseline.csv"}
+    if "candidate_variant" in plan:
+        outputs[plan["candidate_variant"]] = "candidate.csv"
+    for variant, name in outputs.items():
+        require(
+            len(values[variant]) == sample_count(plan, variant),
+            "missing independent captures",
+        )
+        with (output / name).open("w") as stream:
+            writer = csv.writer(stream)
+            writer.writerow(["case_id", "total_us"])
+            writer.writerow(
+                [
+                    plan["effect_case_id"],
+                    report_contract.reduce_samples(values[variant], statistic),
+                ]
+            )
+
+
+def _collect(plan_path, registration_path, output, report_context, totals):
+    import time
+
+    start = time.monotonic()
     plan_path, output = Path(plan_path).resolve(), Path(output).resolve()
-    plan, _ = validate_plan(plan_path)
+    plan = validate_plan(plan_path)
+    statistic = measurement_standard(plan)["statistic"]
     if report_context is None:
         report_context = plan.get("report_context")
     registration = read(registration_path)
@@ -165,112 +323,56 @@ def collect(plan_path, registration_path, output, report_context=None):
         receipt(plan_path) in registration.get("artifacts", []),
         "register this plan before collecting",
     )
-    require(
-        timestamp(registration["issued_at"]) < timestamp(now()),
-        "registration is not in the past",
-    )
-    reused = reused_samples(plan)
+    registered_at = timestamp(registration["issued_at"])
+    require(registered_at < timestamp(now()), "registration is not in the past")
+    account(prepare_seconds=time.monotonic() - start)
+    with timed("parse_seconds"):
+        reused = reused_samples(plan)
     output.mkdir(parents=True, exist_ok=True)
     rows, values = [], {v: [] for v in plan["identities"]}
+    pids = set()
     # Keep one plan's resumption from starting overlapping device captures.
-    with (output / ".collector.lock").open("a") as lock:
+    with (output / ".collector.lock").open("a") as lock, ExitStack() as stack:
+        leased = False
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        binding = {
-            "plan": receipt(plan_path),
-            "registration": receipt(registration_path),
-        }
-        binding_path = output / "collection-binding.json"
-        if binding_path.exists():
-            require(
-                read(binding_path) == binding,
-                "collection belongs to another plan or registration",
-            )
-        else:
-            require(
-                not any(output.glob("sample-*/attempt-*")),
-                "existing attempts have no plan binding; audit before resuming",
-            )
-            atomic(binding_path, binding)
+        plan_receipt = _bind_collection(output, plan_path, registration_path)
         for slot in plan["order"]:
             reuse = reused.get((slot["variant"], slot["sample_index"]))
             folder = output / f"sample-{slot['slot']:02d}"
             folder.mkdir(exist_ok=True)
-            attempts = []
-            complete = None
-            identity = plan["identities"][slot["variant"]]
-            for directory in sorted(folder.glob("attempt-*")):
-                require(reuse is None, "reused slot also has local captures")
-                attempt_path = directory / "attempt.json"
-                require(
-                    attempt_path.is_file(),
-                    f"retain/audit interrupted attempt before resuming: {directory}",
-                )
-                attempt = read(attempt_path)
-                require(not complete, "attempt exists after a successful capture")
-                require(
-                    {k: attempt.get(k) for k in slot} == slot,
-                    "existing attempt belongs to another slot",
-                )
-                check_receipt(attempt["run_log"])
-                if attempt.get("status") == "needs_review":
-                    check_receipt(plan["tool"])
-                    recovery = (
-                        directory
-                        / f"recovery-{len(attempt.get('recovery_history', [])):02d}"
-                    )
-                    recovery.mkdir()
-                    atomic(recovery / "attempt.json", attempt)
-                    history = [
-                        *attempt.get("recovery_history", []),
-                        receipt(recovery / "attempt.json"),
-                    ]
-                    attempt = report_contract.recover_attempt(
-                        plan, identity, attempt, recovery
-                    )
-                    attempt["recovery_history"] = history
-                    atomic(attempt_path, attempt)
-                if attempt.get("status") == "valid":
-                    complete = attempt
-                else:
-                    require(
-                        attempt.get("status") == "failed"
-                        and not attempt.get("archive"),
-                        f"published/ambiguous capture needs review, not resampling: {directory}",
-                    )
-                    report_contract.validate_failure(
-                        attempt, Path(attempt["run_log"]["path"]).read_text(), plan
-                    )
-                attempts.append(receipt(attempt_path))
-            if complete is None and reuse is None:
+            attempts, complete = _resume(folder, slot, plan, reuse)
+            if complete is not None or reuse is not None:
+                account(reused_count=1)
+            else:
                 for key, value in plan["environment"].items():
-                    require(os.environ.get(key) == value, f"frozen environment changed: {key}")
-                check_receipt(plan["tool"])
-                attempt_dir = folder / f"attempt-{len(attempts):02d}"
-                attempt_dir.mkdir()
-                try:
-                    attempt = report_contract.collect_attempt(
-                        plan, identity, slot, attempt_dir, report_context
+                    require(
+                        os.environ.get(key) == value,
+                        f"frozen environment changed: {key}",
                     )
-                except BaseException:
-                    # Pure preflight can fail before creating evidence. Preserve
-                    # any partial files, but do not let an empty directory block retry.
-                    try:
-                        attempt_dir.rmdir()
-                    except OSError:
-                        pass
-                    raise
-                atomic(attempt_dir / "attempt.json", attempt)
-                attempts.append(receipt(attempt_dir / "attempt.json"))
-                require(
-                    attempt["status"] == "valid",
-                    f"retained {attempt['status']} attempt: {attempt_dir}; inspect before resuming",
-                )
-                complete = attempt
+                if attempts:
+                    account(retry_count=1)
+                if not leased and "physical_device" in plan:
+                    from device_lease import lease
+
+                    stack.enter_context(
+                        lease(plan["physical_device"], output / "device.jsonl")
+                    )
+                    leased = True
+                complete = _capture(plan, slot, folder, attempts, report_context)
             if reuse is None:
-                value, _ = sample_value(complete, identity, plan)
+                require(
+                    timestamp(complete["started_at"]) >= registered_at,
+                    "capture predates registration",
+                )
+                with timed("parse_seconds"):
+                    value, pid = sample_value(
+                        complete, plan["identities"][slot["variant"]], plan
+                    )
                 row = {"attempts": attempts}
             else:
-                row, value = reuse
+                row, value, pid = reuse
+            require(pid not in pids, "replay is not an independent process sample")
+            pids.add(pid)
             values[slot["variant"]].append(value)
             rows.append({**slot, **row})
             atomic(
@@ -278,47 +380,48 @@ def collect(plan_path, registration_path, output, report_context=None):
                 {
                     "schema_version": 1,
                     "kind": plan["kind"],
-                    "plan": receipt(plan_path),
+                    "plan": plan_receipt,
                     "samples": rows,
                 },
             )
             print(now(), "complete", slot, "us", value, flush=True)
-        atomic(
-            output / "collection.json",
+        stack.close()  # release the device before publication
+        require(receipt(plan_path) == plan_receipt, "capture plan changed")
+        _publish(output, plan, plan_receipt, statistic, rows, values, totals, start)
+
+
+def calibration(baseline, probe):
+    """Compare representative measurements of the same build, not candidate speedups."""
+    from summarize_performance_effects import load_performance
+
+    _, frozen = load_performance(baseline)
+    _, live = load_performance(probe)
+    require(live.keys() <= frozen.keys(), "calibration contains unknown cases")
+    return {
+        "tested": len(live),
+        "total": len(frozen),
+        "drift": [
             {
-                "schema_version": 1,
-                "kind": plan["kind"],
-                "plan": receipt(plan_path),
-                "samples": rows,
-            },
-        )
-        for variant, name in [
-            (plan["baseline_variant"], "baseline.csv"),
-            (plan["candidate_variant"], "candidate.csv"),
-        ]:
-            require(
-                len(values[variant]) == plan["samples_per_variant"],
-                "missing independent captures",
-            )
-            with (output / name).open("w") as stream:
-                writer = csv.writer(stream)
-                writer.writerow(["case_id", "total_us"])
-                writer.writerow(
-                    [plan["effect_case_id"], statistics.median(values[variant])]
-                )
-        print(
-            json.dumps(
-                {"status": "complete", "collection": str(output / "collection.json")},
-                ensure_ascii=False,
-            )
-        )
+                "case_id": key,
+                "baseline_us": frozen[key],
+                "probe_us": value,
+                "delta_us": value - frozen[key],
+                "delta_percent": 100 * (value - frozen[key]) / frozen[key],
+            }
+            for key, value in live.items()
+        ],
+    }
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--plan", type=Path, required=True)
-    parser.add_argument("--registration", type=Path, required=True)
-    parser.add_argument("--out", type=Path, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--plan", type=Path)
+    mode.add_argument(
+        "--calibrate", nargs=2, type=Path, metavar=("BASE_CSV", "PROBE_CSV")
+    )
+    parser.add_argument("--registration", type=Path)
+    parser.add_argument("--out", type=Path)
     parser.add_argument(
         "--report-context",
         type=Path,
@@ -326,11 +429,21 @@ def main():
     )
     args = parser.parse_args()
     try:
+        if args.calibrate:
+            print(json.dumps(calibration(*args.calibrate), ensure_ascii=False))
+            return 0
+        if not args.registration or not args.out:
+            parser.error("collection requires --registration and --out")
         collect(args.plan, args.registration, args.out, args.report_context)
     except (OSError, ValueError, KeyError) as error:
         print(
             json.dumps(
-                {"status": "incomplete", "reason": str(error)}, ensure_ascii=False
+                {
+                    "status": "incomplete",
+                    "reason": str(error),
+                    "timing": getattr(error, "timing", {}),
+                },
+                ensure_ascii=False,
             )
         )
         return 2

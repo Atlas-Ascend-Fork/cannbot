@@ -9,7 +9,7 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # -----------------------------------------------------------------------------------------------------------
 
-"""Small msopprof capability, argv and CSV helpers; target execution belongs to the caller."""
+"""Inspect msopprof capabilities, CSV and visualize_data.bin, or prepare a timing report."""
 
 import argparse
 import csv
@@ -19,6 +19,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import sys
 
@@ -35,21 +36,14 @@ from report_common import (
 
 
 def find_tool(requested=None):
-    if requested:
-        candidates = [requested]
-    else:
-        candidates = ["msopprof"]
-        for key in ("ASCEND_HOME_PATH", "ASCEND_HOME"):
-            if os.environ.get(key):
-                candidates.append(
-                    str(Path(os.environ[key]) / "tools/msopprof/bin/msopprof")
-                )
-        candidates.append("msprof")
-        for key in ("ASCEND_HOME_PATH", "ASCEND_HOME"):
-            if os.environ.get(key):
-                candidates.append(
-                    str(Path(os.environ[key]) / "tools/profiler/bin/msprof")
-                )
+    candidates = [requested] if requested else []
+    if not requested:
+        homes = [os.environ.get(key) for key in ("ASCEND_HOME_PATH", "ASCEND_HOME")]
+        for name, directory in (("msopprof", "msopprof"), ("msprof", "profiler")):
+            candidates.append(name)
+            candidates.extend(
+                Path(h) / "tools" / directory / "bin" / name for h in homes if h
+            )
     for name in candidates:
         found = shutil.which(str(name))
         if found:
@@ -61,24 +55,21 @@ def find_tool(requested=None):
 
 
 def capabilities(prefix):
-    help_run = subprocess.run(
-        [*prefix, "--help"],
-        capture_output=True,
-        text=True,
-        errors="replace",
-        timeout=30,
-    )
+    def query(option, timeout):
+        return subprocess.run(
+            [*prefix, option],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=timeout,
+        )
+
+    help_run = query("--help", 30)
     help_text = help_run.stdout + help_run.stderr
     if help_run.returncode:
         raise ValueError("msopprof --help failed: " + help_text)
     try:
-        run = subprocess.run(
-            [*prefix, "--version"],
-            capture_output=True,
-            text=True,
-            errors="replace",
-            timeout=3,
-        )
+        run = query("--version", 3)
         version = {"returncode": run.returncode, "text": run.stdout + run.stderr}
     except (OSError, subprocess.TimeoutExpired) as error:
         version = {"returncode": None, "text": str(error)}
@@ -122,18 +113,18 @@ def build_command(
         raise ValueError("--warm-up must be a nonnegative integer")
     if type(launch_count) is not int or launch_count < 1:
         raise ValueError("--launch-count must be a positive integer")
-    pairs = [
-        ("--output", str(Path(output).resolve())),
-        ("--warm-up", str(warmup)),
-        ("--replay-mode", replay_mode),
-        ("--launch-count", str(launch_count)),
-    ]
+    options = {
+        "--output": str(Path(output).resolve()),
+        "--warm-up": warmup,
+        "--replay-mode": replay_mode,
+        "--launch-count": launch_count,
+    }
     if preset:
-        pairs.append(("--set", preset.lower()))
+        options["--set"] = preset.lower()
     if metrics:
-        pairs.append(("--aic-metrics", metrics))
+        options["--aic-metrics"] = metrics
     if kernel_name:
-        pairs.append(("--kernel-name", kernel_name))
+        options["--kernel-name"] = kernel_name
     for option in extra_options or []:
         if (
             not isinstance(option, str)
@@ -142,16 +133,15 @@ def build_command(
         ):
             raise ValueError("extra options use --name=value argv entries")
         key, value = option.split("=", 1)
-        if key in {name for name, _ in pairs}:
+        if key in options:
             raise ValueError(f"duplicate profiler option: {key}")
-        pairs.append((key, value))
-    names = {name for name, _ in pairs}
-    if "--set" in names and "--aic-metrics" in names:
+        options[key] = value
+    if "--set" in options and "--aic-metrics" in options:
         raise ValueError("--set and --aic-metrics are mutually exclusive")
-    if "--set" in names and replay_mode == "range":
+    if "--set" in options and replay_mode == "range":
         raise ValueError("--set and --replay-mode=range are mutually exclusive")
     if supported is not None:
-        missing = [key for key, _ in pairs if key not in supported]
+        missing = [key for key in options if key not in supported]
         if missing:
             extra = (
                 "; choose supported --aic-metrics explicitly; no automatic --set expansion"
@@ -159,7 +149,7 @@ def build_command(
                 else ""
             )
             raise ValueError("installed msopprof lacks " + ", ".join(missing) + extra)
-    return [*prefix, *(f"{key}={value}" for key, value in pairs), *runner]
+    return [*prefix, *(f"{key}={value}" for key, value in options.items()), *runner]
 
 
 def number(value, integer=False):
@@ -192,6 +182,59 @@ def analysis_blocks(log):
         yield block[2], int(block[1]), pairs
 
 
+def visualize_blocks(path, selected=None):
+    """Read msopprof's Linux BinaryBlockHeader. Stream only the requested payloads."""
+    found = False
+    with path.open("rb") as stream:
+        end = os.fstat(stream.fileno()).st_size
+        while header := stream.read(12):
+            if len(header) != 12 or header[-1] != 0x5A:
+                raise ValueError("unsupported or truncated visualize_data.bin header")
+            size, tag, pad, version, _ = struct.unpack("<QBBBB", header)
+            # CodeWriter appends char filePath[PATH_MAX] before the padded source.
+            start = stream.tell() + (4096 if tag == 1 else 0)
+            valid_padding = pad <= 3 and size > pad
+            if not valid_padding or size % 4 or start + size > end:
+                raise ValueError("invalid or truncated visualize_data.bin block")
+            if selected is None:
+                print(
+                    json.dumps(
+                        {
+                            "type": tag,
+                            "version": version,
+                            "offset": start,
+                            "bytes": size - pad,
+                        }
+                    )
+                )
+            elif tag == selected:
+                stream.seek(start)
+                remaining = size - pad
+                while remaining:
+                    chunk = stream.read(min(remaining, 65536))
+                    if not chunk:
+                        raise ValueError("truncated visualize_data.bin payload")
+                    sys.stdout.buffer.write(chunk)
+                    remaining -= len(chunk)
+                sys.stdout.buffer.write(b"\n")
+            found |= selected is None or tag == selected
+            stream.seek(start + size)
+    if not found:
+        raise ValueError("no matching visualize_data.bin blocks")
+
+
+def instruction_lines(stream):
+    """Some simulator builds quote the final detail object without escaping its JSON quotes."""
+    for line in stream:
+        prefix, start, rest = line.rstrip("\r\n").partition(',"{"')
+        if start and not rest.startswith('"') and rest.endswith('}"'):
+            detail = '{"' + rest[:-1]
+            json.loads(detail)
+            yield prefix + ',"' + detail.replace('"', '""') + '"\n'
+        else:
+            yield line
+
+
 def inspect_collection(
     root, op_names=None, device=None, basic_info=None, include_data=False
 ):
@@ -201,22 +244,28 @@ def inspect_collection(
     if chosen and chosen not in paths:
         raise ValueError("selected BasicInfo file is outside this collection")
     files, records, warnings = [], [], []
+    metrics_only = not (chosen or op_names or device is not None)
     for path in paths:
         source = receipt(path)
         is_basic = path.name.startswith("OpBasicInfo")
+        metrics_only = metrics_only and not is_basic
         fields, rows = [], []
+        count = 0
+        malformed = False
         try:
             with path.open(newline="", encoding="utf-8-sig") as stream:
-                reader = csv.DictReader(stream)
+                reader = csv.DictReader(
+                    instruction_lines(stream) if "_instr_exe" in path.name else stream
+                )
                 fields = reader.fieldnames or []
                 if not fields or len(fields) != len(set(fields)):
                     raise ValueError(f"empty or duplicate CSV header: {path}")
-                rows = list(reader)
-            malformed = [
-                row
-                for row in rows
-                if None in row or any(value is None for value in row.values())
-            ]
+                for row in reader:
+                    count += 1
+                    if None in row or None in row.values():
+                        malformed = True
+                    if is_basic or include_data:
+                        rows.append(row)
             if malformed:
                 raise ValueError(f"CSV column count mismatch: {path}")
             if is_basic and not {"Op Name", "Task Duration(us)"}.issubset(fields):
@@ -245,11 +294,11 @@ def inspect_collection(
             {
                 **source,
                 "fields": fields,
-                "row_count": len(rows),
+                "row_count": count,
                 **({"rows": rows} if include_data else {}),
             }
         )
-        if not path.name.startswith("OpBasicInfo") or (chosen and path != chosen):
+        if not is_basic or (chosen and path != chosen):
             continue
         for index, row in enumerate(rows, 2):
             if op_names and row["Op Name"] not in op_names:
@@ -274,11 +323,17 @@ def inspect_collection(
                 }
             )
     missing = sorted(set(op_names or []) - {row["op_name"] for row in records})
+    parsed = (
+        records
+        and not missing
+        or metrics_only
+        and any(f.get("row_count") for f in files)
+    )
     return {
         "schema_version": 1,
         "provider": "msopprof",
         "collection_root": str(root),
-        "status": "parsed" if records and not missing else "incomplete",
+        "status": "parsed" if parsed else "incomplete",
         "records": records,
         "csv_files": files,
         "missing_op_names": missing,
@@ -348,6 +403,20 @@ def report_from_data(data, case_id, identity, protocol, conditions, binding=None
         {key: item[key] for key in ("path", "sha256")} for item in data["csv_files"]
     ]
     result["limitations"] = [item["reason"] for item in data["warnings"]]
+    if not records and data["status"] == "parsed" and not data["warnings"]:
+        files = data["csv_files"]
+        sim = all(
+            re.search(r"_(instr|code)_exe(_\d+)?\.csv$", f["path"]) for f in files
+        )
+        result.update(
+            diagnostic_only=True,
+            status="diagnostic_valid",
+            source="Simulation" if sim else "CSV",
+            protocol={"profiler": "msopprof", "purpose": "metrics"},
+            observations=[
+                f"{Path(f['path']).name} · {f['row_count']} 行" for f in files
+            ],
+        )
     if len(records) == 1:
         info = records[0]
         result.update(
@@ -369,11 +438,13 @@ def write_report(result, out):
     lines = [
         "# msopprof 专项报告",
         "",
-        f"case: {result['case_id']}；逐 kernel/launch 保留，不自动聚合。",
+        f"用例 `{result['case_id']}`",
         "",
         "| kernel | device | pid | Task Duration (us) | current/rated MHz | source |",
         "|---|---:|---:|---:|---:|---|",
     ]
+    if result.get("diagnostic_only"):
+        lines = lines[:4] + [f"- {item}" for item in result["observations"]]
     for row in result["records"]:
         name = row["op_name"].replace("|", "\\|").replace("\n", " ")
         lines.append(
@@ -411,26 +482,28 @@ def main():
         help="extra profiler argv, e.g. --option=--mstx=true",
     )
     command.add_argument("runner", nargs=argparse.REMAINDER)
-    inspect = sub.add_parser("inspect")
-    inspect.add_argument("root", type=Path)
-    inspect.add_argument("--op-name", action="append")
-    inspect.add_argument("--device", type=int)
-    inspect.add_argument("--basic-info", type=Path)
+    blocks = sub.add_parser(
+        "blocks", help="list visualize_data.bin blocks or stream a type"
+    )
+    blocks.add_argument("path", type=Path)
+    blocks.add_argument(
+        "--type", type=int, help="decimal type, emit unpadded data to stdout"
+    )
+    inspect = sub.add_parser("inspect", help="index CSV files or read metric rows")
+    report = sub.add_parser("report", help="extract a timing report from existing data")
+    for action in (inspect, report):
+        action.add_argument("root", type=Path)
+        action.add_argument("--op-name", action="append")
+        action.add_argument("--device", type=int)
+        action.add_argument("--basic-info", type=Path)
+        action.add_argument("--out", type=Path, required=action is report)
     inspect.add_argument(
         "--include-data", action="store_true", help="include original metric CSV rows"
     )
-    inspect.add_argument("--out", type=Path)
-    report = sub.add_parser(
-        "report", help="extract a specialist report from existing data"
-    )
-    report.add_argument("root", type=Path)
     report.add_argument("--case-id", help="Case label for an unbound diagnostic report")
-    report.add_argument("--op-name", action="append")
-    report.add_argument("--basic-info", type=Path)
     report.add_argument(
         "--line", type=int, help="select one raw CSV record in a diagnostic report"
     )
-    report.add_argument("--device", type=int)
     report.add_argument("--protocol", type=Path)
     report.add_argument("--identity", type=Path)
     report.add_argument(
@@ -442,10 +515,12 @@ def main():
     report.add_argument(
         "--conditions", type=Path, help="recorded warmup/L2/ownership evidence"
     )
-    report.add_argument("--out", type=Path, required=True)
     add_brief_option(inspect, report)
     args = parser.parse_args()
     try:
+        if args.action == "blocks":
+            visualize_blocks(args.path, args.type)
+            return 0
         if args.action == "env":
             result = capabilities(find_tool(args.tool))
         elif args.action == "command":
@@ -470,21 +545,22 @@ def main():
                 )
             }
         elif args.action == "report":
+            conditions = (
+                json.loads(args.conditions.read_text()) if args.conditions else None
+            )
             if args.plan or args.attempt:
                 if not (args.plan and args.attempt):
                     raise ValueError("--plan and --attempt must be provided together")
-                if any(
-                    value is not None
-                    for value in (
-                        args.case_id,
-                        args.protocol,
-                        args.identity,
-                        args.device,
-                        args.basic_info,
-                        args.op_name,
-                        args.line,
-                    )
-                ):
+                unbound = (
+                    args.case_id,
+                    args.protocol,
+                    args.identity,
+                    args.device,
+                    args.basic_info,
+                    args.op_name,
+                    args.line,
+                )
+                if any(value is not None for value in unbound):
                     raise ValueError(
                         "bound reports take identity, selection and protocol from the plan"
                     )
@@ -495,12 +571,7 @@ def main():
                 if args.root.resolve() != adapter.output_path(attempt):
                     raise ValueError("report root differs from the bound capture")
                 result = adapter.build_bound_report(
-                    args.plan,
-                    args.attempt,
-                    args.out,
-                    conditions=json.loads(args.conditions.read_text())
-                    if args.conditions
-                    else None,
+                    args.plan, args.attempt, args.out, conditions
                 )
             else:
                 if not args.case_id:
@@ -521,11 +592,7 @@ def main():
                     identity=(
                         json.loads(args.identity.read_text()) if args.identity else None
                     ),
-                    conditions=(
-                        json.loads(args.conditions.read_text())
-                        if args.conditions
-                        else None
-                    ),
+                    conditions=conditions,
                     basic_info=args.basic_info,
                     device=args.device,
                     line=args.line,
@@ -549,7 +616,8 @@ def main():
         return 0
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         print(
-            json.dumps({"status": "failed", "reason": str(error)}, ensure_ascii=False)
+            json.dumps({"status": "failed", "reason": str(error)}, ensure_ascii=False),
+            file=sys.stderr if args.action == "blocks" else sys.stdout,
         )
         return 2
 

@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, basename, delimiter, dirname, join, relative, resolve } from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { assemblePlugins, pluginSourceDefinition } from "../lib/plugin-bundle.js";
@@ -2099,4 +2099,140 @@ test("a missing target value cannot use the next flag as a directory", () => {
   const explicit = run("--target", "./--project");
   assert.equal(explicit.status, 0, explicit.stderr);
   assert.equal(existsSync(join(sandbox, "--project", ".dsh", "cannbot-plugin.json")), true);
+});
+
+function perfProjectFixture() {
+  const sandbox = createSandbox("cannbot-perf-project-");
+  const project = join(sandbox, "project");
+  const repo = createDependencyRepository(sandbox, "sources", {
+    "value.txt": "original\n", "install.sh": "#!/bin/bash\nexit 1\n",
+  });
+  const plugin = "ops-perf-optimize";
+  const pluginDir = join(sandbox, plugin);
+  mkdirSync(join(pluginDir, ".claude-plugin"), { recursive: true });
+  mkdirSync(join(pluginDir, "skills", "demo"), { recursive: true });
+  writeFileSync(join(pluginDir, ".claude-plugin/plugin.json"), JSON.stringify({ name: plugin, version: "1.0.0" }));
+  writeFileSync(join(pluginDir, "skills/demo/SKILL.md"), "---\nname: demo\ndescription: fixture\n---\n");
+  writeFileSync(join(pluginDir, "plugin-install.json"), JSON.stringify({
+    dependencies: [
+      { name: "samples", repository: repo, shared: true, required: true, expose: "samples" },
+      { name: "cannbot-knowledge", repository: repo, shared: true, required: true },
+    ],
+  }));
+  function install(name, env = {}, run = spawnSync) {
+    const target = join(project, "workspace", name);
+    mkdirSync(target, { recursive: true });
+    const result = run(process.execPath,
+      [cli, "install", plugin, "--tool", "dsh", "--target", target, "--plugin-dir", pluginDir], {
+        cwd: target, encoding: "utf8", timeout: 30000,
+        env: {
+          ...process.env, HOME: join(sandbox, "home"), GIT_ALLOW_PROTOCOL: "file",
+          CANNBOT_PROJECT_ROOT: project, CANNBOT_SKIP_DEPENDENCY_REPOS: "0", ...env,
+        },
+      });
+    if (run === spawn) return result;
+    return { ...result, target, knowledge: join(target, ".cannbot/dependencies", plugin, "cannbot-knowledge") };
+  }
+  return { repo, project, install };
+}
+
+test("ops perf workers share pinned checkouts, not writable knowledge indexes", () => {
+  const { repo, project, install } = perfProjectFixture();
+  const a = install("first");
+  assert.equal(a.status, 0, a.stderr || a.stdout);
+  const b = install("second");
+  assert.equal(b.status, 0, b.stderr || b.stdout);
+  const version = realpathSync(join(a.target, "samples"));
+  assert.equal(version, realpathSync(join(b.target, "samples")));
+  assert.ok(version.startsWith(join(project, ".cannbot/dependencies/ops-perf-optimize/.shared/samples")));
+  assert.equal(basename(version), "rev-" + dependencyRefGit(repo, "rev-parse", "HEAD"));
+  if (process.platform !== "win32") assert.equal(lstatSync(join(version, "value.txt")).mode & 0o222, 0);
+  assert.notEqual(realpathSync(a.knowledge), realpathSync(b.knowledge));
+  writeFileSync(join(a.knowledge, "runtime"), "private");
+  assert.equal(existsSync(join(b.knowledge, "runtime")), false);
+  writeFileSync(join(repo, "value.txt"), "new\n");
+  dependencyRefGit(repo, "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-qam", "new");
+  const c = install("third", { CANNBOT_SKIP_KNOWLEDGE_INDEX: "1" });
+  assert.equal(c.status, 0, c.stderr || c.stdout);
+  assert.equal(lstatSync(c.knowledge).isSymbolicLink(), true);
+  assert.notEqual(realpathSync(join(c.target, "samples")), version);
+  assert.equal(readFileSync(join(a.target, "samples/value.txt"), "utf8"), "original\n");
+  assert.equal(readFileSync(join(c.target, "samples/value.txt"), "utf8"), "new\n");
+});
+
+test("ops perf project cache is optional and verifies origin and revision", () => {
+  const { project, install } = perfProjectFixture();
+  const local = install("local", { CANNBOT_PROJECT_ROOT: "", CANNBOT_SKIP_KNOWLEDGE_INDEX: "1" });
+  assert.equal(local.status, 0, local.stderr || local.stdout);
+  assert.ok(realpathSync(join(local.target, "samples")).startsWith(local.target));
+  const first = install("first");
+  assert.equal(first.status, 0, first.stderr || first.stdout);
+  const rev = realpathSync(join(first.target, "samples"));
+  dependencyRefGit(rev, "remote", "set-url", "origin", "wrong-repository");
+  const corrupt = install("second");
+  assert.notEqual(corrupt.status, 0);
+  assert.match(corrupt.stderr, /inconsistent shared revision/);
+  const outside = install("outside", { CANNBOT_PROJECT_ROOT: join(project, "workspace", "local") });
+  assert.notEqual(outside.status, 0);
+  assert.match(outside.stderr, /must contain the installation target/);
+});
+
+test("ops perf project cache rejects an escaped target before creating dependencies", () => {
+  const { project, install } = perfProjectFixture();
+  const outside = join(dirname(project), "outside");
+  mkdirSync(outside);
+  mkdirSync(join(project, "workspace"), { recursive: true });
+  symlinkSync(outside, join(project, "workspace", "alias"), "dir");
+  const result = install("alias");
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /must contain the installation target/);
+  assert.equal(existsSync(join(outside, ".cannbot/dependencies")), false);
+  assert.equal(existsSync(join(project, ".cannbot")), false);
+});
+
+test("ops perf concurrent workers publish one checkout and keep knowledge private", async () => {
+  const { project, install } = perfProjectFixture();
+  const workers = ["left", "right"];
+  await Promise.all(workers.map((name) => new Promise((done, reject) => {
+    const child = install(name, {}, spawn);
+    let stderr = "";
+    child.stderr.on("data", (chunk) => { stderr += chunk; });
+    child.on("error", reject);
+    child.on("close", (code) => code === 0 ? done() : reject(new Error(stderr)));
+  })));
+  const paths = (dependency) => workers.map((name) =>
+    realpathSync(join(project, "workspace", name, ".cannbot/dependencies/ops-perf-optimize", dependency)));
+  assert.equal(new Set(paths("samples")).size, 1);
+  assert.equal(new Set(paths("cannbot-knowledge")).size, 2);
+});
+
+test("ops-perf-optimize concurrent Codex installs share a complete native marketplace", async () => {
+  const root = createSandbox("cannbot-native-parallel-");
+  const home = join(root, "home");
+  const runs = Array.from({ length: 4 }, (_, index) => new Promise((resolveRun, reject) => {
+    const target = join(root, String(index));
+    const child = spawn(process.execPath, [
+      cli, "install", "ops-perf-optimize", "--tool", "codex", "--target", target,
+      "--source", repositoryRoot, "--skills", join(repositoryRoot, "vendor/cannbot-skills"),
+    ], {
+      env: { ...process.env, HOME: home, CANNBOT_SKIP_CODEX_PLUGIN_ADD: "1", CANNBOT_SKIP_OPMODEL_INSTALL: "1" },
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    let stderr = "";
+    child.stderr.on("data", (chunk) => { stderr += chunk; });
+    child.once("error", reject);
+    child.once("close", (code) => resolveRun({ code, stderr, target }));
+  }));
+  for (const { code, stderr, target } of await Promise.all(runs)) {
+    assert.equal(code, 0, stderr);
+    const local = join(target, ".agents/skills");
+    const native = join(home, "plugins/ops-perf-optimize/skills");
+    for (const skill of readdirSync(native)) {
+      assert.ok(existsSync(join(local, skill, "SKILL.md")), skill);
+      assert.ok(existsSync(join(native, skill, "SKILL.md")), skill);
+    }
+    assert.ok(existsSync(join(native, "ops-perf-optimize-workflow/SKILL.md")));
+  }
+  const market = JSON.parse(readFileSync(join(home, ".agents/plugins/marketplace.json")));
+  assert.equal(market.plugins.filter(p => p.name === "ops-perf-optimize").length, 1);
 });

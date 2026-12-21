@@ -16,7 +16,6 @@ never from a live worktree, so uncommitted worktree changes cannot sway a gate.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import subprocess
 import sys
@@ -33,13 +32,12 @@ CONFORMANCE_SCRIPT = SCRIPTS / "validate_implementation_conformance.py"
 SAFETY_SCRIPT = SCRIPTS / "validate_integration_safety.py"
 sys.path.insert(0, str(SCRIPTS))
 
-from validate_source_isolation import snapshot_from_git  # noqa: E402
-
 
 def git(repo: Path, *args: str) -> str:
     result = subprocess.run(
         ("git", "-c", "core.autocrlf=false", "-C", str(repo), *args),
-        capture_output=True, text=True,
+        capture_output=True,
+        text=True,
     )
     assert result.returncode == 0, result.stderr
     return result.stdout
@@ -49,6 +47,60 @@ def write(repo: Path, relative: str, content: str) -> None:
     path = repo / relative
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding="utf-8")
+
+
+def commit_fixture(repo: Path) -> str:
+    if not (repo / ".git").exists():
+        git(repo, "init", "-q")
+    git(repo, "add", "-A")
+    git(
+        repo,
+        "-c",
+        "user.name=tester",
+        "-c",
+        "user.email=tester@example.com",
+        "commit",
+        "--allow-empty",
+        "-qm",
+        "test fixture",
+    )
+    return git(repo, "rev-parse", "HEAD").strip()
+
+
+def fixture_pair(baseline: Path, candidate: Path):
+    """Record independent fixture directories as successive commits in a test repo."""
+    from git_tree import GitTree
+
+    repo = candidate.parent / "fixture-repo"
+    repo.mkdir(exist_ok=True)
+    git(repo, "init", "-q")
+    trees = []
+    for source in (baseline, candidate):
+        git(repo, f"--work-tree={source}", "add", "-A")
+        git(
+            repo,
+            "-c",
+            "user.name=tester",
+            "-c",
+            "user.email=tester@example.com",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "fixture",
+        )
+        trees.append(GitTree(repo, "HEAD"))
+    return tuple(trees)
+
+
+def fixture_args(baseline, candidate):
+    return [
+        "--git-repo",
+        str(baseline.repo),
+        "--baseline-rev",
+        baseline.commit,
+        "--candidate-rev",
+        candidate.commit,
+    ]
 
 
 def commit_all(repo: Path, message: str) -> str:
@@ -67,7 +119,10 @@ def contract() -> dict:
         "safety": {"public_contract": "unchanged", "non_target_socs": "unchanged"},
         "expectations": {"vf": False, "casttrait": False},
         "required_features": [
-            {"id": "reg_vf_hot_path", "description": "Keep the hot reduction in Reg VF"},
+            {
+                "id": "reg_vf_hot_path",
+                "description": "Keep the hot reduction in Reg VF",
+            },
         ],
     }
 
@@ -99,8 +154,11 @@ def make_repo(tmp_path: Path) -> Path:
     write(repo, "op_kernel/shared.h", "void Shared() {}\n")
     write(repo, "op_host/config/ascend910b/op.json", "{}\n")
     write(repo, "op_host/config/ascend950/op.json", "{}\n")
-    write(repo, "op_host/peer_tiling.cpp",
-          "if (soc == ASCEND950) { return Arch35Tiling(); }\nreturn LegacyTiling();\n")
+    write(
+        repo,
+        "op_host/peer_tiling.cpp",
+        "if (soc == ASCEND950) { return Arch35Tiling(); }\nreturn LegacyTiling();\n",
+    )
     write(repo, "op_kernel/legacy_kernel.hpp", "// legacy stays reachable\n")
     write(repo, "op_host/op_api/aclnn_test.cpp", "supported = {DT_FLOAT16};\n")
     write(repo, ".gitattributes", "* text=auto eol=lf\n")
@@ -113,24 +171,42 @@ def write_json(path: Path, value) -> Path:
     return path
 
 
-def run_conformance(tmp_path: Path, repo: Path, baseline_rev: str, candidate_rev: str) -> dict:
+def run_conformance(
+    tmp_path: Path, repo: Path, baseline_rev: str, candidate_rev: str
+) -> dict:
     args = [
-        sys.executable, str(CONFORMANCE_SCRIPT),
-        "--git-repo", str(repo),
-        "--baseline-rev", baseline_rev,
-        "--candidate-rev", candidate_rev,
-        "--contract", str(write_json(tmp_path / "contract.json", contract())),
-        "--result", str(write_json(tmp_path / "result.json", complete_result())),
-        "--manifest", str(write_json(tmp_path / "manifest.json",
-                                     {"configuration": {"target_socs": ["Ascend950"]}})),
-        "--isolation-scope", str(tmp_path / "isolation.json"),
-        "--out", str(tmp_path / "gate.json"),
+        sys.executable,
+        str(CONFORMANCE_SCRIPT),
+        "--git-repo",
+        str(repo),
+        "--baseline-rev",
+        baseline_rev,
+        "--candidate-rev",
+        candidate_rev,
+        "--contract",
+        str(write_json(tmp_path / "contract.json", contract())),
+        "--result",
+        str(write_json(tmp_path / "result.json", complete_result())),
+        "--manifest",
+        str(
+            write_json(
+                tmp_path / "manifest.json",
+                {"configuration": {"target_socs": ["Ascend950"]}},
+            )
+        ),
+        "--isolation-scope",
+        str(tmp_path / "isolation.json"),
+        "--out",
+        str(tmp_path / "gate.json"),
     ]
     return args
 
 
-def isolation_scope_v2(repo: Path, baseline_rev: str, ranges: dict, additions: dict) -> dict:
+def isolation_scope_v2(
+    repo: Path, baseline_rev: str, ranges: dict, additions: dict
+) -> dict:
     from git_tree import tree_sha
+
     return {
         "schema_version": 2,
         "target_socs": ["Ascend950"],
@@ -148,11 +224,20 @@ def test_conformance_git_mode_passes_and_ignores_live_worktree(tmp_path: Path) -
     write(repo, "compile.json", "{}\n")
     candidate_rev = commit_all(repo, "candidate")
 
-    scope = isolation_scope_v2(repo, baseline_rev, {
-        "op_kernel/kernel.cpp": [{"start": 2, "end": 2, "kind": "routing", "reason": "hot path"}],
-    }, {})
+    scope = isolation_scope_v2(
+        repo,
+        baseline_rev,
+        {
+            "op_kernel/kernel.cpp": [
+                {"start": 2, "end": 2, "kind": "routing", "reason": "hot path"}
+            ],
+        },
+        {},
+    )
     args = run_conformance(tmp_path, repo, baseline_rev, candidate_rev)
-    args[args.index("--isolation-scope") + 1] = str(write_json(tmp_path / "isolation.json", scope))
+    args[args.index("--isolation-scope") + 1] = str(
+        write_json(tmp_path / "isolation.json", scope)
+    )
 
     result = subprocess.run(args, capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
@@ -178,17 +263,29 @@ def test_conformance_git_mode_rejects_out_of_scope_edit(tmp_path: Path) -> None:
     write(repo, "compile.json", "{}\n")
     candidate_rev = commit_all(repo, "candidate")
 
-    scope = isolation_scope_v2(repo, baseline_rev, {
-        "op_kernel/kernel.cpp": [{"start": 2, "end": 2, "kind": "routing", "reason": "hot path"}],
-    }, {})
+    scope = isolation_scope_v2(
+        repo,
+        baseline_rev,
+        {
+            "op_kernel/kernel.cpp": [
+                {"start": 2, "end": 2, "kind": "routing", "reason": "hot path"}
+            ],
+        },
+        {},
+    )
     args = run_conformance(tmp_path, repo, baseline_rev, candidate_rev)
-    args[args.index("--isolation-scope") + 1] = str(write_json(tmp_path / "isolation.json", scope))
+    args[args.index("--isolation-scope") + 1] = str(
+        write_json(tmp_path / "isolation.json", scope)
+    )
 
     result = subprocess.run(args, capture_output=True, text=True, timeout=60)
     assert result.returncode == 1, result.stdout + result.stderr
     gate = json.loads((tmp_path / "gate.json").read_text())
     assert gate["decision"] == "fail"
-    assert any("edit outside frozen scope" in message for message in gate["source_isolation"]["failures"])
+    assert any(
+        "edit outside frozen scope" in message
+        for message in gate["source_isolation"]["failures"]
+    )
 
 
 def integration_scope(routes: bool) -> dict:
@@ -221,22 +318,45 @@ def integration_scope(routes: bool) -> dict:
 def test_integration_safety_git_mode_guards_shared_changes(tmp_path: Path) -> None:
     repo = make_repo(tmp_path)
     baseline_rev = git(repo, "rev-parse", "HEAD").strip()
-    write(repo, "op_kernel/kernel.cpp", "if (soc == ASCEND950) { return Opt(); }\nline2\nreturn Legacy();\n")
+    write(
+        repo,
+        "op_kernel/kernel.cpp",
+        "if (soc == ASCEND950) { return Opt(); }\nline2\nreturn Legacy();\n",
+    )
     candidate_rev = commit_all(repo, "candidate")
 
-    isolation = isolation_scope_v2(repo, baseline_rev, {
-        "op_kernel/kernel.cpp": [{"start": 1, "end": 3, "kind": "routing", "reason": "target dispatch"}],
-    }, {})
+    isolation = isolation_scope_v2(
+        repo,
+        baseline_rev,
+        {
+            "op_kernel/kernel.cpp": [
+                {"start": 1, "end": 3, "kind": "routing", "reason": "target dispatch"}
+            ],
+        },
+        {},
+    )
     args = [
-        sys.executable, str(SAFETY_SCRIPT),
-        "--git-repo", str(repo),
-        "--baseline-rev", baseline_rev,
-        "--candidate-rev", candidate_rev,
-        "--manifest", str(write_json(tmp_path / "manifest.json",
-                                     {"configuration": {"target_socs": ["Ascend950"]}})),
-        "--scope", str(write_json(tmp_path / "scope.json", integration_scope(routes=True))),
-        "--isolation-scope", str(write_json(tmp_path / "isolation.json", isolation)),
-        "--out", str(tmp_path / "gate.json"),
+        sys.executable,
+        str(SAFETY_SCRIPT),
+        "--git-repo",
+        str(repo),
+        "--baseline-rev",
+        baseline_rev,
+        "--candidate-rev",
+        candidate_rev,
+        "--manifest",
+        str(
+            write_json(
+                tmp_path / "manifest.json",
+                {"configuration": {"target_socs": ["Ascend950"]}},
+            )
+        ),
+        "--scope",
+        str(write_json(tmp_path / "scope.json", integration_scope(routes=True))),
+        "--isolation-scope",
+        str(write_json(tmp_path / "isolation.json", isolation)),
+        "--out",
+        str(tmp_path / "gate.json"),
     ]
     result = subprocess.run(args, capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
@@ -244,20 +364,37 @@ def test_integration_safety_git_mode_guards_shared_changes(tmp_path: Path) -> No
     assert gate["decision"] == "pass"
     assert gate["auto_discovered_add_config_socs"] == {}
 
-    args[args.index("--scope") + 1] = str(write_json(tmp_path / "scope-noroutes.json",
-                                                     integration_scope(routes=False)))
+    args[args.index("--scope") + 1] = str(
+        write_json(tmp_path / "scope-noroutes.json", integration_scope(routes=False))
+    )
     result = subprocess.run(args, capture_output=True, text=True, timeout=60)
     assert result.returncode == 1, result.stdout + result.stderr
     gate = json.loads((tmp_path / "gate.json").read_text())
     assert gate["decision"] == "fail"
-    assert any("lacks SoC-isolation evidence" in message for message in gate["failures"])
+    assert any(
+        "lacks SoC-isolation evidence" in message for message in gate["failures"]
+    )
 
 
-def test_git_mode_rejects_mixed_cli_modes(tmp_path: Path) -> None:
+def test_conformance_keeps_immutable_ids_after_linked_checkout_removed(tmp_path):
+    from validate_implementation_conformance import ContractError, verify_gate
+
     repo = make_repo(tmp_path)
-    head = git(repo, "rev-parse", "HEAD").strip()
-    args = run_conformance(tmp_path, repo, head, head)
-    args += ["--baseline", str(tmp_path), "--candidate", str(tmp_path)]
-    result = subprocess.run(args, capture_output=True, text=True, timeout=60)
-    assert result.returncode == 2
-    assert "choose either" in result.stderr
+    base = git(repo, "rev-parse", "HEAD").strip()
+    linked = tmp_path / "build-source"
+    git(repo, "worktree", "add", "-b", "experiment", str(linked))
+    write(linked, "compile.json", "{}\n")
+    candidate = commit_all(linked, "compile input")
+    write_json(tmp_path / "isolation.json", isolation_scope_v2(repo, base, {}, {}))
+    command = run_conformance(tmp_path, linked, base, "HEAD")
+    subprocess.run(command, check=True, capture_output=True)
+    git(repo, "worktree", "remove", str(linked))
+    gate = verify_gate(tmp_path / "gate.json")
+    assert gate["evidence_identity"]["git"]["candidate_rev"] == candidate
+    feature = tmp_path / "feature-evidence/compile.json"
+    feature.write_text("changed")
+    import pytest
+
+    with pytest.raises(ContractError, match="stale feature"):
+        verify_gate(tmp_path / "gate.json")
+    assert feature.read_text() == "changed"

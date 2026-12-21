@@ -13,8 +13,6 @@
 
 import argparse
 import collections
-import copy
-import hashlib
 import html
 import json
 import math
@@ -22,15 +20,8 @@ from pathlib import Path
 import shutil
 import textwrap
 
-
-def merge(intervals):
-    merged = []
-    for start, end in sorted(intervals):
-        if merged and start <= merged[-1][1]:
-            merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
-        else:
-            merged.append((start, end))
-    return merged
+from pipeline_metrics import load_trace, measure_trace, merge, trace_parts
+from report_common import receipt
 
 
 def color(label):
@@ -41,6 +32,8 @@ def color(label):
         "CUBE": "#ed9132",
         "FIXP": "#d4af2b",
         "RVEC": "#c2579b",
+        "VECTOR": "#c2579b",
+        "WARP": "#347b80",
         "SCALAR": "#7a8794",
         "PUSHQ": "#5ba04a",
         "FC": "#99a4ad",
@@ -49,8 +42,7 @@ def color(label):
 
 
 def read_trace(path):
-    data = json.loads(path.read_text())
-    events = data["traceEvents"] if isinstance(data, dict) else data
+    data, events = load_trace(trace_parts(path))
     names = {
         e["pid"]: e["args"]["name"].split(" (", 1)[0]
         for e in events
@@ -74,6 +66,34 @@ def read_trace(path):
     if not lanes:
         raise ValueError("No positive-duration instructions with process_name metadata")
     return data, events, names, lanes, skipped_zero
+
+
+def tool_trace(args, paths):
+    data, events = load_trace(paths)
+    if args.pid is not None:
+        events = [event for event in events if str(event.get("pid")) == args.pid]
+    grouped = collections.defaultdict(list)
+    metrics = measure_trace(args.trace, events, args.tool, render=grouped)
+    if not grouped:
+        raise ValueError("No positive-duration pipeline events")
+    if args.source != metrics["source"] or args.time_unit != metrics["time_unit"]:
+        raise ValueError("Check --source and --time-unit against this provider's trace")
+    if metrics["clock_scope"] == "subcore" and len({k[:2] for k in grouped}) > 1:
+        raise ValueError(
+            "Subcores have independent clocks. Select one --pid to render."
+        )
+    if args.tool == "npusim":
+        reported = core_ids(getattr(args, "reported_cores", "unknown"))
+        if reported is not None and not set(metrics["cores"]) <= reported:
+            raise ValueError("Trace core is outside the declared report range")
+    prefix = "Group" if args.tool == "msprof" else "core"
+    names = {}
+    lanes = {}
+    for i, ((core, unit, pipe), values) in enumerate(grouped.items()):
+        scope = f"{prefix}{core}." if core is not None else ""
+        names[i] = f"{scope}{unit}_{pipe}"
+        lanes[i] = values
+    return data, names, lanes, metrics
 
 
 def core_ids(value):
@@ -129,6 +149,9 @@ def provenance_text(info):
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--trace", type=Path, required=True)
+    parser.add_argument(
+        "--pid", help="Select a local msopprof channel, e.g. core0.veccore0"
+    )
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument(
         "--title", required=True, help="Operator, case and recorded core"
@@ -214,15 +237,18 @@ def build_summary(args, info, lanes, span, start, mte2, stats, skipped_zero):
         instruction_count=sum(len(lane) for lane in lanes.values()),
         zero_duration_events_excluded=skipped_zero,
         source_trace=str(args.trace.resolve()),
-        source_sha256=hashlib.sha256(args.trace.read_bytes()).hexdigest(),
+        source_sha256=receipt(args.trace)["sha256"],
         pipelines=stats,
     )
 
 
-def write_trace_outputs(args, data, summary):
+def write_trace_outputs(args, data, summary, originals):
     args.output.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(args.trace, args.output / "trace_original.json")
-    normalized = copy.deepcopy(data)
+    for name, path in originals.items():
+        shutil.copy2(path, args.output / name)
+    # Original files are preserved byte-for-byte. Only metadata is edited in
+    # memory, after the plotting lanes have been extracted.
+    normalized = data
     normalized_events = (
         normalized["traceEvents"] if isinstance(normalized, dict) else normalized
     )
@@ -232,7 +258,7 @@ def write_trace_outputs(args, data, summary):
                 e["args"]["name"].split(" (", 1)[0].replace("SCALAR_LDST", "SCALARLDST")
             )
     normalized_events[:] = [
-        e for e in normalized_events if e.get("ph") != "X" or e.get("dur", 0) > 0
+        e for e in normalized_events if e.get("ph") != "X" or float(e.get("dur", 0)) > 0
     ]
     (args.output / "trace_normalized.json").write_text(json.dumps(normalized))
     (args.output / "pipeline_stats.json").write_text(
@@ -269,7 +295,7 @@ def render_static(
     )
     axis.set_title(
         f"{args.title} | span {span:.3f} {args.time_unit} | "
-        f"{summary['instruction_count']:,} instructions"
+        f"{summary['instruction_count']:,} intervals"
     )
     axis.grid(axis="x", alpha=0.2)
     fig.text(0.01, 0.01, display_metadata, fontsize=8, va="bottom", wrap=True)
@@ -356,17 +382,17 @@ def render_interactive(args, go, lanes, names, start, labels, display_metadata):
     )
 
 
-def write_report(args, stats, metadata_text, span):
+def write_report(args, stats, metadata_text, span, metrics):
     report = [
         f"# {args.title}",
         "",
         metadata_text,
         "",
-        f"{args.source} 时间单位：{args.time_unit}；span：{span:.6f}。",
-        "同流水区间已合并；internal gap 不含头尾空闲，SCALAR 不报气泡。",
+        f"{args.source} 观测跨度为 {span:.6f} {args.time_unit}。",
+        "同流水区间已合并。internal gap 不含头尾空闲，SCALAR 不报气泡。",
         "各流水可同时工作，share 不能相加作为总利用率。",
         "",
-        "| Pipeline | Instructions | Busy | Share % | Internal gap |",
+        "| Pipeline | Intervals | Busy | Share % | Internal gap |",
         "|---|---:|---:|---:|---:|",
     ]
     for s in stats:
@@ -375,20 +401,41 @@ def write_report(args, stats, metadata_text, span):
             f"| {s['pipeline']} | {s['instruction_count']} | "
             f"{s['busy_time']:.6f} | {s['share_percent']:.3f} | {gap} |"
         )
+    if metrics:
+        report += ["", *metrics["limitations"]]
+    if metrics and metrics["overlaps"]:
+        report += [
+            "",
+            "## 通路重叠",
+            "",
+            f"覆盖率为同时活动时间除以该侧忙时。未掩盖时间的单位为 {args.time_unit}。",
+            "",
+            "| 核或组 | 左侧 | 右侧 | 同时活动 | 左侧覆盖率 | 右侧覆盖率 | 左侧未掩盖 | 右侧未掩盖 |",
+            "|---|---|---|---:|---:|---:|---:|---:|",
+        ]
+        for row in metrics["overlaps"]:
+            report.append(
+                f"| {row.get('group', row.get('core'))} | {row['left']} | {row['right']} | "
+                f"{row['intersection']:.6f} | {row['left_coverage']:.2%} | {row['right_coverage']:.2%} | "
+                f"{row['left_uncovered']:.6f} | {row['right_uncovered']:.6f} |"
+            )
     (args.output / "pipeline_analysis.md").write_text("\n".join(report) + "\n")
 
 
-def write_index(args, metadata_text):
+def write_index(args, metadata_text, originals):
     title = html.escape(args.title)
+    links = " · ".join(
+        f'<a href="{name}">Original trace {i}</a>' for i, name in enumerate(originals)
+    )
     (args.output / "index.html").write_text(
         '<!doctype html><meta charset="utf-8"><title>' + title + "</title>"
         "<style>body{font:16px system-ui;max-width:1600px;margin:32px auto;padding:0 20px}"
         "img{width:100%}</style><h1>" + title + "</h1>"
         "<p>" + html.escape(metadata_text).replace("\n", "<br>") + "</p>"
-        "<p>Only recorded instructions are shown; missing records do not prove hardware idle. "
+        "<p>Only observed intervals are shown. Missing records do not prove hardware idle. "
         "Simulation span, hardware latency and wall time are separate.</p>"
         '<p><a href="timeline.html">Interactive timeline</a> · '
-        '<a href="trace_original.json">Original trace</a> · '
+        f"{links} · "
         '<a href="pipeline.svg">SVG</a> · '
         '<a href="pipeline_stats.json">Statistics</a> · '
         '<a href="pipeline_analysis.md">Analysis</a></p>'
@@ -399,17 +446,42 @@ def write_index(args, metadata_text):
 def main():
     parser = build_parser()
     args = parser.parse_args()
+    if args.pid is not None and args.tool != "msopprof":
+        parser.error("--pid selects one msopprof channel")
     try:
         info = provenance(args)
-    except ValueError as exc:
+        paths = trace_parts(args.trace)
+        originals = {
+            "trace_original"
+            + (f"_{i}" if i else "")
+            + ".json"
+            + (".gz" if path.suffix == ".gz" else ""): path
+            for i, path in enumerate(paths)
+        }
+        metrics = None
+        if args.tool in ("npusim", "msopprof", "msprof"):
+            data, names, lanes, metrics = tool_trace(args, paths)
+            skipped_zero = metrics["zero_duration_events_excluded"]
+            info["clock_scope"] = metrics["clock_scope"]
+            if args.pid:
+                info["pid"] = args.pid
+        else:
+            data, _, names, lanes, skipped_zero = read_trace(args.trace)
+    except (OSError, EOFError, ValueError) as exc:
         parser.error(str(exc))
     metadata_text = provenance_text(info)
+    if metrics:
+        metadata_text += "\nClock scope " + metrics["clock_scope"]
+        if args.pid:
+            metadata_text += " | pid " + args.pid
+        if metrics["instant_events"]:
+            metadata_text += " | includes one-tick display adjustments"
     display_metadata = "\n".join(
         textwrap.fill(line, width=150) for line in metadata_text.splitlines()
     )
     metadata_lines = display_metadata.count("\n") + 1
     generated_names = (
-        "trace_original.json",
+        *originals,
         "trace_normalized.json",
         "pipeline_stats.json",
         "pipeline.png",
@@ -419,18 +491,21 @@ def main():
         "index.html",
     )
     if any(
-        args.trace.resolve() == (args.output / name).resolve()
+        path.resolve() == (args.output / name).resolve()
         for name in generated_names
+        for path in paths
     ):
         parser.error("Output must not overwrite the input trace")
     plt, go = load_plot_modules(parser)
-    data, events, names, lanes, skipped_zero = read_trace(args.trace)
     start = min(e["ts"] for lane in lanes.values() for e in lane)
     end = max(e["ts"] + e["dur"] for lane in lanes.values() for e in lane)
     span = end - start
     stats, merged_lanes, mte2 = compute_lane_stats(lanes, names, start, span)
     summary = build_summary(args, info, lanes, span, start, mte2, stats, skipped_zero)
-    write_trace_outputs(args, data, summary)
+    summary["originals"] = [receipt(path) for path in paths]
+    if metrics:
+        summary["metrics"] = metrics
+    write_trace_outputs(args, data, summary, originals)
     labels = [names[pid] for pid in lanes]
     render_static(
         args,
@@ -445,8 +520,8 @@ def main():
         metadata_lines,
     )
     render_interactive(args, go, lanes, names, start, labels, display_metadata)
-    write_report(args, stats, metadata_text, span)
-    write_index(args, metadata_text)
+    write_report(args, stats, metadata_text, span, metrics)
+    write_index(args, metadata_text, originals)
     result = dict(
         output=str(args.output.resolve()),
         span=span,

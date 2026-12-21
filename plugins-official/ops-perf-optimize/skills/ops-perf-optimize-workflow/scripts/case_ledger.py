@@ -50,7 +50,7 @@ STATUS_LABELS = {
 def soc_from_stage(stage: str) -> str | None:
     """integration.performance.<soc> checkpoints carry a per-SoC measurement."""
     prefix = "integration.performance."
-    return stage[len(prefix):] if stage.startswith(prefix) else None
+    return stage.removeprefix(prefix) if stage.startswith(prefix) else None
 
 
 def _is_positive_finite(value: Any) -> bool:
@@ -226,6 +226,7 @@ def _recompute_cases(
     single_soc = bool(inputs.get("single_soc"))
     invalid_verdicts = set(inputs.get("invalid_verdicts") or ())
     measured, evidence, reference = _replay_checkpoints(checkpoints)
+    reference = reference or inputs.get("baseline_identity")
     context = {
         "targets": by_case,
         "measured": measured,
@@ -429,7 +430,9 @@ def verdict_issues(
     identity = payload.get("reference_identity")
     if not isinstance(identity, str) or not identity:
         issues.append("verdict requires reference_identity")
-    elif reference is not None and identity != reference:
+    elif reference is None:
+        issues.append("verdict requires a registered reference implementation")
+    elif identity != reference:
         issues.append(
             f"verdict reference_identity {identity!r} is stale; the current reference "
             f"implementation is {reference!r} — re-derive the verdict on the current "
@@ -449,8 +452,7 @@ def _report_basis(entry: dict[str, Any]) -> str:
     verdict = entry.get("verdict") or {}
     if entry["status"] == "converged":
         return (
-            f"{verdict.get('verdict', '-')} @ "
-            f"{verdict.get('reference_identity', '-')}"
+            f"{verdict.get('verdict', '-')} @ {verdict.get('reference_identity', '-')}"
         )
     if entry["status"] == "waived":
         return f"豁免：{entry.get('waiver', {}).get('reason', '-')}"

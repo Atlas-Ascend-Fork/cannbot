@@ -145,15 +145,26 @@ def test_installed_frontier_document_links_are_available(installed_search):
 
 def test_installed_integration_can_load_selected_review_skill(installed_search):
     skills = installed_search["skills"]
-    template = (skills / "ops-perf-optimize-workflow/workflows/prompts/integration.md").read_text()
-    assert "CODE_REVIEW_SKILL: <frozen manifest.configuration.code_review_skill" in template
-    assert "when CODE_REVIEW_SKILL is enabled" in template.split("CONDITIONAL_SKILLS:")[1]
-    python(installed_search, """
+    template = (
+        skills / "ops-perf-optimize-workflow/workflows/prompts/integration.md"
+    ).read_text()
+    assert (
+        "CODE_REVIEW_SKILL: <frozen manifest.configuration.code_review_skill"
+        in template
+    )
+    assert (
+        "when CODE_REVIEW_SKILL is enabled" in template.split("CONDITIONAL_SKILLS:")[1]
+    )
+    python(
+        installed_search,
+        """
 from workflow_backend import CODE_REVIEW_SKILLS
 for name in CODE_REVIEW_SKILLS.values():
     skill = Path(sys.argv[2]) / name / "SKILL.md"
     assert f"name: {name}" in skill.read_text()
-""", skills)
+""",
+        skills,
+    )
 
 
 def test_installed_roofline_finds_and_runs_the_installed_engine(installed_search):
@@ -182,15 +193,38 @@ def test_installed_screening_loads_report_backend_in_a_fresh_process(installed_s
         """
 import search_policy
 try:
-    search_policy.checked_screening({}, {'configuration': {'performance_effect_policy': 'median_v1'}}, {}, {}, {}, [])
+    search_policy.checked_screening({}, {'configuration': {'performance_standard': {'mode':'strict'}}}, {}, {}, {}, [])
 except ValueError as error:
-    assert 'screening requires the confidence policy' in str(error)
+    assert 'screened selection must explicitly be provisional' in str(error)
 else:
     raise AssertionError('wrong policy must be rejected')
 import report_contract
 assert Path(report_contract.__file__).resolve() == Path(sys.argv[2]).resolve()
 """,
         expected,
+    )
+
+
+def test_installed_npu_compute_diagnostic_can_prepare_offline(installed_search):
+    report = installed_search["skills"] / "ops-profiling-report"
+    python(
+        installed_search,
+        """
+sys.path.insert(0, str(Path(sys.argv[2]) / "scripts"))
+import report_contract
+binding = report_contract.prepare({"tools": ["npu-compute"]})
+context = binding["report_context"]
+assert all(Path(context[k]).is_file() for k in ("tool_skill", "tool_script", "capture_script", "upstream_skill"))
+assert Path(context["upstream_skill"]).samefile(Path(sys.argv[2]).parent / "tool-npu-compute/SKILL.md")
+assert binding["protocol"]["profiler"] == "npu-compute"
+simulation = report_contract.prepare({"purpose": "simulation", "target_soc": "Ascend950PR_9579"})
+assert simulation["provider"] == "npusim"
+context = simulation["report_context"]
+assert context["sim_soc"] == "Ascend950"
+for name in ("tool_skill", "tool_script", "pipeline_script"):
+    assert Path(context[name]).is_file()
+""",
+        report,
     )
 
 
@@ -290,7 +324,7 @@ def test_installed_round_consumes_evidence_and_keeps_failed_holdout_unselected(
     )
     result = run(*evidence_args)
     assert result["ready_for_confirmation"] is False
-    assert result["confirmation_blocker"] == "holdout_regression"
+    assert result["confirmation_blocker"] == "evidence_pending"
     assert result["selection"] is None
 
     # Consume the analysis handoff using only the registered frontier, current

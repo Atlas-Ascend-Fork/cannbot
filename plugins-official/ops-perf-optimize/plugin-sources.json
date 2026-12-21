@@ -2,6 +2,7 @@
   "skillsRepository": "vendor/cannbot-skills",
   "skillInstallMode": "symlink",
   "skills": [
+    "tools/tool-npu-compute",
     "ops/ops-theoretical-performance-estimation",
     "ops/ascendc-perf-optimize",
     "ops/ascendc-performance-best-practices",

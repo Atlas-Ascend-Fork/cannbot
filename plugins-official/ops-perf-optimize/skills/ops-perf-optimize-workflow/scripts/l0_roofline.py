@@ -128,10 +128,9 @@ def annotate_frontier(frontier, fragment):
         if node.get("explore_tag") == "open":
             continue
         scheme = node.get("scheme_id")
-        if scheme in bounds:
+        if scheme in bounds and "lower_bound_us" not in node:
             node["lower_bound_us"] = bounds[scheme]
-    if isinstance(annotated.get("prefilter"), dict):
-        annotated["prefilter"]["l0"] = fragment
+    annotated.setdefault("prefilter", {})["l0"] = fragment
     return annotated
 
 
@@ -270,6 +269,13 @@ def main(argv=None):
     try:
         frontier = json.loads(args.frontier.read_text(encoding="utf-8"))
         results, variant, evidence = _load_engine_results(args)
+        if args.annotate_frontier and (
+            args.annotate_frontier == "__INPLACE__"
+            or Path(args.annotate_frontier).resolve() == args.frontier.resolve()
+        ):
+            evidence = [
+                ref for ref in evidence if ref["path"] != str(args.frontier.resolve())
+            ]
         fragment = build_fragment(frontier, results, evidence, args.op, variant)
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(

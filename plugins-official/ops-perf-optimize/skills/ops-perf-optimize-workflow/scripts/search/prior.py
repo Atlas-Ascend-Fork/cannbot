@@ -20,12 +20,17 @@ import math
 import statistics
 from pathlib import Path
 
+from summarize_performance_effects import (
+    compatible_measurement,
+    effective_standard,
+    evaluate,
+)
 from . import policy
 
 SHRINK_N = 3.0
 
 
-def read_history(paths):
+def read_history(paths, standard=None):
     """Read completed, applicable measurements, once per original decision."""
     records, seen = [], set()
     for path in dict.fromkeys(Path(p).resolve() for p in paths):
@@ -43,11 +48,12 @@ def read_history(paths):
                 continue
             seen.add(key)
             summary, _ = policy.checked_summary(reference, manifest)
+            active = standard or effective_standard(manifest["configuration"], state)
+            if not compatible_measurement(summary, active):
+                continue
+            summary = evaluate(summary, active)
             search = contract["search"]
-            frontier = current["frontiers"].get(event["round"], {})
-            node = next(
-                (n for n in frontier.get("nodes", []) if n["scheme_id"] == scheme), {}
-            )
+            # Only the frozen contract identifies what was actually implemented.
             records.append(
                 {
                     "scheme_id": scheme,
@@ -55,12 +61,15 @@ def read_history(paths):
                     "mechanism_status": event["result"]
                     .get("mechanism", {})
                     .get("status", "unknown"),
-                    "factors": search.get("candidate_factors", node.get("factors", {})),
-                    "expected_gain_range": node.get("expected_gain_range"),
+                    "factors": search.get("candidate_factors", {}),
+                    "expected_gain_range": search.get("expected_gain_range"),
                     "parent": search["parent"],
                     "workload": search["workload"],
                     "target_socs": contract["target_socs"],
                     "effect_summary": reference,
+                    "decision": summary["decision"],
+                    "improved": summary["improved"],
+                    "aggregate_speedup": summary["aggregate_speedup"],
                     "contract": plan["contract"],
                     "cases": [
                         {
@@ -92,6 +101,8 @@ def iter_rows(history, *, soc=None):
                     "mechanism": item["mechanism"],
                     "soc": target,
                     "ratio": case["ratio"],
+                    "improved": item["improved"],
+                    "aggregate_speedup": item["aggregate_speedup"],
                     "axes": item["factors"],
                 }
             )
@@ -101,11 +112,11 @@ def iter_rows(history, *, soc=None):
 def _aggregate(rows):
     if not rows:
         return None
-    logs = [math.log(row["ratio"]) for row in rows]
+    logs = [-math.log(row["aggregate_speedup"]) for row in rows]
     return {
         "n": len(logs),
         "mean_log_ratio": statistics.fmean(logs),
-        "success_rate": sum(value < 0 for value in logs) / len(logs),
+        "success_rate": sum(row["improved"] for row in rows) / len(logs),
     }
 
 

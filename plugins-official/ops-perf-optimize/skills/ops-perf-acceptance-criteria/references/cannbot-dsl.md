@@ -84,7 +84,7 @@ variants 的 case×SoC 并集必须恰好覆盖冻结 collection 中需要设备
 
 ### 功能与稳定性
 
-原测试 nodeid、seed、输入分布、golden/比较器/容差冻结，并映射到库存 case_id。pytest 的 skip/xfail、测试收集成功、进程 exit 0 不等于覆盖通过；报告实际执行及输出比较结果。测试命令只在 run worktree 上 import 候选（attempt commit 检出处）。以 functional-acceptance.md 和 acceptance-run-manifest.json 交接，至少含命令、case/nodeid 映射、源码/编译/加载/工具链身份、逐例判定与原日志路径。
+原测试 nodeid、seed、输入分布、golden/比较器/容差冻结，并映射到库存 case_id。pytest 的 skip/xfail、测试收集成功、进程 exit 0 不等于覆盖通过；报告实际执行及输出比较结果。测试命令从本次隔离工作区加载候选。以 functional-acceptance.md 和 acceptance-run-manifest.json 交接，至少含命令、case/nodeid 映射、源码/编译/加载/工具链身份、逐例判定与原日志路径。
 
 strict 基线要求原 PASS case 仍 PASS；原已知失败经同 case/seed/环境证实且不恶化才能 conditional。新增失败只修复/淘汰该候选。依赖变更或新代码重新验证；不换 golden、不放宽容差。数值诊断优先 DSL 调试/编译/布局/同步依据；AscendC 排障只在后端生成代码问题被确认时按需使用。
 
@@ -92,7 +92,7 @@ strict 基线要求原 PASS case 仍 PASS；原已知失败经同 case/seed/环�
 
 ### 正式性能
 
-加载 [统一性能采集](performance-collection.md) 和 [抖动规则](performance-jitter-policy.md)。DSL 按同一 sample 全部相关 target launches 聚合，正式终选使用共享中位数口径，不混用样例 README 的 min。Cube/Mix 不用单独 aiv_time 代替完整 Task Duration。
+加载 [统一性能采集](performance-collection.md) 和 [抖动规则](performance-jitter-policy.md)。DSL 按同一 sample 全部相关 target launches 聚合，正式终选使用当前性能标准，不混用样例 README 的 min。Cube/Mix 不用单独 aiv_time 代替完整 Task Duration。
 
 JIT 编译/加载在正式样本前完成。优先用 `cbd.compile` 准备程序；若必须执行目标初始化或 prime，显式登记编译/加载探针，并通过统一入口核对实际目标采集边界，登记角色与预期拓扑。不得偷偷发射未映射的目标 kernel，或在解析时按顺序/名称删除它。正式调用中意外出现重新编译、debug 回读或未声明 launch 时采集无效。
 

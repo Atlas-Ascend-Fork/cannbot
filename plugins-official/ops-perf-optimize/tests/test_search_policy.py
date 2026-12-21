@@ -23,10 +23,12 @@ SCRIPTS = (
 )
 sys.path.insert(0, str(SCRIPTS))
 import search_policy as search
+from baseline_fixture import freeze_baseline, baseline_artifacts
 from prepare_case_sets import load_request, load_manifest
 from summarize_performance_effects import summarize
 from validate_implementation_conformance import evaluate, verify_gate
-from validate_source_isolation import snapshot
+from git_tree import commit_identity
+from test_git_validator_clis import commit_fixture, git
 from test_prepare_case_sets import create_request, write_cases, run as run_case_sets
 
 
@@ -67,88 +69,80 @@ def state_cli(state):
     return cli
 
 
-def _run_configuration(root, mode, backend, confidence):
-    configuration = {
-        "precision_diagnosis_policy": "persistent",
-        "target_socs": ["Ascend950"],
-        "functional_mode": "reuse_performance",
-        "tuning_mode": mode,
-        "backend": backend,
-        "search_policy": search.POLICY,
-        "optimization_objective": {"mode": "fixed_rounds", "rounds": 3},
-    }
-    if confidence:
-        configuration["performance_effect_policy"] = {
-            "id": "confidence_effect_v1",
-            "version": 1,
-        }
-    if mode == "generalization":
-        configuration["generalization"] = {"competitor": {"source": "file"}}
-    if backend == "cannbot_dsl":
-        configuration["dsl"] = {
-            "repo_root": str(root),
-            "entrypoint": "op:run",
-            "execution_mode": "jit",
-            "workload_scope": "network_cases",
-        }
-    return configuration
-
-
-def _run_targets(root):
-    return write(
-        root / "performance-targets.json",
-        {
-            "schema_version": 1,
-            "target_socs": ["Ascend950"],
-            "cases": [
-                {"case_id": "a", "target_soc": "Ascend950", "target_us": 100.0},
-                {"case_id": "b", "target_soc": "Ascend950", "target_us": 100.0},
-            ],
-        },
-    )
-
-
 class Run:
-    def __init__(self, root, mode="standard", backend="ascendc", confidence=False):
+    def __init__(self, root, mode="standard", backend="ascendc", standard=None):
         self.root = root
-        self.source = root / "baseline"
+        self.confirm_regressions = standard is None
+        self.source = root / ("dsl-source" if backend == "cannbot_dsl" else "baseline")
         self.source.mkdir()
         self.filename = "kernel.py" if backend == "cannbot_dsl" else "kernel.cpp"
         (self.source / self.filename).write_text("value = 0\n")
+        commit_fixture(self.source)
         self.workload = root / "cases.csv"
         self.workload.write_text("case_id\na\nb\n")
         self.original = self.performance("original", [100, 100])
         self.baseline = self.original
         self.mode = mode
-        self.configuration = _run_configuration(root, mode, backend, confidence)
-        key = (
-            "generalization_full" if mode == "generalization" else "performance_tuning"
+        self.manifest = freeze_baseline(
+            root, self.source, self.workload, extra=("--rounds", "3")
         )
-        self.manifest = write(
-            root / "manifest.json",
-            {
-                "configuration": self.configuration,
-                "inputs": {},
-                "collections": {key: search.ref(self.workload)},
-            },
-        )
+        data = load_manifest(self.manifest)
+        self.configuration = data["configuration"]
+        if standard:
+            self.configuration["performance_standard"] = standard
+        if mode == "generalization":
+            self.configuration.update(
+                tuning_mode=mode, generalization={"competitor": {"source": "file"}}
+            )
+            data["collections"]["generalization_full"] = data["collections"][
+                "performance_full"
+            ]
+        if backend == "cannbot_dsl":
+            from test_dsl_backend import fixture_evidence, file_identity
+
+            dsl_root = root / "dsl"
+            dsl_root.mkdir()
+            _, compile_evidence = fixture_evidence(
+                dsl_root, source=self.source, soc="Ascend950"
+            )
+            self.configuration.update(backend=backend, dsl=compile_evidence["dsl"])
+            data["inputs"]["dsl_environment"] = compile_evidence["environment"]
+            data["collections"]["functional_acceptance"] = data["collections"][
+                "performance_full"
+            ]
+        write(self.manifest, data)
         self.state = root / "workflow-state.json"
         self.cli("start", "--manifest", self.manifest)
         self.evidence = root / "diagnosis.txt"
         self.evidence.write_text("synthetic fixture, not a hardware measurement")
-        # Frozen per-case targets (100us = the original baseline), registered as a
-        # baseline artifact so the per-case convergence ledger can partition cases.
-        self.targets = _run_targets(root)
+        self.targets = root / "performance-targets.json"
+        artifacts = [self.evidence, *baseline_artifacts(self.manifest)]
+        if backend == "cannbot_dsl":
+            compile_evidence.update(
+                stage="baseline",
+                manifest=file_identity(self.manifest),
+                collection="functional_acceptance",
+            )
+            compile_evidence["variants"][0]["case_ids"] = ["a", "b"]
+            artifacts.append(
+                write(root / "dsl-compile-evidence.json", compile_evidence)
+            )
+            preflight = root / "preflight-report.json"
+            write(
+                preflight,
+                {
+                    **search.load(preflight),
+                    "backend": backend,
+                    "dsl_environment": compile_evidence["environment"],
+                },
+            )
         self.cli(
             "mark",
             "--stage",
             "phase.baseline",
             "--status",
             "complete",
-            "--artifact",
-            self.evidence,
-            "--artifact",
-            self.targets,
+            *[x for a in artifacts for x in ("--artifact", a)],
         )
 
     def cli(self, command, *args, ok=True):
@@ -199,7 +193,7 @@ class Run:
             "search": {
                 "kind": "architecture" if not depends else "local",
                 "mechanism": mechanism or scheme,
-                "parent": search.source_identity(self.source),
+                "parent": commit_identity(self.source),
                 "workload": search.ref(self.workload),
                 "baseline_performance": search.ref(self.baseline),
                 "depends_on": list(depends),
@@ -221,9 +215,9 @@ class Run:
         return write(
             directory / "scope.json",
             {
-                "schema_version": 1,
+                "schema_version": 2,
                 "target_socs": ["Ascend950"],
-                "baseline_files": snapshot(self.source),
+                "baseline_commit": commit_identity(self.source)["commit"],
                 "editable_ranges": {
                     self.filename: [
                         {
@@ -242,7 +236,7 @@ class Run:
         directory = self.root / self.round(number)
         scheme = search.load(contract)["scheme_id"]
         candidate = directory / "candidate"
-        candidate.mkdir()
+        git(directory, "clone", "-q", str(self.source), str(candidate))
         (candidate / self.filename).write_text(f"value = {number}\n")
         (candidate / "proof.txt").write_text("synthetic build/feature evidence")
         scope = self.isolation_scope(directory)
@@ -268,8 +262,10 @@ class Run:
             result=conformance,
             manifest=self.manifest,
             isolation_scope=scope,
-            baseline=self.source,
-            candidate=candidate,
+            git_repo=candidate,
+            baseline_rev=commit_identity(self.source)["commit"],
+            candidate_rev=commit_fixture(candidate),
+            out=directory / "gate.json",
         )
         malformed, gate = evaluate(args)
         assert not malformed and gate["decision"] == "pass"
@@ -282,9 +278,7 @@ class Run:
     ):
         directory = self.root / self.round(number)
         scheme = search.load(contract)["scheme_id"] if contract else None
-        effect_policy = self.configuration.get("performance_effect_policy", {}).get(
-            "id", "legacy_jitter_v1"
-        )
+        standard = self.configuration.get("performance_standard")
         result = {
             "scheme_id": scheme,
             "outcome": kind,
@@ -297,7 +291,26 @@ class Run:
             candidate_perf = self.performance(f"perf-{number}", values)
             effect = write(
                 directory / "effect.json",
-                summarize(self.baseline, candidate_perf, policy_id=effect_policy),
+                summarize(
+                    self.baseline,
+                    candidate_perf,
+                    standard=standard,
+                    review_path=write(
+                        directory / "review.json",
+                        {
+                            "cases": {
+                                case: {
+                                    "status": "confirmed",
+                                    "reason": "controlled synthetic measurement",
+                                }
+                                for case, value in zip(("a", "b"), values)
+                                if value > 100
+                            }
+                        },
+                    )
+                    if any(value > 100 for value in values) and self.confirm_regressions
+                    else None,
+                ),
             )
             result.update(
                 effect_summary=search.ref(effect),
@@ -305,17 +318,34 @@ class Run:
             )
         selection = write(directory / "selection.json", {"search": result})
         kept_perf = candidate_perf if selected else self.baseline
+        if self.mode == "standard" or kind != "measured":
+            args = [
+                "--stage",
+                f"{self.round(number)}.complete",
+                "--status",
+                "complete",
+                "--artifact",
+                selection,
+            ]
+            if kind == "measured":
+                args += [
+                    "--performance-summary",
+                    effect,
+                    "--selected-candidate",
+                    scheme if selected else "baseline",
+                ]
+            return args, candidate if kind == "measured" else None, kept_perf
         current = (
             effect
             if selected
             else write(
                 directory / "kept.json",
-                summarize(self.baseline, self.baseline, policy_id=effect_policy),
+                summarize(self.baseline, self.baseline, standard=standard),
             )
         )
         cumulative = write(
             directory / "cumulative.json",
-            summarize(self.original, kept_perf, policy_id=effect_policy),
+            summarize(self.original, kept_perf, standard=standard),
         )
         args = round_checkpoint(
             f"{self.round(number)}.complete",
@@ -331,7 +361,9 @@ class Run:
         args, candidate, perf = self.outcome(number, plan, **kwargs)
         self.cli("mark", *args)
         if kwargs.get("selected"):
-            self.source, self.baseline = candidate, perf
+            self.source = candidate
+            if self.mode == "generalization":
+                self.baseline = perf
         return args
 
     def view(self):
@@ -347,17 +379,6 @@ def test_three_evaluations_trigger_replan_and_replay_is_idempotent(tmp_path):
         assert run.view()["stagnation"] == n
     assert run.view()["next_action"] == "replan"
     path = run.plan(4, register=False)
-    rejected = run.cli(
-        "mark",
-        "--stage",
-        "round4.analysis",
-        "--status",
-        "complete",
-        "--artifact",
-        path,
-        ok=False,
-    )
-    assert "architecture review" in rejected["error"]
     for _ in range(2):
         run.cli(
             "search-replan",
@@ -385,9 +406,7 @@ def test_winner_becomes_reference_and_resets_stagnation(tmp_path):
     run.finish_round(1)
     run.finish_round(2, values=(80, 80), selected=True)
     view = run.view()
-    assert view["stagnation"] == 0 and view["anchor"] == search.source_identity(
-        run.source
-    )
+    assert view["stagnation"] == 0 and view["anchor"] == commit_identity(run.source)
     assert view["accepted_decisions"] == ["s2"]
     path = run.plan(3, depends=("s2",))
     assert search.load(path)["search"]["parent"] == view["anchor"]
@@ -403,46 +422,26 @@ def test_failed_gates_do_not_count_as_performance_stagnation(tmp_path, kind):
     assert run.view()["next_action"] in ("repair_candidate", "repair_evidence")
 
 
-def test_confirmation_is_separate_from_stagnation():
-    assert search.classify({"inconclusive_case_count": 1}) == "inconclusive"
-    assert (
-        search.classify(
-            {"effective_improvement_count": 1, "effective_geomean_speedup": 1.001}
-        )
-        == "improvement"
+def test_confirmation_is_separate_from_stagnation(tmp_path):
+    run = Run(tmp_path, standard={"mode": "strict"})
+    run.finish_round(1, values=(102, 50), selected=True)
+    view = run.view()
+    assert view["next_action"] == "confirm"
+    assert view["anchor_decision"] == "s1"
+    assert view["stagnation"] == 0 and view["accepted_decisions"] == []
+    assert run.cli("inspect")["best_performance"]["candidate"] == "baseline"
+    path = run.plan(2, depends=("s1",), register=False)
+    error = run.cli(
+        "mark",
+        "--stage",
+        "round2.analysis",
+        "--status",
+        "complete",
+        "--artifact",
+        path,
+        ok=False,
     )
-
-
-def test_unconfirmed_gain_cannot_close_a_round_or_promote(tmp_path):
-    run = Run(tmp_path, confidence=True)
-    plan = run.plan(1)
-    args, _, _ = run.outcome(1, plan, values=(80, 80), selected=True)
-    before = run.state.read_bytes()
-    error = run.cli("mark", *args, ok=False)
-    assert "inconclusive" in error["error"]
-    assert run.state.read_bytes() == before
-    assert run.view()["stagnation"] == 0
-
-
-def test_confirmed_small_gain_consumes_raw_evidence(tmp_path):
-    from test_confidence_effect_policy import fixture, confirmed
-
-    f = fixture(tmp_path)
-    path = write(tmp_path / "effect.json", confirmed(f))
-    summary, dependencies = search.checked_summary(
-        search.ref(path),
-        {
-            "configuration": {
-                "performance_effect_policy": {
-                    "id": "confidence_effect_v1",
-                    "version": 1,
-                }
-            }
-        },
-    )
-    assert search.classify(summary) == "improvement"
-    assert abs(summary["cases"][0]["delta_percent"]) < 3
-    assert search.ref(f.raw) in dependencies
+    assert "dependencies must be accepted" in error["error"]
 
 
 def test_dsl_uses_the_same_search_and_reference_promotion(tmp_path):
@@ -457,6 +456,9 @@ def test_stagnation_does_not_extend_the_user_budget(tmp_path):
     for number in range(1, 4):
         run.finish_round(number)
     assert run.view()["next_action"] == "replan"
+    from baseline_fixture import complete_phases
+
+    complete_phases(run.manifest, run.cli, [100, 100])
     run.cli(
         "finish",
         "--status",
@@ -490,22 +492,26 @@ def test_no_candidate_needs_analysis_and_requests_replanning(tmp_path):
     run.cli("mark", *args)
     assert run.view()["next_action"] == "replan"
     assert run.view()["stagnation"] == 0
+    run.plan(2)
+    assert run.view()["next_action"] == "implement"
 
 
-def test_net_gain_can_retain_a_candidate_with_a_slow_case(tmp_path):
+def test_confirmed_regression_can_be_explored_but_not_promoted(tmp_path):
     run = Run(tmp_path)
     plan = run.plan(1)
     args, _, _ = run.outcome(1, plan, values=(200, 10), selected=True)
     run.cli("mark", *args)
-    assert run.view()["accepted_decisions"] == ["s1"]
+    assert run.view()["accepted_decisions"] == []
+    assert run.view()["stagnation"] == 1
+    assert run.view()["anchor_decision"] == "s1"
 
 
 def test_screening_can_close_without_full_acceptance_but_cannot_promote(tmp_path):
     run = Run(tmp_path)
     plan = run.plan(1)
     args, _, _ = run.outcome(1, plan, kind="screened")
-    invalid = args.copy()
-    invalid[invalid.index("--selected-candidate") + 1] = "s1"
+    kept = write(tmp_path / "fake.json", summarize(run.original, run.original))
+    invalid = [*args, "--performance-summary", kept, "--selected-candidate", "s1"]
     assert "cannot be promoted" in run.cli("mark", *invalid, ok=False)["error"]
     run.cli("mark", *args)
     view = run.view()
@@ -575,21 +581,16 @@ def test_only_one_immutable_scheme_per_round_and_no_speculative_next_round(tmp_p
         assert run.state.read_bytes() == before
 
 
-def test_failed_mechanism_needs_new_retry_evidence(tmp_path):
+def test_retry_without_new_receipt(tmp_path):
     run = Run(tmp_path)
     run.finish_round(1)
-    path = run.plan(2, mechanism="s1", register=False)
-    rejected = run.cli(
-        "mark",
-        "--stage",
-        "round2.analysis",
-        "--status",
-        "complete",
-        "--artifact",
-        path,
-        ok=False,
-    )
-    assert "retry needs" in rejected["error"]
+    run.plan(2, mechanism="s1")
+    assert run.view()["next_action"] == "implement"
+
+
+def test_retry_with_new_evidence(tmp_path):
+    run = Run(tmp_path)
+    run.finish_round(1)
     probe = tmp_path / "new-probe.txt"
     probe.write_text("changed tiling removes the previously measured transfer")
     path = run.plan(
@@ -698,9 +699,9 @@ def test_changed_evidence_prevents_recovery_and_promotion(tmp_path, damage):
     paths = {
         "probe": run.evidence,
         "contract": tmp_path / "round1/implementation-contract-s1.json",
-        "source": tmp_path / "round1/candidate/kernel.cpp",
+        "source": tmp_path / "round1/scope.json",
         "summary": tmp_path / "round1/effect.json",
-        "feature_evidence": tmp_path / "round1/candidate/proof.txt",
+        "feature_evidence": tmp_path / "round1/feature-evidence/proof.txt",
     }
     damaged = paths.get(damage)
     assert damaged is not None
@@ -716,6 +717,11 @@ def test_gate_cannot_be_reused_after_candidate_changes(tmp_path):
     gate = tmp_path / "round1/gate.json"
     assert verify_gate(gate)["decision"] == "pass"
     (candidate / "kernel.cpp").write_text("another source\n")
+    # Live edits do not change the original immutable revision.
+    assert verify_gate(gate)["decision"] == "pass"
+    saved = search.load(gate)
+    saved["evidence_identity"]["git"]["candidate_rev"] = commit_fixture(candidate)
+    write(gate, saved)
     with pytest.raises(ValueError, match="stale"):
         verify_gate(gate)
 
@@ -803,10 +809,14 @@ def scheduled_search_gate(tmp_path, selected):
     from validate_schedule_contract import build_report
 
     manifest, contract, gate, _, command = full_gate(tmp_path)
-    baseline_source = tmp_path / "baseline"
     evidence = tmp_path / "source.cpp"
-    configuration = search.load(manifest)
-    configuration["configuration"]["search_policy"] = search.POLICY
+    frozen = freeze_baseline(
+        tmp_path,
+        tmp_path / "candidate",
+        tmp_path / "cases.csv",
+        extra=("--schedule-policy",),
+    )
+    configuration = search.load(frozen)
     write(manifest, configuration)
     baseline = tmp_path / "baseline.csv"
     baseline.write_text("case_id,total_us\ncase1,100\n")
@@ -829,7 +839,7 @@ def scheduled_search_gate(tmp_path, selected):
         "kind": "architecture",
         "mechanism": "buffer-reuse",
         "depends_on": [],
-        "parent": search.source_identity(baseline_source),
+        "parent": search.load(gate)["evidence_identity"]["baseline"],
         "workload": search.ref(tmp_path / "cases.csv"),
         "baseline_performance": search.ref(baseline),
         "trigger": [search.ref(evidence)],
@@ -868,7 +878,16 @@ def test_search_consumes_schedule_acceptance_without_certifying_failed_trials(
 
     cli = state_cli(state)
     cli("start", "--manifest", manifest)
-    accept_stage(cli, "phase.baseline", evidence)
+    cli(
+        "mark",
+        "--stage",
+        "phase.baseline",
+        "--status",
+        "complete",
+        "--artifact",
+        evidence,
+        *[x for a in baseline_artifacts(manifest) for x in ("--artifact", a)],
+    )
     accept_stage(
         cli, "round1.analysis", evidence if outcome == "no_candidate" else contract
     )
@@ -879,24 +898,45 @@ def test_search_consumes_schedule_acceptance_without_certifying_failed_trials(
         "mechanism": {"status": "unknown"},
         "retry_condition": "require new diagnostic evidence",
     }
-    effect = write(tmp_path / "effect.json", summarize(baseline, candidate_perf))
+    effect = write(
+        tmp_path / "effect.json",
+        summarize(
+            baseline,
+            candidate_perf,
+            review_path=write(
+                tmp_path / "review.json",
+                {
+                    "cases": {
+                        "case1": {"status": "confirmed", "reason": "controlled trial"}
+                    }
+                },
+            ),
+        ),
+    )
     if outcome == "measured":
         accept_stage(cli, "round1.impl.s1", gate)
         observation.update(
             effect_summary=search.ref(effect), conformance_gate=search.ref(gate)
         )
     selection = write(tmp_path / "selection.json", {"search": observation})
-    kept = (
-        effect
-        if selected
-        else write(tmp_path / "kept.json", summarize(baseline, baseline))
-    )
-    cli(
-        "mark",
-        *round_checkpoint(
-            "round1.complete", selection, kept, kept, "s1" if selected else "baseline"
-        ),
-    )
+    args = [
+        "--stage",
+        "round1.complete",
+        "--status",
+        "complete",
+        "--artifact",
+        selection,
+    ]
+    if outcome == "measured":
+        args.extend(
+            [
+                "--performance-summary",
+                effect,
+                "--selected-candidate",
+                "s1" if selected else "baseline",
+            ]
+        )
+    cli("mark", *args)
     cli("verify")
     view = search.view(search.load(state))
     assert view["accepted_decisions"] == (["s1"] if selected else [])
@@ -924,8 +964,7 @@ def test_unfinished_round_can_remeasure_without_replacing_its_plan(tmp_path):
     selection = search.load(selection_path)
     selection["search"]["effect_summary"] = search.ref(effect)
     write(selection_path, selection)
-    for option in ("--performance-summary", "--cumulative-performance-summary"):
-        args[args.index(option) + 1] = effect
+    args[args.index("--performance-summary") + 1] = effect
     run.cli("mark", *args)
     assert contract.read_bytes() == frozen_contract
     assert run.view()["accepted_decisions"] == ["s1"]
@@ -944,8 +983,10 @@ def test_removed_search_invalidate_command_cannot_change_state(tmp_path):
             sys.executable,
             str(SCRIPTS / "workflow_state.py"),
             "search-invalidate",
-            "--state", str(run.state),
-            "--round", "round1",
+            "--state",
+            str(run.state),
+            "--round",
+            "round1",
         ],
         text=True,
         capture_output=True,
@@ -953,51 +994,6 @@ def test_removed_search_invalidate_command_cannot_change_state(tmp_path):
     assert result.returncode == 2
     assert "invalid choice: 'search-invalidate'" in result.stderr
     assert run.state.read_bytes() == before
-
-
-@pytest.mark.parametrize("mode", ["standard", "generalization"])
-def test_legacy_invalidated_round_is_audit_only_and_cannot_be_reopened(tmp_path, mode):
-    run = Run(tmp_path, mode=mode)
-    run.finish_round(1)
-    state = search.load(run.state)
-    # Restore a historical state produced by the removed invalidation command.
-    invalidated = []
-    for event in state["events"]:
-        if event.get("kind", "").startswith("search_"):
-            event.update(invalidated=True, invalidated_round=run.round(1))
-            invalidated.append(event["kind"])
-    for stage, record in state["stages"].items():
-        if stage.startswith(run.round(1) + "."):
-            record["status"] = "invalid"
-    state["events"].append({
-        "kind": "search_invalidate",
-        "round": run.round(1),
-        "invalidated_events": invalidated,
-    })
-    state["repeated_invalidation"] = {"count": 2, "reason_code": "proof_adapter_missing"}
-    history = state["events"]
-    write(run.state, state)
-    assert run.view()["stagnation"] == 0
-    assert run.view()["observations"] == []
-
-    before = run.state.read_bytes()
-    rejected = run.cli(
-        "mark", "--stage", f"{run.round(1)}.analysis", "--status", "complete",
-        "--artifact", tmp_path / run.round(1) / "implementation-contract-s1.json",
-        ok=False,
-    )
-    assert "checkpoint already recorded" in rejected["error"]
-    assert run.state.read_bytes() == before
-
-    run.finish_round(2)
-    assert run.view()["stagnation"] == 1
-    assert [o["decision_id"] for o in run.view()["observations"]] == ["s2"]
-    assert run.cli("verify")["status"] == "valid"
-    run.cli(
-        "finish", "--status", "success", "--reason-code", "completed",
-        "--message", "continued after legacy invalidated round",
-    )
-    assert search.load(run.state)["events"][:len(history)] == history
 
 
 def _bucketed_analysis(run, tmp_path, bucket="small-shape"):
@@ -1019,9 +1015,7 @@ def _bucketed_analysis(run, tmp_path, bucket="small-shape"):
     )
     write(contract_path, contract)
     value["parent"] = contract["search"]["parent"]
-    frontier_path = write(
-        run.root / "round1/candidate-frontier-s1.json", value
-    )
+    frontier_path = write(run.root / "round1/candidate-frontier-s1.json", value)
     run.cli(
         "mark",
         "--stage",
@@ -1135,3 +1129,42 @@ def test_remaining_work_rechecks_verified_mechanism_evidence(tmp_path):
     run.evidence.write_text("changed after registration")
     rejected = run.cli("remaining-work", ok=False)
     assert "invalid search evidence" in rejected["error"]
+
+
+def test_new_search_exploration_and_best_are_independent(tmp_path, monkeypatch):
+    run = Run(tmp_path, standard={"mode": "tolerant"})
+    for n, values in [(1, (102, 50)), (2, (120, 120))]:
+        contract = run.plan(n)
+        args, candidate, _ = run.outcome(n, contract, values=values, selected=True)
+        if n == 1:
+            first = candidate
+        run.cli("mark", *args, "--performance-scope", "full")
+        run.source = candidate
+    inspected = run.cli("inspect")
+    assert inspected["best_performance"]["candidate"] == "s1"
+    assert inspected["search"]["anchor_decision"] == "s2"
+    run.source = first
+    contract = run.plan(3, register=False)
+    payload = search.load(contract)
+    payload["search"].pop("baseline_performance")
+    write(contract, payload)
+    accept_stage(run.cli, "round3.analysis", contract)
+    args, _, _ = run.outcome(3, contract, kind="screened")
+    run.cli("mark", *args[:6])
+    assert run.cli("inspect")["search"]["anchor_decision"] == "s1"
+    assert run.cli("inspect")["best_performance"]["candidate"] == "s1"
+    assert "screened" in (tmp_path / "性能调优报告.md").read_text()
+    assert run.cli("verify")["status"] == "valid"
+
+
+def test_stagnation_allows_new_plan_without_review_or_check_text(tmp_path):
+    run = Run(tmp_path)
+    for i in range(1, 4):
+        run.finish_round(i)
+    assert run.view()["next_action"] == "replan"
+    path = run.plan(4, register=False)
+    contract = search.load(path)
+    del contract["search"]["mechanism_check"]
+    write(path, contract)
+    accept_stage(run.cli, "round4.analysis", path)
+    assert run.view()["next_action"] == "implement"

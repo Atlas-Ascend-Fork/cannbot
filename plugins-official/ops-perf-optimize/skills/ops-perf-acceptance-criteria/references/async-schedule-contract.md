@@ -2,9 +2,9 @@
 
 本页是调度 schema、状态与交接的唯一解释入口。适用于新策略下的跨 tile、多 engine、异步缓冲复用及相关事件协议；原四阶段、角色、round/gen/state 不变。契约把原有依赖分析转成实施要消费的候选证据，不声称能证明任意 kernel 安全或预测速度。
 
-## 策略、适用性与兼容
+## 策略与适用性
 
-新请求默认 `schedule_policy={"id":"schedule_contract_v1","version":1}`，冻结到 `manifest.configuration.schedule_policy`。历史 request/manifest 缺字段保持旧流程；恢复不能静默补策略或重写旧报告。未知策略版本须拒绝，version 必须为整数 1；策略改变按输入身份变化处理。manifest 引用冻结 request 时，检查 request 文件 SHA 及两处策略一致性；不能删除 manifest 策略冒充旧任务。
+需要调度建模时显式开启 `--schedule-policy`，冻结到请求和 manifest。
 
 主 Agent 依据真实代码、方案范围与已验收证据复核是否涉及调度，不由候选随意填写不适用。普通单流水局部修改可说明不涉及跨任务顺序/同步/复用的依据；复用已验收契约时必须核对相同 scope、源码/编译身份和覆盖条件。不能用“未改 API 名称”推定调度没变。no-op 也需对应实际保留实现的证据。
 
@@ -46,7 +46,7 @@
 |---|---|
 | `programs[]` | `{id, submission_order: [task_id]}`；每个 task 恰好出现在所属程序一次；程序有序提交不自动增加前任务 complete → 后任务 start |
 | `resources[]` | `{id, mode: "exclusive"}`；本版本仅支持明确排他的资源。同资源活动 task 必须有可达的完成顺序；同一 program、同一 resource 还须符合 submission_order 的 FIFO 顺序，跨 program 不强加该 FIFO 顺序。可并行 pipe 分开建资源，不能用虚构单一 Vector 资源掩盖硬件结构 |
-| `tasks[]` | `{id, program, resource, coordinates: {query,tile,subtile}, branches: [branch_id], source: [ref], completion_event: string, reads: [access], writes: [access]}`；reads/writes 可空，branches/source 非空。coordinates 精确包含三键。completion_event 是完成语义标记，需要生成代码审阅；仅填写字符串不能证明真实事件存在 |
+| `tasks[]` | `{id, program, resource, branches: [branch_id], source: [ref], completion_event: string, reads: [access], writes: [access]}`；reads/writes 可空，branches/source 非空。completion_event 是完成语义标记，需要生成代码审阅；仅填写字符串不能证明真实事件存在 |
 | `access` | `{buffer: buffer_id, view: view_id, generation: nonnegative_int}`；物理 slot 由 `generation % depth` 确定，generation 不等于本地循环 tick |
 | `buffers[]` | `{id, memory, bytes, depth, alignment, initial_generations: [nonnegative_int], views: [view], initialization: string, drain: string}`；bytes 为**单槽物理字节**，depth/alignment 为正整数，bytes 须对齐；初始化代可无生产写入，必须审阅其真实初始化责任 |
 | `view` | `{id, offset: nonnegative_int, bytes: positive_int}`；范围不得超出单槽。不同 view 共享字节范围即 alias；不得把同一物理存储伪装为独立 buffer |
@@ -70,8 +70,8 @@ lowering/runtime 的 `--evidence` 文件包含：
 | `scope` | 与 contract.scope 完全相同 |
 | `compiler` | 与 contract.identities.compiler 完全相同的文件引用 |
 | `lowering` | `{status: "pass", generated_code: [ref], build: [ref], task_mapping: [ref], event_mapping: [ref], last_reader_review: [ref]}`；每项引用非空真实文件。映射文档记录源码/生成代码位置、事件 pipe/generation、分支计数、alias 与最后读者 |
-| `runtime` | runtime 层必需：`{status: "pass", load: [ref], execution: [ref], precision: [ref], sequence_stress: [ref], covered_branches: [branch_id], coverage: [coverage_row]}`；分支 ID 列表与契约 branches 顺序相同。每项引用真实加载/运行/精度/序列证据；缺覆盖不可声明 pass |
-| `coverage_row` | `{case_id, target_soc, branch, evidence: [ref]}`；逐 `branch.case_ids × scope.target_socs` 的组合精确覆盖，无重复或越界，每行非空真实证据。没有 branches 的不适用契约用 `branch: null`，覆盖 `scope.case_ids × scope.target_socs`；只列 covered_branches 不能代替逐例证据 |
+| `runtime` | runtime 层必需：`{status: "pass", load: [ref], execution: [ref], precision: [ref], sequence_stress: [ref], coverage: [coverage_row]}`；每项引用真实加载/运行/精度/序列证据；缺覆盖不可声明 pass |
+| `coverage_row` | `{case_id, target_soc, branch, evidence: [ref]}`；逐 `branch.case_ids × scope.target_socs` 的组合精确覆盖，无重复或越界，每行非空真实证据。没有 branches 的不适用契约用 `branch: null`，覆盖 `scope.case_ids × scope.target_socs` |
 | `integration` | 回集成验收时必需的外部 evidence 块：`{execution_identity: ref, postprocess_gates: [ref]}`；验证与提交方式见下节 |
 
 不适用调度建模时依然提供对应当前候选的构建/加载和原功能证据；task/event mapping 等可引用经审阅的不适用说明，不能伪造任务或测试。修改候选前先确认目录快照排除项；证据不要随意放进会计入源码身份的目录造成自引用。构建/工具链变化需要新契约身份，不能在外部 evidence 中换 compiler 来沿用旧模型。
@@ -90,18 +90,6 @@ lowering/runtime 的 `--evidence` 文件包含：
 4. 源码、运行材料、全集 CSV、effect proof 等依赖纳入报告 SHA；当前链有变更时旧 gate 失效。
 
 换集成 root 即新候选身份：为实际原工程 root 形成对应的 model/runtime 和 implementation conformance 证据，按已冻结集成 scope 复验；不能只编辑旧报告的路径。相同 root、相同源码/构建/加载/覆盖身份可复核后复用，不为文档变化重复设备采集。回路由或编译分支变化仍须验证新身份。
-
-## 显式补登记已冻结策略
-
-常规新任务不调用本迁移。仅旧 state writer 漏存了**request/manifest 早已冻结**的 schedule_policy，且尚未开始分析或实施时，才可由主 Agent 使用：
-
-```bash
-python "$WORKFLOW_SCRIPTS/workflow_state.py" migrate-workflow \
-  --state /abs/workflow-state.json --audit /abs/schedule-policy-migration.md \
-  --workflow-version <current-workflow-version> --adopt-schedule-policy
-```
-
-审计文件必须非空。工具要求 state 原本没有 schedule_policy、manifest 文件身份与 state 原记录完全一致、request SHA 有效且 request/manifest 策略一致；stages、events 和 current_stage 中不得出现 analysis、implementation、round.complete、acceptance、selection 或 integration 等受策略约束活动。迁移只补登记遗漏字段，记录 `schedule_policy_adopted` 和 workflow_migration 事件；不允许更改已有策略、给历史缺策略任务偷偷升级、修改 manifest 后借迁移通过，或在后期补写已完成阶段的证据。常规版本迁移仍只失效受影响保存点。
 
 ## 证据状态与责任
 

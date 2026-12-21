@@ -39,6 +39,10 @@ python "$TOOL_SCRIPT" report "$CAPTURE_OUTPUT" \
 
 `--plan` 和 `--attempt` 必须成对；case、kernel、设备与协议由冻结计划提供，不能再传覆盖参数。正式计划必须在采集前填入非空 `effect_case_id`，attempt 和报告核对同一 case。原始诊断报告仍可直接生成，但没有设备绑定时不能用于 screening 比较。母报告会复核绑定、目标进程和原件；诊断报告本身仍是 `performance_eligible=false`。
 
+## 设备竞争
+
+正式采集按物理卡持有本机协作锁，批次结束释放。设备池可用 `device_lease.reserve(授权物理卡列表, 日志路径)` 自选可用卡，实际映射仍由 runtime 核实。外部进程可能绕过锁。看 `device.jsonl` 中的活动、PID 变化及样本离散度，有干扰时暂停、改做离线任务或另批复测。换卡重建同卡对照。编译、离线解析和主机分块检查无需等空卡。
+
 ## 失败与恢复
 
 - 报告设备错误：`DEVICE_ID_MISMATCH`，包含应用编号、预期物理编号、报告命名空间和实际编号。
@@ -47,7 +51,7 @@ python "$TOOL_SCRIPT" report "$CAPTURE_OUTPUT" \
 - 已有原件的失败保留 `needs_review`，不因设备解析失败而重新上板覆盖现场。
 - 恢复仅使用冻结的 plan、设备绑定、目标进程收据及原始 CSV，不查询当前运行时或当前环境；新增结果落在独立 recovery 目录。
 
-正式计划必须包含 `runtime_device_v1` 绑定。不兼容旧计划的正式恢复，不推测缺失身份；旧 CSV 可用原始 inspect/report 离线诊断，也可作为回归输入。已有模型、计时、预热、kernel/occurrence 选择规则不因设备修复而放宽。
+正式计划必须包含 `runtime_device_v1` 绑定。缺少设备身份的 CSV 仅用于离线诊断。
 
 ## 验证范围
 

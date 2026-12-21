@@ -18,8 +18,12 @@ it does not prove chip dispatch semantics or measurement provenance by itself.
 from __future__ import annotations
 
 import argparse
+import ast
 import csv
 import json
+import re
+from collections import defaultdict
+from functools import cache
 from pathlib import Path
 
 from cli_output import emit
@@ -33,53 +37,45 @@ from prepare_case_sets import (
     load_manifest,
     read_csv,
 )
-from summarize_performance_effects import classify_case, summarize
-from performance_effect_evidence import policy
+from summarize_performance_effects import decision, standard_for_manifest, summarize
 
 
 def functional_case_kinds(collection: dict) -> tuple[set[str], dict[str, str]]:
-    """Separate launched cases from frozen cases that must raise before timing."""
+    timed, errors, _ = _functional_rows(collection)
+    return set(timed), errors
+
+
+def _functional_rows(collection):
+    """Partition the frozen inventory once, retaining rows needed for failure attribution."""
     _, rows = read_csv(inventory_csv(Path(collection["path"])))
-    timed: set[str] = set()
-    expected_errors: dict[str, str] = {}
+    timed, expected_errors, host = {}, {}, {}
     for index, row in enumerate(rows):
-        identifier = case_id(row, index)
+        identifier = case_id(row, index, collection)
         if row.get("execution_kind") == "host_only":
+            host[identifier] = row.get("host_assertion") or row.get("pytest_nodeid")
             continue
         enabled = row.get("is_enabled", "").lower()
         expected = row.get("expected_error", "")
         if expected and enabled in ("", "false", "0", "no"):
             expected_errors[identifier] = expected
         elif not expected and enabled in ("", "true", "1", "yes"):
-            timed.add(identifier)
+            timed[identifier] = row
         elif expected and enabled in ("true", "1", "yes"):
-            raise ValueError(f"enabled functional case has expected_error: {identifier}")
+            raise ValueError(
+                f"enabled functional case has expected_error: {identifier}"
+            )
         else:
-            raise ValueError(f"disabled functional case lacks expected_error: {identifier}")
-    return timed, expected_errors
-
-
-def host_case_assertions(collection: dict) -> dict[str, str]:
-    _, rows = read_csv(inventory_csv(Path(collection["path"])))
-    results = {}
-    for index, row in enumerate(rows):
-        if row.get("execution_kind") != "host_only":
-            continue
-        assertion = row.get("host_assertion") or row.get("pytest_nodeid")
-        if not assertion:
-            raise ValueError("host_only functional case requires its frozen assertion/nodeid")
-        results[case_id(row, index)] = assertion
-    return results
-
-
-def _host_check_failed(row: dict, identifier: object, expected: dict[str, str], seen: set) -> bool:
-    if identifier not in expected or identifier in seen:
-        return True
-    return row.get("status") != "PASS" or row.get("assertion") != expected[identifier]
+            raise ValueError(
+                f"disabled functional case lacks expected_error: {identifier}"
+            )
+    if len(timed.keys() | expected_errors.keys() | host.keys()) != len(rows):
+        raise ValueError("frozen collection contains duplicate case IDs")
+    return timed, expected_errors, host
 
 
 def validate_host_checks(path: Path, expected: dict[str, str]) -> dict:
     from validate_execution_identity import file_identity
+
     evidence = json.loads(path.read_text())
     rows = evidence.get("results")
     if not isinstance(rows, list) or len(rows) != len(expected):
@@ -87,14 +83,20 @@ def validate_host_checks(path: Path, expected: dict[str, str]) -> dict:
     seen, dependencies = set(), []
     for row in rows:
         identifier = row.get("case_id")
-        if _host_check_failed(row, identifier, expected, seen):
+        if identifier in seen or identifier not in expected:
+            raise ValueError("host-only assertion/coverage did not pass")
+        if row.get("status") != "PASS" or row.get("assertion") != expected[identifier]:
             raise ValueError("host-only assertion/coverage did not pass")
         seen.add(identifier)
         raw = row.get("raw_evidence", {})
         if not raw.get("path") or file_identity(Path(raw["path"])) != raw:
             raise ValueError("host-only raw evidence changed")
         dependencies.append(raw)
-    return {"evidence": identity(path), "case_ids": sorted(seen), "raw_evidence": dependencies}
+    return {
+        "evidence": identity(path),
+        "case_ids": sorted(seen),
+        "raw_evidence": dependencies,
+    }
 
 
 def validate_expected_errors(path: Path, expected: dict[str, str]) -> dict:
@@ -126,47 +128,114 @@ def validate_expected_errors(path: Path, expected: dict[str, str]) -> dict:
     return {"evidence": identity(path), "case_ids": sorted(expected)}
 
 
-def validate_baseline_failure_side(path: Path, side: str, frozen_cases: set) -> dict:
-    """One side of semantic evidence for functional cases the ORIGINAL implementation cannot execute.
+def _ttk_tiling_failures(result, log):
+    """Group TTK rows and worker-local errors once per pair of source files."""
+    outputs, failures = defaultdict(list), defaultdict(list)
+    for item in read_csv(result)[1]:
+        outputs[item.get("testcase_name")].append(item)
+    workers, reasons = {}, defaultdict(list)
+    with log.open(errors="replace") as stream:
+        for line in stream:
+            if start := re.search(r"\[(\d+) (\S+) OnBinCompilation\]", line):
+                workers[start[1]] = start[2]
+                reasons.pop(start[1], None)
+            elif error := re.search(
+                r"\[OPS_BASE\]\[(\w+)\]\[(\d+)\] (.+Reason: .+)", line
+            ):
+                reasons[error[2]].append((error[1], error[3].strip()))
+            elif end := re.search(
+                r"\[(\d+) (\S+) OnBinOpTiling\].*: OPTILING_FAILURE\s*$", line
+            ):
+                if workers.pop(end[1], None) == end[2]:
+                    failures[end[2]].append(reasons.pop(end[1], []))
+    return outputs, failures
 
-    Frozen-inventory device cases with a proven deterministic baseline failure (e.g. an
-    aicore trap reproduced on the original identity) have no honest before timing; the
-    timing comparison cannot express them. This channel requires before/after semantic
-    results instead: the before side must be classified non-PASS failures with raw
-    evidence, the after side must PASS. It never waives precision gates and never
-    fabricates timings.
-    """
+
+def _empty_tiling_rejection(row, frozen, soc, read_ttk):
+    """Identify a pre-launch rejection by the TTK result and the matching worker's error."""
+    files = {Path(r["path"]): r["sha256"] for r in row["raw_evidence"]}
+    (result,) = (p for p in files if p.suffix == ".csv")
+    (log,) = (p for p in files if p.suffix == ".log")
+    name = frozen.get("testcase_name")
+    outputs, failures = read_ttk(result, log)
+    (actual,) = outputs[name]
+    fields = (
+        "op_name",
+        "input_shapes",
+        "input_dtypes",
+        "output_shapes",
+        "output_dtypes",
+        "attributes",
+        "input_data_ranges",
+    )
+    if not name or any(actual.get(k) != frozen.get(k, "") for k in fields):
+        raise ValueError("tiling failure does not match the frozen case")
+    expected = {
+        "soc": soc,
+        "bin_tiling_time_us": "OPTILING_FAILURE",
+        "bin_block_dim": "INVALID_TILING",
+        "bin_perf_us": "INVALID_TILING",
+        "bin_precision": "INVALID_TILING",
+        "precision_status": "FAIL",
+        "memory_oob_status": "PASS",
+    }
+    if (
+        row.get("failure_kind") != "OPTILING_FAILURE"
+        or any(actual.get(k) != v for k, v in expected.items())
+        or not any(0 in shape for shape in ast.literal_eval(frozen["output_shapes"]))
+    ):
+        raise ValueError(f"unproven empty-output tiling failure: {name}")
+    if len(failures[name]) != 1 or not failures[name][0]:
+        raise ValueError(f"missing or ambiguous tiling error for {name}")
+    return failures[name][0], files[log]
+
+
+def validate_baseline_failure_side(
+    path: Path, side: str, frozen_cases: set
+) -> tuple[dict, dict]:
+    """Bind raw results for cases for which the baseline has no device timing."""
     from validate_execution_identity import file_identity
+
     evidence = json.loads(path.read_text(encoding="utf-8"))
     rows = evidence.get("results")
     if not isinstance(rows, list) or not rows:
-        raise ValueError(f"baseline-failure evidence requires non-empty results: {path}")
+        raise ValueError(
+            f"baseline-failure evidence requires non-empty results: {path}"
+        )
     observed: dict[str, dict] = {}
-    raw_dependencies: list[dict] = []
+    raw_dependencies = []
+    fingerprint = cache(file_identity)
     for row in rows:
         identifier = row.get("case_id")
         if not isinstance(identifier, str) or identifier in observed:
             raise ValueError(f"malformed or duplicate baseline-failure case: {path}")
         raw = row.get("raw_evidence", [])
         if not isinstance(raw, list) or not raw:
-            raise ValueError(f"baseline-failure case {identifier} ({side}) needs raw_evidence")
+            raise ValueError(
+                f"baseline-failure case {identifier} ({side}) needs raw_evidence"
+            )
         for item in raw:
-            if file_identity(Path(item["path"])) != item:
-                raise ValueError(f"baseline-failure raw evidence changed: {identifier} ({side})")
+            if fingerprint(Path(item["path"])) != item:
+                raise ValueError(
+                    f"baseline-failure raw evidence changed: {identifier} ({side})"
+                )
+        if identifier not in frozen_cases:
+            raise ValueError(
+                f"baseline-failure case absent from frozen functional inventory: {identifier}"
+            )
+        if side == "baseline" and (
+            row.get("status") == "PASS" or not row.get("failure_kind")
+        ):
+            raise ValueError(
+                f"baseline-failure before row must be a classified failure: {identifier}"
+            )
         raw_dependencies.extend(raw)
         observed[identifier] = row
-    unknown = set(observed) - frozen_cases
-    if unknown:
-        raise ValueError(f"baseline-failure cases absent from frozen functional inventory: {sorted(unknown)}")
-    if side == "baseline":
-        for identifier, row in observed.items():
-            if row.get("status") == "PASS" or not row.get("failure_kind"):
-                raise ValueError(f"baseline-failure before row must be a classified failure: {identifier}")
-    else:
-        for identifier, row in observed.items():
-            if row.get("status") != "PASS":
-                raise ValueError(f"baseline-failure after row must PASS: {identifier}")
-    return {"evidence": identity(path), "case_ids": sorted(observed), "raw_evidence": raw_dependencies}
+    return {
+        "evidence": identity(path),
+        "case_ids": sorted(observed),
+        "raw_evidence": raw_dependencies,
+    }, observed
 
 
 def _frozen_collection(manifest: dict, name: str) -> dict:
@@ -184,10 +253,20 @@ def _untimed_functional_summary(baseline: Path, candidate: Path) -> dict:
     for path in (baseline, candidate):
         with path.open(newline="") as stream:
             reader = csv.DictReader(stream)
-            if not reader.fieldnames or not {"case_id", "total_us"}.issubset(reader.fieldnames) or list(reader):
-                raise ValueError("untimed functional inventory requires header-only performance files")
-    return {"cases": [], "total_case_count": 0, "effective_case_count": 0,
-            "effective_geomean_speedup": None, "timing_not_applicable": True}
+            if (
+                not reader.fieldnames
+                or not {"case_id", "total_us"}.issubset(reader.fieldnames)
+                or list(reader)
+            ):
+                raise ValueError(
+                    "untimed functional inventory requires header-only performance files"
+                )
+    return {
+        "cases": [],
+        "total_case_count": 0,
+        "decision": "pass",
+        "timing_not_applicable": True,
+    }
 
 
 def _mismatched_target_soc(row: dict, target_soc: str) -> bool:
@@ -196,32 +275,8 @@ def _mismatched_target_soc(row: dict, target_soc: str) -> bool:
     return "target_socs" in row and target_soc not in row["target_socs"]
 
 
-def _paired_summary(
-    name: str,
-    baseline: Path,
-    candidate: Path,
-    target_soc: str,
-    selected_policy: dict,
-    effect_evidence: dict[str, list[Path]],
-    same_implementation: dict[str, Path],
-    expected: set[str],
-) -> dict:
-    if name == "functional" and not expected:
-        return _untimed_functional_summary(baseline, candidate)
-    summary = summarize(
-        baseline,
-        candidate,
-        policy_id=selected_policy,
-        evidence_paths=effect_evidence.get(name, []),
-        same_implementation=same_implementation.get(name),
-    )
-    if any(_mismatched_target_soc(row, target_soc) for row in summary["cases"]):
-        raise ValueError("paired proof target SoC differs from postprocess gate")
-    return summary
-
-
 def _validate_functional_evidence(
-    collection: dict,
+    host_cases: dict,
     expected_errors: dict[str, str],
     results_entry: dict,
     functional_errors: tuple[Path, Path] | None,
@@ -229,31 +284,28 @@ def _validate_functional_evidence(
 ) -> None:
     if expected_errors:
         if functional_errors is None:
-            raise ValueError("expected-error rows require before/after functional error evidence")
+            raise ValueError(
+                "expected-error rows require before/after functional error evidence"
+            )
         results_entry["expected_errors"] = {
             "baseline": validate_expected_errors(functional_errors[0], expected_errors),
-            "candidate": validate_expected_errors(functional_errors[1], expected_errors),
+            "candidate": validate_expected_errors(
+                functional_errors[1], expected_errors
+            ),
         }
-    host_cases = host_case_assertions(collection)
     if host_cases:
+        if not all(host_cases.values()):
+            raise ValueError(
+                "host_only functional case requires its frozen assertion/nodeid"
+            )
         if functional_host_checks is None:
-            raise ValueError("host-only rows require before/after functional assertion evidence")
+            raise ValueError(
+                "host-only rows require before/after functional assertion evidence"
+            )
         results_entry["host_checks"] = {
             "baseline": validate_host_checks(functional_host_checks[0], host_cases),
             "candidate": validate_host_checks(functional_host_checks[1], host_cases),
         }
-
-
-def regressed_case_ids(summary: dict) -> list[str]:
-    """Apply the fixed integration jitter threshold to each timed case."""
-    regressions = []
-    for row in summary["cases"]:
-        effect = classify_case(
-            row["case_id"], row["baseline_total_us"], row["candidate_total_us"]
-        )
-        if effect["classification"] == "effective_regression":
-            regressions.append(row["case_id"])
-    return regressions
 
 
 def _validate_collection(
@@ -261,39 +313,59 @@ def _validate_collection(
     manifest: dict,
     target_soc: str,
     paths: dict[str, tuple[Path, Path]],
-    selected_policy: dict,
-    effect_evidence: dict[str, list[Path]],
-    same_implementation: dict[str, Path],
+    reviews,
     functional_errors: tuple[Path, Path] | None,
     functional_host_checks: tuple[Path, Path] | None,
     functional_baseline_failures: tuple[Path, Path] | None = None,
+    *,
+    standard,
+    summaries,
 ) -> dict:
     collection = _frozen_collection(manifest, name)
-    expected = case_ids_from_collection(collection)
-    expected_errors: dict[str, str] = {}
-    baseline_failures: dict = {}
+    baseline_failures = {}
     if name == "functional":
-        frozen_cases = set(expected)
-        expected, expected_errors = functional_case_kinds(collection)
+        frozen, expected_errors, host_cases = _functional_rows(collection)
+        expected = set(frozen)
         if functional_baseline_failures is not None:
-            failed = validate_baseline_failure_side(
-                functional_baseline_failures[0], "baseline", frozen_cases
+            failed, before = validate_baseline_failure_side(
+                functional_baseline_failures[0], "baseline", expected
             )
-            fixed = validate_baseline_failure_side(
-                functional_baseline_failures[1], "candidate", frozen_cases
+            checked, after = validate_baseline_failure_side(
+                functional_baseline_failures[1], "candidate", expected
             )
-            if set(failed["case_ids"]) != set(fixed["case_ids"]):
+            if before.keys() != after.keys():
                 raise ValueError("baseline-failure before/after case sets differ")
-            overlap = set(failed["case_ids"]) & set(expected_errors)
-            if overlap:
-                raise ValueError(f"baseline-failure cases overlap expected-error rows: {sorted(overlap)}")
-            expected = expected - set(failed["case_ids"])
-            baseline_failures = {"baseline": failed, "candidate": fixed}
+            read_ttk = cache(_ttk_tiling_failures)
+            for case, row in after.items():
+                if row.get("status") == "PASS":
+                    continue
+                if row.get("status") != "known_baseline_failure":
+                    raise ValueError(f"unresolved functional failure: {case}")
+                original, before_log = _empty_tiling_rejection(
+                    before[case], frozen[case], target_soc, read_ttk
+                )
+                current, after_log = _empty_tiling_rejection(
+                    row, frozen[case], target_soc, read_ttk
+                )
+                if original != current or before_log == after_log:
+                    raise ValueError(f"changed or reused tiling failure: {case}")
+                checked.setdefault("known_baseline_failures", []).append(case)
+            expected.difference_update(before)
+            baseline_failures = {"baseline": failed, "candidate": checked}
+    else:
+        expected = case_ids_from_collection(collection)
     baseline, candidate = paths[name]
-    summary = _paired_summary(
-        name, baseline, candidate, target_soc, selected_policy,
-        effect_evidence, same_implementation, expected,
-    )
+    # Same timing inputs may cover both inventories. Always check each
+    # inventory (including host-only cases and failures) independently.
+    review = reviews.get(name)
+    key = baseline, candidate, review, bool(expected)
+    if key not in summaries:
+        summaries[key] = (
+            summarize(baseline, candidate, standard=standard, review_path=review)
+            if expected
+            else _untimed_functional_summary(baseline, candidate)
+        )
+    summary = summaries[key]
     actual = {row["case_id"] for row in summary["cases"]}
     if actual != expected:
         raise ValueError(
@@ -304,35 +376,18 @@ def _validate_collection(
         "candidate": identity(candidate),
         "collection": collection,
         "summary": summary,
-        "regressed_case_ids": regressed_case_ids(summary),
     }
     if name == "functional":
         _validate_functional_evidence(
-            collection, expected_errors, results_entry, functional_errors, functional_host_checks
+            host_cases,
+            expected_errors,
+            results_entry,
+            functional_errors,
+            functional_host_checks,
         )
         if baseline_failures:
             results_entry["baseline_failures"] = baseline_failures
     return results_entry
-
-
-def _apply_effect_policy(
-    result: dict,
-    selected_policy: dict,
-    regressions: bool,
-    effect_evidence: dict[str, list[Path]],
-    same_implementation: dict[str, Path],
-) -> None:
-    pending = any(
-        item["summary"].get("inconclusive_case_count", 0) for item in result["collections"].values()
-    )
-    result.update({
-        "schema_version": 2,
-        "policy_id": selected_policy["id"],
-        "policy_version": selected_policy["version"],
-        "effect_evidence": {k: [str(Path(p).resolve()) for p in v] for k, v in effect_evidence.items()},
-        "same_implementation": {k: str(Path(p).resolve()) for k, p in same_implementation.items()},
-        "decision": "route_required" if regressions else "confirmation_required" if pending else "pass",
-    })
 
 
 def validate(
@@ -342,34 +397,108 @@ def validate(
     functional_errors: tuple[Path, Path] | None = None,
     functional_host_checks: tuple[Path, Path] | None = None,
     functional_baseline_failures: tuple[Path, Path] | None = None,
-    effect_evidence: dict[str, list[Path]] | None = None,
-    same_implementation: dict[str, Path] | None = None,
+    reviews: dict[str, Path] | None = None,
 ) -> dict:
     manifest = load_manifest(manifest_path)
     if target_soc not in manifest["configuration"]["target_socs"]:
         raise ValueError("target_soc is not in frozen TARGET_SOCS")
-    selected_policy = policy(manifest["configuration"].get("performance_effect_policy"))
-    effect_evidence = effect_evidence or {}
-    same_implementation = same_implementation or {}
+    reviews = dict(reviews or {})
+    if paths["functional"] == paths["performance"] and "performance" in reviews:
+        reviews.setdefault("functional", reviews["performance"])
+    standard = standard_for_manifest(manifest_path)
+    summaries = {}
     results = {
         name: _validate_collection(
-            name, manifest, target_soc, paths, selected_policy,
-            effect_evidence, same_implementation, functional_errors, functional_host_checks,
+            name,
+            manifest,
+            target_soc,
+            paths,
+            reviews,
+            functional_errors,
+            functional_host_checks,
             functional_baseline_failures,
+            standard=standard,
+            summaries=summaries,
         )
         for name in ("functional", "performance")
     }
-    regressions = any(item["regressed_case_ids"] for item in results.values())
-    result = {
-        "schema_version": 1,
+    return {
+        "schema_version": 3,
         "manifest": identity(manifest_path),
         "target_soc": target_soc,
-        "decision": "route_required" if regressions else "pass",
+        "decision": decision(
+            [item["summary"]["decision"] for item in results.values()]
+        ),
         "collections": results,
     }
-    if selected_policy["id"] != "legacy_jitter_v1":
-        _apply_effect_policy(result, selected_policy, regressions, effect_evidence, same_implementation)
-    return result
+
+
+def review_paths(gate):
+    return {
+        name: Path(item["summary"]["review_path"])
+        for name, item in gate["collections"].items()
+        if "review_path" in item["summary"]
+    }
+
+
+def _gate_evidence_pair(gate: dict, key: str) -> tuple[Path, Path] | None:
+    side = gate["collections"].get("functional", {}).get(key)
+    if not side:
+        return None
+    return (
+        Path(side["baseline"]["evidence"]["path"]),
+        Path(side["candidate"]["evidence"]["path"]),
+    )
+
+
+def checked_gate_dependencies(gate: dict, manifest_path: Path) -> list[str]:
+    from summarize_performance_effects import summary_dependency_paths
+
+    paths_by_kind = {
+        kind: (Path(item["baseline"]["path"]), Path(item["candidate"]["path"]))
+        for kind, item in gate["collections"].items()
+    }
+    functional_errors = _gate_evidence_pair(gate, "expected_errors")
+    functional_host_checks = _gate_evidence_pair(gate, "host_checks")
+    functional_baseline_failures = _gate_evidence_pair(gate, "baseline_failures")
+    host_gate = gate["collections"].get("functional", {}).get("host_checks") or {}
+    baseline_failure_gate = (
+        gate["collections"].get("functional", {}).get("baseline_failures") or {}
+    )
+    if (
+        validate(
+            manifest_path,
+            gate["target_soc"],
+            paths_by_kind,
+            functional_errors=functional_errors,
+            functional_host_checks=functional_host_checks,
+            functional_baseline_failures=functional_baseline_failures,
+            reviews=review_paths(gate),
+        )
+        != gate
+        or gate["decision"] != "pass"
+    ):
+        raise ValueError(
+            "postprocess gate is stale or has unresolved performance issues"
+        )
+    extra = [str(p) for pair in paths_by_kind.values() for p in pair]
+    if functional_errors:
+        extra.extend(str(p) for p in functional_errors)
+    if functional_host_checks:
+        extra.extend(str(p) for p in functional_host_checks)
+        extra.extend(
+            item["path"] for side in host_gate.values() for item in side["raw_evidence"]
+        )
+    if functional_baseline_failures:
+        extra.extend(str(p) for p in functional_baseline_failures)
+        extra.extend(
+            item["path"]
+            for side in baseline_failure_gate.values()
+            for item in side["raw_evidence"]
+        )
+    for item in gate["collections"].values():
+        extra.extend(summary_dependency_paths(item["summary"]))
+    return list(dict.fromkeys(extra))
 
 
 def _parse_args() -> argparse.Namespace:
@@ -377,10 +506,13 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--target-soc", required=True)
     for kind in ("functional", "performance"):
-        parser.add_argument(f"--baseline-{kind}", type=Path, required=True)
-        parser.add_argument(f"--candidate-{kind}", type=Path, required=True)
-        parser.add_argument(f"--{kind}-effect-evidence", type=Path, action="append", default=[])
-        parser.add_argument(f"--{kind}-same-implementation", type=Path)
+        parser.add_argument(
+            f"--baseline-{kind}", type=Path, required=kind == "performance"
+        )
+        parser.add_argument(
+            f"--candidate-{kind}", type=Path, required=kind == "performance"
+        )
+        parser.add_argument(f"--{kind}-review", type=Path)
     for prefix in ("errors", "host-checks", "baseline-failures"):
         parser.add_argument(f"--baseline-functional-{prefix}", type=Path)
         parser.add_argument(f"--candidate-functional-{prefix}", type=Path)
@@ -388,24 +520,38 @@ def _parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def _paired_evidence(args: argparse.Namespace, prefix: str, description: str) -> tuple[Path, Path] | None:
+def _paired_evidence(
+    args: argparse.Namespace, prefix: str, description: str
+) -> tuple[Path, Path] | None:
     baseline = getattr(args, f"baseline_functional_{prefix}")
     candidate = getattr(args, f"candidate_functional_{prefix}")
     if bool(baseline) != bool(candidate):
-        raise ValueError(f"both before/after {description} evidence paths are required together")
+        raise ValueError(
+            f"both before/after {description} evidence paths are required together"
+        )
     return (baseline.resolve(), candidate.resolve()) if baseline else None
 
 
 def main() -> int:
     args = _parse_args()
+    if args.baseline_functional is None and args.candidate_functional is None:
+        args.baseline_functional = args.baseline_performance
+        args.candidate_functional = args.candidate_performance
+    elif not (args.baseline_functional and args.candidate_functional):
+        raise ValueError(
+            "supply both functional timing files or reuse the performance pair"
+        )
     functional_errors = _paired_evidence(args, "errors", "functional error")
-    functional_host_checks = _paired_evidence(args, "host_checks", "host-only assertion")
-    functional_baseline_failures = _paired_evidence(args, "baseline_failures", "baseline-failure")
-    effect_evidence = {kind: getattr(args, f"{kind}_effect_evidence") for kind in ("functional", "performance")}
-    same_implementation = {
-        kind: getattr(args, f"{kind}_same_implementation")
-        for kind in ("functional", "performance")
-        if getattr(args, f"{kind}_same_implementation")
+    functional_host_checks = _paired_evidence(
+        args, "host_checks", "host-only assertion"
+    )
+    functional_baseline_failures = _paired_evidence(
+        args, "baseline_failures", "baseline-failure"
+    )
+    reviews = {
+        k: getattr(args, f"{k}_review")
+        for k in ("functional", "performance")
+        if getattr(args, f"{k}_review")
     }
     result = validate(
         args.manifest.resolve(),
@@ -420,8 +566,7 @@ def main() -> int:
         functional_errors=functional_errors,
         functional_host_checks=functional_host_checks,
         functional_baseline_failures=functional_baseline_failures,
-        effect_evidence=effect_evidence,
-        same_implementation=same_implementation,
+        reviews=reviews,
     )
     atomic_json(args.out.resolve(), result)
     emit(json.dumps({"decision": result["decision"], "gate": str(args.out.resolve())}))

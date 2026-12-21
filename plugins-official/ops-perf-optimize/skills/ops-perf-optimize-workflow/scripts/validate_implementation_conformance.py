@@ -16,9 +16,7 @@ enforce faithful scheme/route conformance (no silent fallback or route
 substitution); they do NOT mandate output bitwise identity unless the operator
 contract explicitly requires bitwise equality.
 
-The gate accepts either a directory pair (--baseline/--candidate, legacy oracle)
-or a git revision pair (--git-repo/--baseline-rev/--candidate-rev); both modes
-run the identical semantic checks through the shared TreeSource abstraction.
+The gate validates the frozen Git revisions.
 """
 
 from __future__ import annotations
@@ -35,14 +33,10 @@ from pathlib import Path
 from typing import Any
 
 from cli_output import atomic_json, emit
-from git_tree import DirectoryTree, GitTree, TreeSource, as_tree
+from git_tree import GitTree, rev_resolve, run_git, tree_sha
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from validate_source_isolation import (  # noqa: E402
-    snapshot,
-    validate_source_isolation,
-    validate_source_isolation_git,
-)
+from validate_source_isolation import validate_source_isolation_git
 
 SCHEMA_VERSION = 3
 VALID_IMPLEMENTATION_MODES = {"exact"}
@@ -50,7 +44,16 @@ VALID_RESULT_STATUSES = {"complete", "partial", "blocked"}
 VALID_FEATURE_STATUSES = {"pass", "fail", "not_implemented", "blocked"}
 SOURCE_LOCATION_PATTERN = re.compile(r"^(.*):(\d+)$")
 SOURCE_SUFFIXES = {".c", ".cc", ".cpp", ".h", ".hh", ".hpp", ".cce", ".asc", ".py"}
-IGNORED_DIRS = {".git", ".pytest_cache", "__pycache__", "build", "build_out", "dist", "output", "outputs"}
+IGNORED_DIRS = {
+    ".git",
+    ".pytest_cache",
+    "__pycache__",
+    "build",
+    "build_out",
+    "dist",
+    "output",
+    "outputs",
+}
 PUBLIC_CONTRACT_DIRS = {"op_api", "op_proto"}
 PUBLIC_CONTRACT_NAME = re.compile(
     r"(?:_def|_proto|_infershape|torch_adpt)\.(?:c|cc|cpp|h|hh|hpp|json|ya?ml)$",
@@ -76,7 +79,9 @@ def _validate_safety(safety: object) -> None:
     if not isinstance(safety, dict):
         raise ContractError("safety must be an object")
     if set(safety) != {"public_contract", "non_target_socs"}:
-        raise ContractError("safety must contain exactly public_contract and non_target_socs")
+        raise ContractError(
+            "safety must contain exactly public_contract and non_target_socs"
+        )
     if safety.get("public_contract") != "unchanged":
         raise ContractError("safety.public_contract must be 'unchanged'")
     if safety.get("non_target_socs") != "unchanged":
@@ -85,9 +90,13 @@ def _validate_safety(safety: object) -> None:
 
 def _validate_expectations(expectations: object) -> None:
     if not isinstance(expectations, dict) or set(expectations) != {"vf", "casttrait"}:
-        raise ContractError("expectations must contain exactly the vf and casttrait booleans")
+        raise ContractError(
+            "expectations must contain exactly the vf and casttrait booleans"
+        )
     if not all(isinstance(expectations[name], bool) for name in ("vf", "casttrait")):
-        raise ContractError("expectations.vf and expectations.casttrait must be booleans")
+        raise ContractError(
+            "expectations.vf and expectations.casttrait must be booleans"
+        )
     if expectations["casttrait"] and not expectations["vf"]:
         raise ContractError("expectations.casttrait=true requires expectations.vf=true")
 
@@ -122,7 +131,9 @@ def _feature_ids(features: list) -> list[str]:
         identifier = feature.get("id")
         description = feature.get("description")
         if not isinstance(identifier, str) or not identifier.strip():
-            raise ContractError(f"required_features[{index}].id must be a non-empty string")
+            raise ContractError(
+                f"required_features[{index}].id must be a non-empty string"
+            )
         if identifier in identifiers:
             raise ContractError(f"duplicate required feature id: {identifier}")
         if not isinstance(description, str) or not description.strip():
@@ -140,76 +151,66 @@ def required_feature_ids(contract: dict[str, Any]) -> list[str]:
 
 
 def validate_manifest_scope(
-    contract: dict[str, Any], manifest: dict[str, Any], baseline: "TreeSource | Path | None" = None,
+    contract: dict[str, Any],
+    manifest: dict[str, Any],
 ) -> None:
     from search_policy import validate_contract
 
-    if isinstance(baseline, TreeSource):
-        # Directory trees cannot feed the path-based parent check directly.
-        baseline = Path(baseline.root) if hasattr(baseline, "root") else None
-    validate_contract(contract, manifest, baseline)
+    validate_contract(contract, manifest)
     manifest_socs = manifest.get("configuration", {}).get("target_socs")
     if manifest_socs != contract.get("target_socs"):
-        raise ContractError("contract target_socs must exactly match RUN_MANIFEST configuration.target_socs")
+        raise ContractError(
+            "contract target_socs must exactly match RUN_MANIFEST configuration.target_socs"
+        )
     backend = manifest.get("configuration", {}).get("backend", "ascendc")
     if contract.get("backend", "ascendc") != backend:
         raise ContractError("contract backend must match the frozen language")
     if backend == "cannbot_dsl" and contract.get("expectations", {}).get("casttrait"):
-        raise ContractError("DSL contracts describe cast/pack semantics as required features, not C++ CastTrait")
+        raise ContractError(
+            "DSL contracts describe cast/pack semantics as required features, not C++ CastTrait"
+        )
 
 
-def _validate_search_parent_git(contract: dict[str, Any], repo: Path, baseline_rev: str) -> None:
+def _validate_search_parent_git(
+    contract: dict[str, Any], repo: Path, baseline_rev: str
+) -> None:
     """Git mode: a git-form search parent must equal the frozen baseline revision."""
     search = contract.get("search")
     if not isinstance(search, dict):
         return
     parent = search.get("parent")
     if not isinstance(parent, dict) or set(parent) != {"commit", "tree"}:
-        return  # path-form parents are checked by search_policy itself
-    from git_tree import rev_resolve, tree_sha
+        raise ContractError("search parent requires the frozen commit and tree")
 
     resolved = rev_resolve(repo, baseline_rev)
     if parent["commit"] != resolved:
-        raise ContractError("search parent commit differs from the frozen baseline revision")
+        raise ContractError(
+            "search parent commit differs from the frozen baseline revision"
+        )
     if parent["tree"] != tree_sha(repo, baseline_rev):
-        raise ContractError("search parent tree differs from the frozen baseline revision")
+        raise ContractError(
+            "search parent tree differs from the frozen baseline revision"
+        )
 
 
-def resolve_candidate_relative(candidate: TreeSource, raw_path: str) -> str:
+def resolve_candidate_relative(raw_path: str) -> str:
     """Normalize a candidate-relative evidence path and enforce containment."""
     path = Path(raw_path)
-    if isinstance(candidate, DirectoryTree):
-        resolved = path.resolve() if path.is_absolute() else (candidate.root / path).resolve()
-        try:
-            resolved.relative_to(candidate.root)
-        except ValueError as error:
-            raise ContractError(f"evidence escapes candidate root: {raw_path}") from error
-        return resolved.relative_to(candidate.root).as_posix()
     if path.is_absolute() or ".." in path.parts:
         raise ContractError(f"evidence escapes candidate root: {raw_path}")
     return path.as_posix()
 
 
-def resolve_candidate_file(candidate: "TreeSource | Path", raw_path: str) -> Path:
-    """Legacy helper: resolve an evidence path inside a directory candidate."""
-    tree = as_tree(candidate)
-    relative = resolve_candidate_relative(tree, raw_path)
-    if not isinstance(tree, DirectoryTree):
-        raise ContractError(f"evidence requires a directory candidate: {raw_path}")
-    return tree.root / relative
-
-
-def validate_source_location(candidate: "TreeSource | Path", location: str) -> str | None:
-    tree = as_tree(candidate)
+def validate_source_location(candidate: GitTree, location: str) -> str | None:
     match = SOURCE_LOCATION_PATTERN.fullmatch(location)
     if not match:
         return f"invalid source location {location!r}; expected path:line"
     raw_path, raw_line = match.groups()
     try:
-        relative = resolve_candidate_relative(tree, raw_path)
+        relative = resolve_candidate_relative(raw_path)
     except ContractError as error:
         return str(error)
-    content = tree.read_bytes(relative)
+    content = candidate.read_bytes(relative)
     if content is None:
         return f"source evidence does not exist: {location}"
     line_number = int(raw_line)
@@ -219,8 +220,9 @@ def validate_source_location(candidate: "TreeSource | Path", location: str) -> s
     return None
 
 
-def _check_evidence_files(identifier: str, feature: dict, candidate: TreeSource,
-                          malformed: list[str]) -> None:
+def _check_evidence_files(
+    identifier: str, feature: dict, candidate: GitTree, malformed: list[str]
+) -> None:
     evidence_files = feature.get("evidence_files")
     if not isinstance(evidence_files, list) or not evidence_files:
         malformed.append(f"passing feature {identifier} needs evidence_files")
@@ -230,16 +232,19 @@ def _check_evidence_files(identifier: str, feature: dict, candidate: TreeSource,
         return
     for raw_path in evidence_files:
         try:
-            relative = resolve_candidate_relative(candidate, raw_path)
+            relative = resolve_candidate_relative(raw_path)
         except ContractError as error:
             malformed.append(str(error))
             continue
         if candidate.read_bytes(relative) is None:
-            malformed.append(f"feature {identifier} evidence file does not exist: {raw_path}")
+            malformed.append(
+                f"feature {identifier} evidence file does not exist: {raw_path}"
+            )
 
 
-def _check_source_locations(identifier: str, feature: dict, candidate: TreeSource,
-                            malformed: list[str]) -> None:
+def _check_source_locations(
+    identifier: str, feature: dict, candidate: GitTree, malformed: list[str]
+) -> None:
     source_locations = feature.get("source_locations")
     if not isinstance(source_locations, list) or not source_locations:
         malformed.append(f"passing feature {identifier} needs source_locations")
@@ -253,8 +258,13 @@ def _check_source_locations(identifier: str, feature: dict, candidate: TreeSourc
             malformed.append(f"feature {identifier}: {error}")
 
 
-def _check_feature(identifier: str, features: dict, candidate: TreeSource,
-                   malformed: list[str], failures: list[str]) -> None:
+def _check_feature(
+    identifier: str,
+    features: dict,
+    candidate: GitTree,
+    malformed: list[str],
+    failures: list[str],
+) -> None:
     feature = features.get(identifier)
     if not isinstance(feature, dict):
         malformed.append(f"missing result for required feature {identifier}")
@@ -270,13 +280,17 @@ def _check_feature(identifier: str, features: dict, candidate: TreeSource,
     _check_source_locations(identifier, feature, candidate, malformed)
 
 
-def _check_result_header(result: dict, contract: dict, malformed: list[str], failures: list[str]) -> None:
+def _check_result_header(
+    result: dict, contract: dict, malformed: list[str], failures: list[str]
+) -> None:
     if result.get("schema_version") != SCHEMA_VERSION:
         malformed.append(f"result schema_version must be {SCHEMA_VERSION}")
     if result.get("scheme_id") != contract.get("scheme_id"):
         malformed.append("result scheme_id does not match contract")
     if result.get("implementation_status") not in VALID_RESULT_STATUSES:
-        malformed.append(f"implementation_status must be one of {sorted(VALID_RESULT_STATUSES)}")
+        malformed.append(
+            f"implementation_status must be one of {sorted(VALID_RESULT_STATUSES)}"
+        )
     if result.get("route_changed") is not False:
         failures.append("route_changed must be false for an exact implementation")
     if result.get("substitution_used") is not False:
@@ -284,9 +298,10 @@ def _check_result_header(result: dict, contract: dict, malformed: list[str], fai
 
 
 def validate_result(
-    contract: dict[str, Any], result: dict[str, Any], candidate: "TreeSource | Path",
+    contract: dict[str, Any],
+    result: dict[str, Any],
+    candidate: GitTree,
 ) -> tuple[list[str], dict[str, Any]]:
-    tree = as_tree(candidate)
     required = required_feature_ids(contract)
     malformed: list[str] = []
     failures: list[str] = []
@@ -299,15 +314,17 @@ def validate_result(
     if extra:
         malformed.append(f"result contains undeclared features: {extra}")
     for identifier in required:
-        _check_feature(identifier, features, tree, malformed, failures)
+        _check_feature(identifier, features, candidate, malformed, failures)
     if result.get("implementation_status") != "complete":
-        failures.append(f"implementation_status is {result.get('implementation_status')}, not complete")
+        failures.append(
+            f"implementation_status is {result.get('implementation_status')}, not complete"
+        )
     decision = "pass" if not malformed and not failures else "fail"
     report = {
         "schema_version": SCHEMA_VERSION,
         "decision": decision,
         "scheme_id": contract.get("scheme_id"),
-        "candidate": tree.label(),
+        "candidate": candidate.label(),
         "expectations": contract.get("expectations"),
         "target_socs": contract.get("target_socs"),
         "safety_contract": contract.get("safety"),
@@ -318,46 +335,38 @@ def validate_result(
     return malformed, report
 
 
-def relative_files(root: Path) -> dict[str, Path]:
-    """Legacy directory walk retained for callers that need concrete paths."""
-    result: dict[str, Path] = {}
-    for current, directories, files in os.walk(root):
-        directories[:] = sorted(name for name in directories if name not in IGNORED_DIRS)
-        current_path = Path(current)
-        for name in sorted(files):
-            path = current_path / name
-            if path.is_file():
-                result[path.relative_to(root).as_posix()] = path
-    return result
-
-
 def is_public_contract_path(relative: str) -> bool:
     path = Path(relative)
     lowered_parts = {part.lower() for part in path.parts}
-    return bool(lowered_parts & PUBLIC_CONTRACT_DIRS) or bool(PUBLIC_CONTRACT_NAME.search(path.name))
-
-
-def file_bytes(path: Path | None) -> bytes | None:
-    return path.read_bytes() if path and path.is_file() else None
+    return bool(lowered_parts & PUBLIC_CONTRACT_DIRS) or bool(
+        PUBLIC_CONTRACT_NAME.search(path.name)
+    )
 
 
 def python_signatures_from_text(text: str) -> dict[str, str]:
     """Conservative signature check; body/input/return semantics still need review."""
     result = {}
     for node in ast.parse(text).body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and not node.name.startswith("_"):
+        if isinstance(
+            node, (ast.FunctionDef, ast.AsyncFunctionDef)
+        ) and not node.name.startswith("_"):
             # Decorated device helpers are not public Python entry points.
-            decorators = [ast.unparse(item).split("(", 1)[0].rsplit(".", 1)[-1] for item in node.decorator_list]
+            decorators = [
+                ast.unparse(item).split("(", 1)[0].rsplit(".", 1)[-1]
+                for item in node.decorator_list
+            ]
             if {"kernel", "jit", "aicpu_kernel"} & set(decorators):
                 continue
-            result[node.name] = ast.dump(node.args, include_attributes=False) + ":" + (
-                ast.dump(node.returns, include_attributes=False) if node.returns else "None"
+            result[node.name] = (
+                ast.dump(node.args, include_attributes=False)
+                + ":"
+                + (
+                    ast.dump(node.returns, include_attributes=False)
+                    if node.returns
+                    else "None"
+                )
             )
     return result
-
-
-def python_public_signatures(path: Path) -> dict[str, str]:
-    return python_signatures_from_text(path.read_text(encoding="utf-8"))
 
 
 def atomic_write(path: Path, value: dict[str, Any]) -> None:
@@ -375,7 +384,7 @@ def atomic_write(path: Path, value: dict[str, Any]) -> None:
             os.unlink(temporary)
 
 
-def _protected_contract_changes(baseline: TreeSource, candidate: TreeSource) -> list[str]:
+def _protected_contract_changes(baseline: GitTree, candidate: GitTree) -> list[str]:
     protected_changes = []
     before = baseline.entries(IGNORED_DIRS)
     after = candidate.entries(IGNORED_DIRS)
@@ -388,8 +397,8 @@ def _protected_contract_changes(baseline: TreeSource, candidate: TreeSource) -> 
 
 
 def _python_signature_changes(
-    baseline: TreeSource,
-    candidate: TreeSource,
+    baseline: GitTree,
+    candidate: GitTree,
     protected_changes: list[str],
     failures: list[str],
 ) -> None:
@@ -399,35 +408,43 @@ def _python_signature_changes(
         try:
             original = python_signatures_from_text(baseline.read_text(relative) or "")
             current_text = candidate.read_text(relative)
-            current = python_signatures_from_text(current_text) if current_text is not None else {}
-            changed = [name for name, signature in original.items() if current.get(name) != signature]
+            current = (
+                python_signatures_from_text(current_text)
+                if current_text is not None
+                else {}
+            )
+            changed = [
+                name
+                for name, signature in original.items()
+                if current.get(name) != signature
+            ]
             if changed:
                 protected_changes.append(relative)
-                failures.append(f"public Python signature/default/annotation changed: {relative}: {changed}")
+                failures.append(
+                    f"public Python signature/default/annotation changed: {relative}: {changed}"
+                )
         except SyntaxError as error:
             failures.append(f"cannot parse Python public contract: {relative}: {error}")
 
 
-def validate_candidate_safety(baseline: "TreeSource | Path", candidate: "TreeSource | Path",
-                               backend: str = "ascendc") -> dict[str, Any]:
-    if isinstance(baseline, Path) and not baseline.is_dir():
-        raise ContractError(f"baseline is not a directory: {baseline}")
-    if isinstance(candidate, Path) and not candidate.is_dir():
-        raise ContractError(f"candidate is not a directory: {candidate}")
-    baseline_tree = as_tree(baseline)
-    candidate_tree = as_tree(candidate)
-    protected_changes = _protected_contract_changes(baseline_tree, candidate_tree)
+def validate_candidate_safety(
+    baseline: GitTree,
+    candidate: GitTree,
+    backend: str = "ascendc",
+) -> dict[str, Any]:
+    protected_changes = _protected_contract_changes(baseline, candidate)
     failures = []
     if backend == "cannbot_dsl":
-        _python_signature_changes(baseline_tree, candidate_tree, protected_changes, failures)
+        _python_signature_changes(baseline, candidate, protected_changes, failures)
     if protected_changes:
         failures.append(
-            "public interface/constraint/dtype contract changed: " + ", ".join(protected_changes)
+            "public interface/constraint/dtype contract changed: "
+            + ", ".join(protected_changes)
         )
     return {
         "decision": "pass" if not failures else "fail",
-        "baseline": baseline_tree.label(),
-        "candidate": candidate_tree.label(),
+        "baseline": baseline.label(),
+        "candidate": candidate.label(),
         "protected_contract_patterns": [
             "**/op_api/**",
             "**/op_proto/**",
@@ -448,9 +465,14 @@ def attach_candidate_safety(report: dict[str, Any], safety: dict[str, Any]) -> N
         report["decision"] = "fail"
 
 
-def evidence_identity(args: argparse.Namespace, result: dict[str, Any],
-                      baseline_tree: TreeSource, candidate_tree: TreeSource) -> dict[str, Any]:
+def evidence_identity(
+    args: argparse.Namespace,
+    result: dict[str, Any],
+    baseline_tree: GitTree,
+    candidate_tree: GitTree,
+) -> dict[str, Any]:
     """Bind the gate to inputs, source trees and feature evidence, not filenames alone."""
+
     def sha(path: Path) -> str:
         return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -460,56 +482,33 @@ def evidence_identity(args: argparse.Namespace, result: dict[str, Any],
         for path in (getattr(args, name),)
     }
     for name, tree in (("baseline", baseline_tree), ("candidate", candidate_tree)):
-        if isinstance(tree, DirectoryTree):
-            identity[name] = {
-                "path": tree.label(),
-                "sha256": hashlib.sha256(
-                    json.dumps(snapshot(tree.root), sort_keys=True).encode()
-                ).hexdigest(),
-            }
-        else:
-            # Git mode: the entry equals the git-form search parent exactly;
-            # reconstruction data lives in the separate "git" key below.
-            git_identity = tree.identity()
-            identity[name] = {
-                "commit": git_identity["commit"],
-                "tree": git_identity["tree"],
-            }
-    if not isinstance(baseline_tree, DirectoryTree):
-        identity["git"] = {
-            "repo": str(baseline_tree.repo),
-            "baseline_rev": baseline_tree.rev_expression,
-            "candidate_rev": candidate_tree.rev_expression,
-            "candidate_root": (
-                str(args.candidate_root.resolve()) if getattr(args, "candidate_root", None) else None
-            ),
-        }
+        identity[name] = {"commit": tree.commit, "tree": tree.identity()["tree"]}
+    identity["git"] = {
+        "repo": str(baseline_tree.repo),
+        "baseline_rev": baseline_tree.commit,
+        "candidate_rev": candidate_tree.commit,
+        "candidate_root": str(args.candidate_root.resolve())
+        if getattr(args, "candidate_root", None)
+        else None,
+    }
     evidence = {}
     for feature in result.get("features", {}).values():
         if not isinstance(feature, dict) or feature.get("status") != "pass":
             continue
         for raw in feature.get("evidence_files", []):
-            relative = resolve_candidate_relative(candidate_tree, raw)
-            if isinstance(candidate_tree, DirectoryTree):
-                # Absolute keys keep state-layer artifact registration CWD-independent.
-                key = str((candidate_tree.root / relative).resolve())
+            relative = resolve_candidate_relative(raw)
+            out_path = getattr(args, "out", None) or args.verify_existing
+            stable_path = out_path.resolve().parent / "feature-evidence" / relative
+            content = candidate_tree.read_bytes(relative)
+            if content is None:
+                raise ContractError(f"feature evidence missing: {relative}")
+            if getattr(args, "verify_existing", None):
+                if not stable_path.is_file() or stable_path.read_bytes() != content:
+                    raise ContractError(f"stale feature evidence: {relative}")
             else:
-                # Git mode: extract evidence content from the immutable git tree
-                # into a stable, round-specific directory so that later rounds'
-                # worktree changes cannot invalidate earlier rounds' evidence.
-                # --verify-existing re-derives the same identity by anchoring the
-                # stable directory to the saved gate instead of the CWD.
-                out_path = getattr(args, "out", None) or getattr(args, "verify_existing", None)
-                out_dir = out_path.resolve().parent if out_path else Path(".")
-                stable_dir = out_dir / "feature-evidence"
-                stable_dir.mkdir(parents=True, exist_ok=True)
-                safe_name = relative.replace("/", "_")
-                stable_path = stable_dir / safe_name
-                content = candidate_tree.read_bytes(relative)
-                if content is not None:
-                    stable_path.write_bytes(content)
-                key = str(stable_path.resolve())
-            evidence[key] = hashlib.sha256(candidate_tree.read_bytes(relative) or b"").hexdigest()
+                stable_path.parent.mkdir(parents=True, exist_ok=True)
+                stable_path.write_bytes(content)
+            evidence[str(stable_path.resolve())] = hashlib.sha256(content).hexdigest()
     identity["feature_evidence"] = evidence
     return identity
 
@@ -519,107 +518,121 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--contract", type=Path, required=True)
     parser.add_argument("--result", type=Path, required=True)
     parser.add_argument("--manifest", type=Path, required=True)
-    parser.add_argument("--baseline", type=Path, help="directory baseline (legacy mode)")
-    parser.add_argument("--candidate", type=Path, help="directory candidate (legacy mode)")
-    parser.add_argument("--git-repo", type=Path, help="git repository (git mode)")
-    parser.add_argument("--baseline-rev", help="baseline revision (git mode)")
-    parser.add_argument("--candidate-rev", help="candidate revision (git mode)")
-    parser.add_argument("--candidate-root", type=Path,
-                        help="optional worktree path recorded by schedule contracts")
+    parser.add_argument("--git-repo", type=Path, required=True)
+    parser.add_argument("--baseline-rev", required=True)
+    parser.add_argument("--candidate-rev", required=True)
+    parser.add_argument(
+        "--candidate-root",
+        type=Path,
+        help="optional worktree path recorded by schedule contracts",
+    )
     parser.add_argument("--isolation-scope", type=Path, required=True)
     output = parser.add_mutually_exclusive_group(required=True)
     output.add_argument("--out", type=Path)
-    output.add_argument("--verify-existing", type=Path, help="verify a saved gate without overwriting evidence")
-    args = parser.parse_args()
-    git_mode = args.git_repo is not None
-    dir_mode = args.baseline is not None or args.candidate is not None
-    if git_mode and dir_mode:
-        parser.error("choose either --baseline/--candidate or --git-repo/--baseline-rev/--candidate-rev")
-    if git_mode and (not args.baseline_rev or not args.candidate_rev):
-        parser.error("git mode requires --baseline-rev and --candidate-rev")
-    if dir_mode and (args.baseline is None or args.candidate is None):
-        parser.error("legacy mode requires both --baseline and --candidate")
-    if not git_mode and not dir_mode:
-        parser.error("choose either --baseline/--candidate or --git-repo/--baseline-rev/--candidate-rev")
-    return args
+    output.add_argument(
+        "--verify-existing",
+        type=Path,
+        help="verify a saved gate without overwriting evidence",
+    )
+    return parser.parse_args()
 
 
 def _verify_saved_gate(
-    args: argparse.Namespace, report: dict[str, Any], malformed: list[str], candidate_label: str,
+    args: argparse.Namespace,
+    report: dict[str, Any],
+    malformed: list[str],
+    candidate_label: str,
 ) -> int:
     saved = load_json(args.verify_existing.resolve())
     if saved != report:
-        emit(json.dumps({
-            "decision": "fail", "reason": "stale_or_misattributed_gate",
-            "gate": str(args.verify_existing.resolve()),
-        }, ensure_ascii=False))
+        emit(
+            json.dumps(
+                {
+                    "decision": "fail",
+                    "reason": "stale_or_misattributed_gate",
+                    "gate": str(args.verify_existing.resolve()),
+                },
+                ensure_ascii=False,
+            )
+        )
         return 1
-    emit(json.dumps({
-        "decision": report["decision"], "scheme_id": report["scheme_id"],
-        "candidate": candidate_label, "gate": str(args.verify_existing.resolve()),
-    }, ensure_ascii=False))
+    emit(
+        json.dumps(
+            {
+                "decision": report["decision"],
+                "scheme_id": report["scheme_id"],
+                "candidate": candidate_label,
+                "gate": str(args.verify_existing.resolve()),
+            },
+            ensure_ascii=False,
+        )
+    )
     return 2 if malformed else (0 if report["decision"] == "pass" else 1)
 
 
 def evaluate(args: argparse.Namespace) -> tuple[list[str], dict[str, Any]]:
     """Recompute a gate for CLI validation and search evidence consumption."""
-    git_repo = getattr(args, "git_repo", None)
-    if git_repo is not None:
-        repo = Path(git_repo).resolve()
-        baseline_tree = GitTree(repo, args.baseline_rev)
-        candidate_tree = GitTree(repo, args.candidate_rev)
-        schedule_candidate = (
-            args.candidate_root.resolve() if getattr(args, "candidate_root", None) else None
-        )
-    else:
-        candidate = args.candidate.resolve()
-        if not candidate.is_dir():
-            raise ContractError(f"candidate is not a directory: {candidate}")
-        baseline_tree = DirectoryTree(args.baseline.resolve())
-        candidate_tree = DirectoryTree(candidate)
-        schedule_candidate = candidate
+    # Resolve HEAD in this checkout, then use its persistent Git repository.
+    repo = args.git_repo.resolve()
+    baseline_rev = rev_resolve(repo, args.baseline_rev)
+    candidate_rev = rev_resolve(repo, args.candidate_rev)
+    common = Path(
+        run_git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
+    )
+    if common.name == ".git":
+        repo = common.parent
+    baseline_tree = GitTree(repo, baseline_rev)
+    candidate_tree = GitTree(repo, candidate_rev)
+    schedule_candidate = (
+        args.candidate_root.resolve() if getattr(args, "candidate_root", None) else None
+    )
     contract = load_json(args.contract.resolve())
     result = load_json(args.result.resolve())
     manifest = load_json(args.manifest.resolve())
-    if git_repo is not None:
-        # Git mode: the path-based parent check is replaced by the frozen-revision check.
-        validate_manifest_scope(contract, manifest, None)
-        _validate_search_parent_git(contract, repo, args.baseline_rev)
-    else:
-        validate_manifest_scope(contract, manifest, Path(baseline_tree.root))
+    validate_manifest_scope(contract, manifest)
+    _validate_search_parent_git(contract, repo, baseline_rev)
     malformed, report = validate_result(contract, result, candidate_tree)
     from validate_schedule_contract import validate_implementation_schedule
-    schedule = validate_implementation_schedule(contract, result, args.manifest.resolve(), schedule_candidate)
+
+    schedule = validate_implementation_schedule(
+        contract,
+        result,
+        args.manifest.resolve(),
+        schedule_candidate,
+        revision=(repo, candidate_rev),
+    )
     if schedule is not None:
         report["schedule"] = schedule
     safety = validate_candidate_safety(
-        baseline_tree, candidate_tree,
+        baseline_tree,
+        candidate_tree,
         manifest.get("configuration", {}).get("backend", "ascendc"),
     )
     attach_candidate_safety(report, safety)
-    if git_repo is not None:
-        isolation = validate_source_isolation_git(
-            load_json(args.isolation_scope.resolve()), repo,
-            args.baseline_rev, args.candidate_rev, contract["target_socs"],
-        )
-    else:
-        isolation = validate_source_isolation(
-            load_json(args.isolation_scope.resolve()),
-            Path(baseline_tree.root), Path(candidate_tree.root), contract["target_socs"],
-        )
+    isolation = validate_source_isolation_git(
+        load_json(args.isolation_scope.resolve()),
+        repo,
+        baseline_rev,
+        candidate_rev,
+        contract["target_socs"],
+    )
     report["source_isolation"] = isolation
     isolation["scope_path"] = str(args.isolation_scope.resolve())
-    isolation["scope_sha256"] = hashlib.sha256(args.isolation_scope.read_bytes()).hexdigest()
+    isolation["scope_sha256"] = hashlib.sha256(
+        args.isolation_scope.read_bytes()
+    ).hexdigest()
     report["conformance_failures"].extend(isolation["failures"])
     if isolation["decision"] != "pass":
         report["decision"] = "fail"
     if not malformed:
-        report["evidence_identity"] = evidence_identity(args, result, baseline_tree, candidate_tree)
+        report["evidence_identity"] = evidence_identity(
+            args, result, baseline_tree, candidate_tree
+        )
     return malformed, report
 
 
 def verify_gate(path: Path) -> dict[str, Any]:
-    """Re-verify a saved gate from its recorded identity (both tree modes)."""
+    """Re-verify a saved gate from its recorded Git identity."""
     saved = load_json(path)
     identity = saved.get("evidence_identity", {})
     names = ("contract", "result", "manifest", "isolation_scope")
@@ -634,16 +647,14 @@ def verify_gate(path: Path) -> dict[str, Any]:
     args.out = None
     args.verify_existing = path
     git_meta = identity.get("git")
-    if isinstance(git_meta, dict) and git_meta.get("repo"):
-        args.git_repo = Path(git_meta["repo"])
-        args.baseline_rev = git_meta["baseline_rev"]
-        args.candidate_rev = git_meta["candidate_rev"]
-        args.candidate_root = (
-            Path(git_meta["candidate_root"]) if git_meta.get("candidate_root") else None
-        )
-    else:
-        args.baseline = Path(identity["baseline"]["path"])
-        args.candidate = Path(identity["candidate"]["path"])
+    if not isinstance(git_meta, dict) or not git_meta.get("repo"):
+        raise ContractError("conformance gate lacks Git identity")
+    args.git_repo = Path(git_meta["repo"])
+    args.baseline_rev = git_meta["baseline_rev"]
+    args.candidate_rev = git_meta["candidate_rev"]
+    args.candidate_root = (
+        Path(git_meta["candidate_root"]) if git_meta.get("candidate_root") else None
+    )
     malformed, actual = evaluate(args)
     if malformed or actual != saved or actual["decision"] != "pass":
         raise ContractError("stale, failed or misattributed conformance gate")

@@ -79,7 +79,7 @@ class MeasurementBoundaryTests(unittest.TestCase):
             **bare_plan(adapter.PROTOCOL),
             "protocol": {**adapter.PROTOCOL, "warmup": 5},
             "identities": {
-                "candidate": {"kernel_name": "kernel", "runner": ["/fake/app"]}
+                "candidate": {"report_op_name": "kernel", "runner": ["/fake/app"]}
             },
             "logical_device": 0,
             **extra,
@@ -124,7 +124,7 @@ class MeasurementBoundaryTests(unittest.TestCase):
                 "Op Name,Task Duration(us),Device Id,Pid\nkernel,12.966,0,1234\n"
             )
             extracted = adapter.tools.inspect_collection(
-                output, [identity["kernel_name"]]
+                output, [identity["report_op_name"]]
             )
             extraction = root / "extraction.json"
             extraction.write_text(json.dumps(extracted))

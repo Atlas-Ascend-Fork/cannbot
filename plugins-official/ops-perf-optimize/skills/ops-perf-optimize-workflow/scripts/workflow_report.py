@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from summarize_performance_effects import effective_standard, score
 import case_ledger
 import search_policy
 from workflow_state_cli import PHASES, UNRESOLVED_STRUCTURAL_STATUSES
@@ -70,153 +71,133 @@ def speedup_text(value: float | None) -> str:
     return "N/A" if value is None else f"{value:.6f}x"
 
 
-def _effective_counts(summary: dict[str, Any]) -> str:
-    fields = (
-        "effective_case_count",
-        "effective_improvement_count",
-        "effective_regression_count",
-        "jitter_case_count",
-    )
-    return "/".join(str(summary[field]) for field in fields)
+def _beats_best(result, best):
+    return result["improved"] and score(result) > best["score"]
 
 
-def _summary_metric_row(label: str, summary: dict) -> str:
-    return (
-        f"| {label} | {summary['total_case_count']} | {summary['jitter_case_count']} | "
-        f"{summary['effective_case_count']} | {summary['effective_improvement_count']} | "
-        f"{summary['effective_regression_count']} | {speedup_text(summary['effective_geomean_speedup'])} |"
-    )
-
-
-def _policy_evidence_lines(label: str, summary: dict) -> list[str]:
-    lines = [
-        f"- {label}规则：{summary.get('policy_id', 'legacy_jitter_v1')} "
-        f"v{summary.get('policy_version', 1)}；待确认 {summary.get('inconclusive_case_count', 0)}。"
-    ]
-    for case in summary["cases"]:
-        stats = case.get("statistical_evidence")
-        if stats:
-            estimator = "配对估计" if "paired_estimate_us" in stats else "独立样本估计"
-            estimate = stats.get("paired_estimate_us", stats.get("estimate_us"))
-            interval = stats.get("paired_ci_us", stats.get("ci_us"))
-            lines.append(
-                f"- {label} `{report_cell(case['case_id'])}`：依据 {case['classification_basis']}；"
-                f"{estimator} {estimate:+.6f}us；95% CI {interval}；"
-                f"方法 {stats['method']['id']}。"
-            )
-    return lines
-
-
-def _case_table_rows(current: dict, cumulative: dict) -> list[str]:
-    rows = []
-    for case, total in zip(current["cases"], cumulative["cases"]):
-        rows.append(
-            f"| {report_cell(case['case_id'])} | {total['baseline_total_us']:.6f} | "
-            f"{case['baseline_total_us']:.6f} | {case['candidate_total_us']:.6f} | "
-            f"{case['delta_us']:+.6f} | {case['delta_percent']:+.6f} | "
-            f"{speedup_text(case['speedup'])} | {case['classification']} | "
-            f"{total['delta_us']:+.6f} | {total['delta_percent']:+.6f} | "
-            f"{speedup_text(total['speedup'])} | {total['classification']} |"
-        )
-    return rows
-
-
-def _latest_performance_lines(
-    latest_name: str, latest: dict, errors: dict, available: dict
-) -> list[str]:
-    lines = [
-        f"- 最近性能保存点：`{report_cell(latest_name)}`（{latest.get('completed_at')}）"
-    ]
-    if latest_name in errors:
-        lines.append(f"- 当前性能结果不可用：{report_cell(errors[latest_name])}。")
-        return lines
-    current, cumulative = available[latest_name]
-    performance = latest.get("performance")
-    if not isinstance(performance, dict):
-        raise ValueError("latest performance record is missing data")
-    scope = "性能全集" if performance["scope"] == "full" else "本轮调优子集"
-    lines.extend(
-        [
-            f"- 当前保留实现：`{report_cell(performance['selected_candidate'])}`",
-            f"- 统计范围：{scope}，{current['total_case_count']} 个 case；子集结果不代表未测全集。",
-            "- 本轮变化相对轮初基线；累计变化相对原始基线，均只统计同一组已实测 case。",
-            "- median_v1 的几何加速比包含全部 case；旧策略按冻结规则统计。",
-            "",
-            "| 比较 | 总 case | 抖动 | 有效 | 有效提升 | 有效回退 | 有效几何加速比 |",
-            "|---|---:|---:|---:|---:|---:|---:|",
-        ]
-    )
-    for label, summary in (("本轮", current), ("累计", cumulative)):
-        lines.append(_summary_metric_row(label, summary))
-    for label, summary in (("本轮", current), ("累计", cumulative)):
-        lines.extend(_policy_evidence_lines(label, summary))
-    lines.extend(
-        [
-            "",
-            "### 逐 case 当前性能",
-            "",
-            "差值 = 当前耗时 − 对应基线耗时，负值表示提升；所有实测 case 均保留展示。",
-            "",
-            "| case_id | 原始基线(us) | 轮初基线(us) | 当前(us) | 本轮差值(us) | 本轮变化(%) | 本轮加速比 | 本轮分类 | "
-            "累计差值(us) | 累计变化(%) | 累计加速比 | 累计分类 |",
-            "|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---|",
-        ]
-    )
-    lines.extend(_case_table_rows(current, cumulative))
-    lines.extend(
-        [
-            "",
-            f"- 本轮证据：`{report_cell(performance['round_summary'])}`",
-            f"- 累计证据：`{report_cell(performance['cumulative_summary'])}`",
-        ]
-    )
-    return lines
-
-
-def _performance_summary_lines(
-    completed: list[tuple[str, dict]], errors: dict, available: dict
-) -> list[str]:
-    lines = [
-        "",
-        "### 各轮性能汇总",
-        "",
-        "各行使用该保存点的实测集合，不跨轮拼接 case 或累计乘算加速比。",
-        "",
-        "| 保存点 | 保留实现 | 范围 | 总 case | 本轮有效/提升/回退/抖动 | 本轮有效几何加速比 | 累计有效/提升/回退/抖动 | 累计有效几何加速比 | 证据 |",
-        "|---|---|---|---:|---|---:|---|---:|---|",
-    ]
+def _history(completed, available):
+    """Show every measured trial. Only comparable full results may replace the best."""
+    best = dict(candidate="baseline", score=1.0, stage=None)
     for name, record in completed:
-        if name in errors:
+        perf = record.get("performance", {})
+        candidate = perf.get("candidate") or perf.get("selected_candidate")
+        result = available.get(name, (None, None))[1]
+        # Rebuilt delivery binaries can differ from the exploratory artifact.
+        # The integration measurement supersedes its earlier trial score.
+        delivery = name == "final.performance" or name.startswith(
+            "integration.performance."
+        )
+        if delivery:
+            best = dict(candidate="baseline", score=1.0, stage=None)
+        comparable = result and not perf.get("screened") and perf["scope"] == "full"
+        accepted = comparable and result["decision"] == "pass"
+        if accepted and (delivery or _beats_best(result, best)):
+            best = dict(
+                candidate=candidate,
+                score=score(result),
+                stage=name,
+                summary=perf["cumulative_summary"],
+                source=perf.get("candidate_source"),
+            )
+        yield name, candidate, result, best
+
+
+def best_performance(completed, available, errors):
+    best = None
+    for entry in _history(completed, available):
+        best = entry[-1]
+    return best
+
+
+def _trial_lines(completed, available, errors, standard):
+    rule = {
+        "strict": "逐用例性能不劣化",
+        "preset": "宽容（预设）",
+        "custom": "宽容（自定义）",
+    }[standard.get("tolerance", "strict")]
+    method = {
+        "geometric_mean": "几何平均",
+        "arithmetic_mean": "算术平均",
+        "minimum": "最小值",
+    }[standard["aggregation"]]
+    lines = [
+        "",
+        "## 当前性能结果",
+        "",
+        f"- 逐例标准为{rule}。所有实测比值按{method}汇总。",
+        "- 加速比均相对原版。最佳版本只比较逐例合格的全集。交付后以集成复验为准。",
+        "",
+        "| 保存点 | 实测候选 | 范围 | 加速比 | 提速 | 容忍内变慢 | 波动 / 待复核 / 超限 | 探索最佳或交付成绩 | 下轮起点或交付 |",
+        "|---|---|---|---:|---:|---:|---:|---|---|",
+    ]
+    latest = None
+    records = dict(completed)
+    for name, candidate, result, best in _history(completed, available):
+        record = records[name]
+        prefix = f"| `{report_cell(name)}` | "
+        if not result:
+            reason = errors.get(name, record.get("outcome", "未正式计时"))
+            if reason == "screened":
+                reason = "预筛淘汰 (screened)"
+            lines.append(
+                prefix + f"{report_cell(reason)} | — | — | — | — | — | "
+                f"{report_cell(best['candidate'])} {speedup_text(best['score'])} | 沿用 |"
+            )
             continue
-        current, cumulative = available[name]
-        counts = [_effective_counts(summary) for summary in (current, cumulative)]
-        performance = record["performance"]
-        scope = "全集" if performance["scope"] == "full" else "调优子集"
+        perf = record["performance"]
+        scope = "全集" if perf["scope"] == "full" else "调优子集"
         lines.append(
-            f"| `{report_cell(name)}` | {report_cell(performance['selected_candidate'])} | "
-            f"{scope} | {current['total_case_count']} | {counts[0]} | "
-            f"{speedup_text(current['effective_geomean_speedup'])} | {counts[1]} | "
-            f"{speedup_text(cumulative['effective_geomean_speedup'])} | "
-            f"[本轮]({quote(performance['round_summary'])}) / "
-            f"[累计]({quote(performance['cumulative_summary'])}) |"
+            prefix
+            + f"[{report_cell(candidate)}]({quote(perf['cumulative_summary'])}) | "
+            f"{scope} {result['total_case_count']} | {speedup_text(score(result))} | "
+            f"{result['counts'].get('improvement', 0)} | {result['counts'].get('within_tolerance', 0)} | "
+            f"{result['counts'].get('noise', 0)} / {result['counts'].get('pending', 0)} / "
+            f"{result['counts'].get('regression', 0)} "
+            f"({result['decision']}) | {report_cell(best['candidate'])} "
+            f"{speedup_text(best['score'])} | {report_cell(perf['selected_candidate'])} |"
         )
-    if errors:
-        lines.append("")
+        latest = (name, candidate, result)
+    if latest:
+        name, candidate, summary = latest
         lines.extend(
-            f"- `{report_cell(name)}`：性能结果不可用，{report_cell(error)}。"
-            for name, error in errors.items()
+            [
+                "",
+                f"### 最近实测　{report_cell(candidate)} · {report_cell(name)}",
+                "",
+                "| case_id | 原版 (µs) | 候选 (µs) | 耗时变化 | 加速比 | 允许增加 (µs) | 判定 |",
+                "|---|---:|---:|---:|---:|---:|---|",
+            ]
         )
+        labels = {
+            "improvement": "提速",
+            "pending": "待复核",
+            "noise": "波动",
+            "custom": "自定义",
+            "unchanged": "持平",
+            "within_tolerance": "容忍内变慢",
+            "regression": "确认超限",
+        }
+        for case in summary["cases"]:
+            threshold = case["threshold_value"]
+            allowed = "自定义" if threshold is None else f"{threshold:.6f}"
+            lines.append(
+                f"| {report_cell(case['case_id'])} | {case['baseline_total_us']:.6f} | "
+                f"{case['candidate_total_us']:.6f} | {case['delta_percent']:+.6f}% | "
+                f"{speedup_text(case['speedup'])} | {allowed} | "
+                f"{labels.get(case['classification'], case['classification'])} {report_cell(case['reason'])} |"
+            )
+        for key in ("custom", "overall"):
+            if note := summary.get("review", {}).get(key):
+                lines.append(
+                    f"\n- {key} {note['status']} {report_cell(note['reason'])}"
+                )
     return lines
 
 
-def performance_lines(completed, available, errors) -> list[str]:
-    lines = ["", "## 当前性能结果", ""]
+def performance_lines(completed, available, errors, standard):
     if not completed:
-        return lines + ["- 尚无已完成轮次的性能结果。"]
-    latest_name, latest = completed[-1]
-    lines.extend(_latest_performance_lines(latest_name, latest, errors, available))
-    lines.extend(_performance_summary_lines(completed, errors, available))
-    return lines
+        return ["", "## 当前性能结果", "", "- 尚无已完成轮次的性能结果。"]
+    return _trial_lines(completed, available, errors, standard)
 
 
 def structural_directions_report(state: dict[str, Any]) -> list[str]:
@@ -225,8 +206,6 @@ def structural_directions_report(state: dict[str, Any]) -> list[str]:
         "",
         "## 结构方向台账",
         "",
-        "> 结构方向是跨轮义务。`not_attempted`/`blocked_by_scope` 未了结时，"
-        "须在授权范围内处理。需要扩大授权时等待用户决定。",
     ]
     if not directions:
         lines.append("- 尚未登记结构方向。")
@@ -251,15 +230,17 @@ def structural_directions_report(state: dict[str, Any]) -> list[str]:
     ]
     if unresolved:
         lines.append("")
-        lines.append(
-            f"- ⚠ 未了结结构方向：{', '.join(f'`{i}`' for i in unresolved)}（阻止 success/completed 收尾）。"
-        )
+        lines.append(f"- 待处理的结构方向：{', '.join(f'`{i}`' for i in unresolved)}。")
     return lines
 
 
 def report_next_action(state: dict[str, Any]) -> str:
     """A lifecycle boundary supersedes the previous stage's action."""
+    if state.get("terminal", {}).get("reason_code") == "budget_exhausted":
+        return "预算已用完，任务已停止"
     for event in reversed(state.get("events", [])):
+        if event.get("kind") == "decision" and event.get("performance_changes"):
+            return "按当前标准复核结果，仅补充不兼容的测量"
         if event.get("kind") == "finish":
             return (
                 "任务已结束"
@@ -361,7 +342,7 @@ def _generalization_lines(generalization: dict) -> list[str]:
     ]
 
 
-def _five_stage_lines(configuration: dict, state: dict) -> list[str]:
+def _phase_lines(configuration: dict, state: dict) -> list[str]:
     lines = ["", "## 四阶段交接", "", "| 阶段 | 状态 |", "|---|---|"]
     for phase, label in zip(PHASES, ("基线评估", "诊断分析", "实施验证", "后处理")):
         record = state.get("stages", {}).get(f"phase.{phase}", {})
@@ -387,7 +368,7 @@ def _mode_lines(configuration: dict, state: dict) -> list[str]:
             f"- 性能对标：`{report_cell(reference['kind'])}`；目标比率：{reference['target_ratio']}"
         )
     if configuration.get("workflow_layout") == "four-stage-v1":
-        lines.extend(_five_stage_lines(configuration, state))
+        lines.extend(_phase_lines(configuration, state))
     return lines
 
 
@@ -575,6 +556,18 @@ def _search_report_lines(state: dict[str, Any]) -> list[str]:
             )
         else:
             lines.append(f"- 当前参考：`{report_cell(anchor['path'])}`")
+    if search.get("pending_candidates"):
+        lines.extend(["", "### 待尝试方向", ""])
+        fields = ("mechanism", "case_bucket", "factors", "reason", "retry_condition")
+        for item in search["pending_candidates"]:
+            detail = " · ".join(
+                report_cell(item[key]) for key in fields if item.get(key)
+            )
+            lines.append(
+                f"- {report_cell(item['round'])} · `{report_cell(item['scheme_id'])}` {detail}".rstrip()
+            )
+        if search.get("observations"):
+            lines.extend(["", "### 实际尝试", ""])
     for item in search.get("observations", []):
         lines.append(
             f"- `{report_cell(item['decision_id'])}`：{item['classification']}；"
@@ -591,14 +584,38 @@ def render(state, manifest, performance) -> str:
     operator = state.get("operator", {})
     precision = state.get("precision", {})
     tuning_mode = configuration.get("tuning_mode", "standard")
-    objective_text = _objective_text(configuration.get("optimization_objective", {}))
+    standard = effective_standard(configuration, state)
+    objective_text = _objective_text(standard["objective"])
     request = manifest.get("request", {})
     stages = state.get("stages", {})
     lines = _summary_lines(state, configuration, tuning_mode, objective_text)
+    if "performance_standard" in configuration or operator.get("performance_overrides"):
+        lines.append(
+            f"- 生效测量标准 `{report_cell(json.dumps(standard, ensure_ascii=False))}`"
+        )
+    if "execution_complete" in terminal:
+        status = "已完成" if terminal["execution_complete"] else "未完成"
+        usable = "通过" if terminal["performance_accepted"] else "未通过或缺少全集"
+        lines.append(f"- 集成复验 {status}，逐例性能 {usable}")
+        for soc, value in terminal.get("delivery_scores", {}).items():
+            displayed = "未确认" if value is None else f"{value:.6g}×"
+            lines.append(f"- {soc} 性能全集加速比 {displayed}")
+        if standard["objective"].get("mode") == "target":
+            outcome = {True: "已达成", False: "未达成", None: "未确认"}
+            lines.append(
+                "- 性能目标 " + outcome.get(terminal.get("target_met"), "未确认")
+            )
     lines.extend(_mode_lines(configuration, state))
     lines.extend(performance)
     lines.extend(structural_directions_report(state))
-    lines.extend(case_ledger.report_lines(state.get("case_convergence")))
+    # The historical per-case reference is a diagnostic, not an extra target
+    # for users who chose a single aggregate objective.
+    diagnostic_only = (
+        "performance_standard" in configuration
+        and standard["objective"].get("scope") == "aggregate"
+    )
+    if not diagnostic_only:
+        lines.extend(case_ledger.report_lines(state.get("case_convergence")))
     lines.extend(_search_report_lines(state))
     lines.extend(_inventory_lines(manifest, request, configuration))
     lines.extend(_stage_lines(stages))
@@ -606,5 +623,7 @@ def render(state, manifest, performance) -> str:
     lines.extend(_progress_lines(state))
     lines.extend(_candidate_lines(state, stages))
     lines.extend(_operator_lines(operator))
+    if diagnostic_only:
+        terminal = {**terminal, "case_convergence": None}
     lines.extend(_terminal_lines(terminal))
     return "\n".join(lines)

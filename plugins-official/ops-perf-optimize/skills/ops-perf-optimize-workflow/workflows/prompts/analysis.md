@@ -1,6 +1,6 @@
 # 性能分析任务模板
 
-仅在 `ROLE=analysis` 时读取。每轮只派发一次分析任务，依据 `ops-perf-analysis` 的证据与交付要求，浏览其参考输入概览后结合当前任务自主分析，生成一份可审阅报告及本轮就绪方案的实施契约。
+仅在 `ROLE=analysis` 时读取。依据 `ops-perf-analysis` 的证据与交付要求，浏览其参考输入概览后结合当前任务自主分析，生成一份可审阅报告及本轮就绪方案的实施契约。
 
 ```text
 ROLE: analysis
@@ -14,7 +14,7 @@ BACKEND: <ascendc|cannbot_dsl; frozen request/manifest value>
 DSL_REPO_ROOT: <frozen dsl.repo_root for DSL, otherwise absent>
 DSL_ENTRYPOINT: <frozen dsl.entrypoint for DSL, otherwise absent>
 DSL_EXECUTION_MODE: <jit|aot for DSL, otherwise absent>
-SCHEDULE_POLICY: <frozen manifest.configuration.schedule_policy, or absent for legacy>
+SCHEDULE_POLICY: <frozen manifest.configuration.schedule_policy, omit when disabled>
 TUNING_MODE: <standard|generalization>
 TARGET_SOCS: <exact list from RUN_MANIFEST>
 ROUND: <N>
@@ -26,7 +26,7 @@ INPUT_ARTIFACTS:
   <current baseline profiling and validation evidence absolute paths, or collection pending>
   <performance-targets.json and 性能目标.md absolute paths>
   <previous analysis.md absolute path, or absent>
-  <previous selection absolute path, or absent>
+  <previous selection and untried directions from inspect.search.pending_candidates, if any>
   <source-compatibility.md absolute path>
   <workspace-manifest.json absolute path>
   <schedule policy applicability evidence; baseline/reference schedule and compiler evidence when applicable>
@@ -38,9 +38,9 @@ INPUT_ARTIFACTS:
   <AscendC only — API-docs brief: purpose and coverage keywords; absolute Skill, API/example indexes and target SDK paths; target applicability or unavailable reason>
 OUTPUT_ARTIFACTS:
   <analysis/roundN/analysis.md absolute path>
-  <analysis/roundN/implementation-contract-<scheme_id>.json absolute path, exactly one>
-  <candidate-frontier-<scheme_id>.json and generation inputs/arguments when search frontier is used>
-  <analysis/roundN/source-isolation-<scheme_id>.json absolute path, exactly one>
+  <analysis/roundN/implementation-contract-<scheme_id>.json absolute path for the one ready scheme, if any>
+  <every round: candidate-frontier-<scheme_id>.json with the chosen and untried directions, or candidate-frontier-audit.json when no scheme is ready>
+  <analysis/roundN/source-isolation-<scheme_id>.json absolute path for the one ready scheme, if any>
   <schedule-contract-<scheme_id>.json and model schedule-check-<scheme_id>.json when policy enabled>
   <analysis/roundN/theory/ model inputs, results and search/trace evidence when performance modeling is run or reused>
 ACCEPTANCE:
@@ -54,9 +54,9 @@ CONDITIONAL_SKILLS:
 
 最佳实践、优化方法和理论建模的概览适用于两条 backend；MC²、静态性能检视和 API 文档检索三项仅在 `BACKEND=ascendc` 时随输入提供，`BACKEND=cannbot_dsl` 删除这三行。适用项可直接附摘要，也可引用已有概览文件的绝对路径；分析 Agent 在选择方案前浏览全部适用概览。各项资料来源之间没有固定先后顺序；按该 Skill 「Agent 的参考输入」中对应的检索方法选择并深读，再按缺口补查其他来源。主 Agent 使用已安装 Skill 的说明与索引准备概览，列出代表性覆盖关键词，注明目标平台、语言及已知覆盖；关键词帮助定位资料，不证明任意组合已有覆盖。来源缺失也保留对应适用项并说明原因，不要求为准备概览遍历全文或额外采集。Agent 根据概览和当前证据择优选方案，按需深读或复用已有结论；平台/API/同步与特殊路线检查按实际代码触发，不由资料选择决定。
 
-输入中的 standard/generalization 两行是互斥分支，只保留与 manifest 一致的一行。先复用或采集一次当前基线；简单 profile 不足以支撑瓶颈分析时，在采集阶段按 `ops-profiling-report` 补齐流水图，已有同身份有效图可复用，不能以聚合利用率代替。分析沿用冻结的基线源码和用例集合。若验证结果会改变选案，可在专用副本上用集合内的代表 case 短测。
+输入中的 standard/generalization 仅保留与 manifest 一致的一行。按 `ops-profiling-report` 自选代表用例与流水观测时机，诊断改动留在专用副本，聚合利用率不能代替重叠证据。诊断微缩保持关键特征，正式比较沿用原冻结用例。
 
-启用 `manifest.configuration.search_policy` 时，在 INPUT_ARTIFACTS 传入当前参考身份、上轮 selection 和相关失败/机制证据；ACCEPTANCE 增加 [搜索决策](../../../ops-perf-acceptance-criteria/references/architecture-search.md) 的单方案、父实现、已接受依赖、触发证据与重试条件校验。`inspect.search.next_action=replan` 时，本次先完成架构复盘并交主 Agent 登记，不能直接重试已停滞方向。
+启用 `manifest.configuration.search_policy` 时，在 INPUT_ARTIFACTS 传入当前参考身份、上轮 selection 和相关失败/机制证据；ACCEPTANCE 增加 [搜索决策](../../../ops-perf-acceptance-criteria/references/architecture-search.md) 的单方案、父实现、已接受依赖、触发证据校验。
 
 MC²/多 rank 和各特殊算子族的路由按阶段 Skill 与共享验证规则执行，不得降级为通用 application 分析。
 

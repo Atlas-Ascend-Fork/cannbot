@@ -31,21 +31,12 @@ STATE="$TEST_ROOT/run/workflow-state.json"
 MANIFEST="$TEST_ROOT/run/run-manifest.json"
 REQUEST="$TEST_ROOT/optimization-request.json"
 
+echo '{"kind":"xpu","target_ratio":1}' > "$TEST_ROOT/xpu.json"
 timeout 60s python3 "$PREPARE" create-request --confirmed-by user --request "$REQUEST" --operator-name test_op \
-    --target-soc Ascend950 \
+    --target-soc Ascend950 --performance-reference "$TEST_ROOT/xpu.json" \
     --code-dir "$TEST_ROOT/code" --performance-cases "$TEST_ROOT/cases.csv" \
     --functional-mode reuse_performance --optimization-mode fixed_rounds --rounds 3 \
     --python-executable "$(command -v python3)" --cann-env-command inherit >/dev/null
-# This suite exercises legacy event/report behavior. New-policy schedule gates
-# have dedicated positive/negative tests in test_schedule_contract.py.
-timeout 60s python3 - "$REQUEST" <<'PY_LEGACY'
-import json, sys
-from pathlib import Path
-p = Path(sys.argv[1])
-value = json.loads(p.read_text())
-value.pop("schedule_policy", None)
-p.write_text(json.dumps(value))
-PY_LEGACY
 timeout 60s python3 "$PREPARE" freeze --output-dir "$TEST_ROOT/run" --request "$REQUEST" >/dev/null
 timeout 60s python3 "$TOOL" start --state "$STATE" --manifest "$MANIFEST" | grep -q '"status": "new"'
 test -f "$TEST_ROOT/run/性能调优报告.md"
@@ -53,17 +44,25 @@ test ! -e "$TEST_ROOT/run/lessons"
 test ! -e "$TEST_ROOT/run/report-progress.json"
 test ! -e "$TEST_ROOT/run/multi-round-summary.json"
 
-timeout 60s python3 "$TOOL" mark --state "$STATE" --stage prepare.acceptance --status in_progress \
+timeout 60s python3 "$TOOL" mark --state "$STATE" --stage phase.baseline --status in_progress \
     --message '开始功能验收' >/dev/null
-timeout 60s python3 "$TOOL" progress --state "$STATE" --kind diagnosis --stage prepare.acceptance \
+timeout 60s python3 "$TOOL" progress --state "$STATE" --kind diagnosis --stage phase.baseline \
     --message '原始实现同条件复现，候选误差未恶化' --case-id b \
     --classification known_baseline_failure --evidence baseline-repro.json \
     --hypothesis 'baseline defect' --excluded-hypothesis 'candidate regression' \
     --next-action '以 conditional_pass 继续 round1' >/dev/null
-printf '%s\n' '# acceptance' 'gate: conditional_pass' > "$TEST_ROOT/run/acceptance.md"
-timeout 60s python3 "$TOOL" mark --state "$STATE" --stage prepare.acceptance --status complete \
+mapfile -t artifacts < <(PYTHONPATH="$SCRIPT_DIR:$SCRIPTS" python3 - "$MANIFEST" <<'PY'
+from pathlib import Path
+import sys
+from baseline_fixture import baseline_artifacts
+for path in baseline_artifacts(Path(sys.argv[1])):
+    print("--artifact")
+    print(path)
+PY
+)
+timeout 60s python3 "$TOOL" mark --state "$STATE" --stage phase.baseline --status complete \
     --message "功能验收 conditional_pass" --next-action "进入 round1" \
-    --artifact "$TEST_ROOT/run/acceptance.md" >/dev/null
+    "${artifacts[@]}" >/dev/null
 timeout 60s python3 "$TOOL" verify --state "$STATE" | grep -q '"status": "valid"'
 
 timeout 60s python3 - "$STATE" <<'PY'
@@ -72,7 +71,7 @@ from pathlib import Path
 import sys
 
 state = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-stage = state["stages"]["prepare.acceptance"]
+stage = state["stages"]["phase.baseline"]
 assert stage["status"] == "complete"
 assert stage["started_at"] < stage["completed_at"]
 assert stage["elapsed_seconds"] >= 0
@@ -134,18 +133,10 @@ grep -q 'stale_inputs' <<< "$RESULT"
 timeout 60s python3 "$TOOL" sync-manifest --state "$STATE" --message 'performance set confirmed' >/dev/null
 timeout 60s python3 "$TOOL" start --state "$STATE" --manifest "$MANIFEST" | grep -q '"status": "resume"'
 
-# Workflow changes require an impact audit and invalidate only declared stages.
+printf '%s\n' '# changed' >> "$TEST_ROOT/run/round1/impl-a.md"
+if python3 "$TOOL" verify --state "$STATE" >/dev/null; then exit 1; fi
 set +e
-RESULT=$(python3 "$TOOL" start --state "$STATE" --manifest "$MANIFEST" --workflow-version workflow-v4)
-STATUS=$?
-set -e
-test "$STATUS" -eq 5
-grep -q 'resume_with_workflow_change' <<< "$RESULT"
-printf '%s\n' '# migration audit' 'Only round1.diagnosis.a is affected.' > "$TEST_ROOT/run/migration.md"
-timeout 60s python3 "$TOOL" migrate-workflow --state "$STATE" --audit "$TEST_ROOT/run/migration.md" \
-    --workflow-version workflow-v4 --invalidate-stage round1.diagnosis.a >/dev/null
-set +e
-RESULT=$(python3 "$TOOL" start --state "$STATE" --manifest "$MANIFEST" --workflow-version workflow-v4)
+RESULT=$(python3 "$TOOL" start --state "$STATE" --manifest "$MANIFEST")
 STATUS=$?
 set -e
 test "$STATUS" -eq 4

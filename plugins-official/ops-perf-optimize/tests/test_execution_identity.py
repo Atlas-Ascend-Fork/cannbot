@@ -24,7 +24,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "skills" / "ops-perf-optimize-workflow" / "scripts"))
 from prepare_case_sets import code_identity, identity  # noqa: E402
 
-SCRIPT = ROOT / "skills" / "ops-perf-optimize-workflow" / "scripts" / "validate_execution_identity.py"
+SCRIPT = (
+    ROOT
+    / "skills"
+    / "ops-perf-optimize-workflow"
+    / "scripts"
+    / "validate_execution_identity.py"
+)
 SPEC = importlib.util.spec_from_file_location("validate_execution_identity", SCRIPT)
 MODULE = importlib.util.module_from_spec(SPEC)
 assert SPEC.loader is not None
@@ -48,6 +54,7 @@ def fixture(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
             "request": identity(request),
             "inputs": {"code": code_identity(source)},
             "configuration": {
+                "experience_policy": {"id": "disabled", "version": 1},
                 "target_socs": ["Ascend910_93"],
                 "performance_reference": {"kind": "baseline", "target_ratio": 1.0},
             },
@@ -127,21 +134,27 @@ def runtime_args(tmp_path, manifest, built, loaded, loader_line):
 def test_rejects_loaded_artifact_from_another_build(tmp_path: Path) -> None:
     manifest, _, built, loaded = fixture(tmp_path)
     loaded.write_bytes(b"different implementation")
-    args = runtime_args(tmp_path, manifest, built, loaded, f"loaded {loaded.resolve()}\n")
+    args = runtime_args(
+        tmp_path, manifest, built, loaded, f"loaded {loaded.resolve()}\n"
+    )
     with pytest.raises(ValueError, match="do not match the recorded build"):
         MODULE.record(args)
 
 
 def test_rejects_runtime_claim_without_raw_evidence(tmp_path: Path) -> None:
     manifest, _, built, loaded = fixture(tmp_path)
-    args = runtime_args(tmp_path, manifest, built, loaded, "no target artifact recorded\n")
+    args = runtime_args(
+        tmp_path, manifest, built, loaded, "no target artifact recorded\n"
+    )
     with pytest.raises(ValueError, match="does not identify loaded artifact"):
         MODULE.record(args)
 
 
 def test_rejects_source_change_after_freeze(tmp_path: Path) -> None:
     manifest, output, _ = record(tmp_path)
-    (tmp_path / "source" / "kernel.cpp").write_text("void changed() {}\n", encoding="utf-8")
+    (tmp_path / "source" / "kernel.cpp").write_text(
+        "void changed() {}\n", encoding="utf-8"
+    )
     with pytest.raises(ValueError, match="frozen source identity changed"):
         MODULE.validate_execution_identity(manifest, output)
 
@@ -154,9 +167,12 @@ def _git_repo_with_baseline(tmp_path: Path) -> tuple[Path, Path, Path]:
     (source / "kernel.cpp").write_text("void kernel() {}\n", encoding="utf-8")
 
     def git(*args):
-        result = subprocess.run(("git", "-C", str(source), *args), capture_output=True, text=True)
+        result = subprocess.run(
+            ("git", "-C", str(source), *args), capture_output=True, text=True
+        )
         assert result.returncode == 0, result.stderr
         return result.stdout
+
     git("init", "-q", "-b", "master")
     git("config", "user.email", "t@t")
     git("config", "user.name", "t")
@@ -168,24 +184,46 @@ def _git_repo_with_baseline(tmp_path: Path) -> tuple[Path, Path, Path]:
     (run_root / "baseline").mkdir(parents=True)
     write_json(
         run_root / "baseline" / "baseline.json",
-        {"option": "b", "baseline_commit": commit, "baseline_tree_sha": tree, "dirty_files": []},
+        {
+            "original_dir": str(source),
+            "repo": str(source),
+            "path": str(run_root / "worktree"),
+            "workspace_kind": "worktree",
+            "baseline_commit": commit,
+            "baseline_tree_sha": tree,
+            "dirty_files": [],
+        },
     )
-    # The run root needs a manifest for _run_root discovery; reuse the parent one.
     return source, run_root, commit
 
 
 def _worktree_record_args(source: Path, run_root: Path) -> SimpleNamespace:
+    from prepare_case_sets import _baseline_inputs
+
     worktree = run_root / "worktree"
-    subprocess.run(("git", "-C", str(source), "worktree", "add", "--detach", str(worktree), "HEAD"),
-                   check=True, capture_output=True)
+    subprocess.run(
+        (
+            "git",
+            "-C",
+            str(source),
+            "worktree",
+            "add",
+            "--detach",
+            str(worktree),
+            "HEAD",
+        ),
+        check=True,
+        capture_output=True,
+    )
     request = write_json(source.parent / "request.json", {})
     manifest = write_json(
         run_root / "run-manifest.json",
         {
             "schema_version": 2,
             "request": identity(request),
-            "inputs": {"code": code_identity(source)},
+            "inputs": _baseline_inputs(source, run_root),
             "configuration": {
+                "experience_policy": {"id": "disabled", "version": 1},
                 "target_socs": ["Ascend910_93"],
                 "performance_reference": {"kind": "baseline", "target_ratio": 1.0},
             },
@@ -210,8 +248,13 @@ def _worktree_record_args(source: Path, run_root: Path) -> SimpleNamespace:
     )
     output = run_root / "baseline" / "execution-identity.json"
     return SimpleNamespace(
-        manifest=manifest, target_soc="Ascend910_93", build_command="build",
-        build_log=build_log, built_artifact=[built], runtime_evidence=runtime, out=output,
+        manifest=manifest,
+        target_soc="Ascend910_93",
+        build_command="build",
+        build_log=build_log,
+        built_artifact=[built],
+        runtime_evidence=runtime,
+        out=output,
     )
 
 
@@ -237,10 +280,28 @@ def test_git_baseline_anchor_blocks_build_on_drifted_worktree(tmp_path: Path) ->
     # Advance the worktree with a real content change.
     worktree = run_root / "worktree"
     (worktree / "kernel.cpp").write_text("void advanced() {}\n", encoding="utf-8")
-    subprocess.run(("git", "-C", str(worktree), "add", "-A"), check=True, capture_output=True)
-    subprocess.run(("git", "-C", str(worktree), "-c", "user.email=t@t", "-c", "user.name=t",
-                    "commit", "-qm", "advance"), check=True, capture_output=True)
-    with pytest.raises(ValueError, match="worktree tree differs from the frozen baseline"):
+    subprocess.run(
+        ("git", "-C", str(worktree), "add", "-A"), check=True, capture_output=True
+    )
+    subprocess.run(
+        (
+            "git",
+            "-C",
+            str(worktree),
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "user.name=t",
+            "commit",
+            "-qm",
+            "advance",
+        ),
+        check=True,
+        capture_output=True,
+    )
+    with pytest.raises(
+        ValueError, match="worktree tree differs from the frozen baseline"
+    ):
         MODULE.record(args)
 
 
@@ -250,21 +311,74 @@ def test_git_baseline_anchor_blocks_uncommitted_worktree_edits(tmp_path: Path) -
     args = _worktree_record_args(source, run_root)
     # Same HEAD, edited working tree: the anchor check must refuse.
     worktree = run_root / "worktree"
-    (worktree / "kernel.cpp").write_text("void silently_edited() {}\n", encoding="utf-8")
+    (worktree / "kernel.cpp").write_text(
+        "void silently_edited() {}\n", encoding="utf-8"
+    )
     with pytest.raises(ValueError, match="uncommitted changes"):
         MODULE.record(args)
     # Cleaning the edit restores the anchor.
-    subprocess.run(("git", "-C", str(worktree), "checkout", "--", "."), check=True, capture_output=True)
-    assert MODULE.record(args)["status"] == "complete"
-
-
-def test_baseline_anchor_discovers_finalize_alias(tmp_path: Path) -> None:
-    """The real session produced baseline-finalize.json; discovery accepts it."""
-    source, run_root, _ = _git_repo_with_baseline(tmp_path)
-    (run_root / "baseline" / "baseline.json").rename(
-        run_root / "baseline" / "baseline-finalize.json"
+    subprocess.run(
+        ("git", "-C", str(worktree), "checkout", "--", "."),
+        check=True,
+        capture_output=True,
     )
-    args = _worktree_record_args(source, run_root)
     assert MODULE.record(args)["status"] == "complete"
-    document = json.loads(args.out.read_text(encoding="utf-8"))
-    assert document["source_anchor"]["kind"] == "git-baseline"
+
+
+def test_archived_build_and_loader_survive_temporary_checkout_cleanup(tmp_path):
+    source, run, _ = _git_repo_with_baseline(tmp_path)
+    args = _worktree_record_args(source, run)
+    scratch = run / "worktree" / "build"
+    scratch.mkdir()
+    subprocess.run(
+        (
+            "git",
+            "-C",
+            str(source),
+            "config",
+            "core.excludesFile",
+            str(tmp_path / "excludes"),
+        ),
+        check=True,
+    )
+    (tmp_path / "excludes").write_text("build/\n")
+    built = scratch / "built.so"
+    loaded = scratch / "loaded.so"
+    built.write_bytes(b"same build")
+    loaded.write_bytes(b"same build")
+    loader = scratch / "loader.log"
+    loader.write_text(f"loaded {loaded}\n")
+    args.build_log = scratch / "build.log"
+    args.build_log.write_text("compiled")
+    args.built_artifact = [built]
+    args.runtime_evidence = write_json(
+        scratch / "runtime.json",
+        {
+            "method": "loader trace",
+            "source_artifacts": [MODULE.file_identity(loader)],
+            "loaded_artifacts": [MODULE.file_identity(loaded)],
+        },
+    )
+    assert MODULE.record(args)["status"] == "complete"
+    built.write_bytes(b"next round")
+    subprocess.run(
+        ("git", "-C", str(source), "worktree", "remove", str(scratch.parent)),
+        check=True,
+    )
+    doc = MODULE.validate_execution_identity(args.manifest, args.out)
+    files = MODULE.dependency_paths(doc)
+    assert len(files) == 4  # The built and loaded library have the same digest.
+    from profile_evidence import execution
+
+    execution(
+        {
+            "execution_identity": MODULE.file_identity(args.out),
+            "runner": [str(loaded)],
+            "cwd": str(run),
+        },
+        args.target_soc,
+    )
+    assert all(Path(p).is_file() and not Path(p).is_relative_to(scratch) for p in files)
+    Path(doc["targets"][0]["build"]["artifacts"][0]["path"]).write_bytes(b"corrupted")
+    with pytest.raises(ValueError, match="build artifact identity changed"):
+        MODULE.validate_execution_identity(args.manifest, args.out)

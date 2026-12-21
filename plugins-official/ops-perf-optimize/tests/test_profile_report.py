@@ -10,7 +10,6 @@
 
 """Behavioral checks for result selection and incomplete performance evidence."""
 
-import importlib.util
 import json
 import shutil
 import subprocess
@@ -19,72 +18,7 @@ from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / "skills/ops-profiling-report/scripts/npu_compute_report.py"
-spec = importlib.util.spec_from_file_location("profile_report_under_test", SCRIPT)
-report = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(report)
-
-
-def summary(path, name="target", duration=12.0):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(
-            {
-                "category": "OpInfoSummary",
-                "Op Name": name,
-                "Task Duration(us)": duration,
-            }
-        )
-        + "\n"
-    )
-
-
-def test_exact_kernel_selection_preserves_separate_result_collections(tmp_path):
-    first = tmp_path / "collection-p1-0001/summary.jsonl"
-    second = tmp_path / "collection-p2-0002/summary.jsonl"
-    summary(first)
-    summary(second)
-    with pytest.raises(ValueError, match="found 2"):
-        report.select_summary(tmp_path, "target")
-    selected, records = report.select_summary(tmp_path, "target", second)
-    assert selected == second
-    assert records[-1]["Task Duration(us)"] == 12
-    with pytest.raises(ValueError, match="found 0"):
-        report.select_summary(tmp_path, "targ")
-
-
-def test_selected_summary_cannot_escape_collection(tmp_path):
-    root = tmp_path / "result"
-    root.mkdir()
-    outside = tmp_path / "summary.jsonl"
-    summary(outside)
-    with pytest.raises(ValueError, match="belong"):
-        report.select_summary(root, "target", outside)
-
-
-def test_missing_or_duplicate_summary_categories_are_rejected(tmp_path):
-    p = tmp_path / "summary.jsonl"
-    p.write_text('{"category":"Memory"}\n')
-    with pytest.raises(ValueError):
-        report.load_summary(p)
-    p.write_text('{"category":"OpInfoSummary"}\n' * 2)
-    with pytest.raises(ValueError):
-        report.load_summary(p)
-
-
-def test_missing_frequency_and_duration_do_not_become_zero():
-    item = report.timing(
-        {"Task Duration(us)": None, "Current Freq": None, "Rated Freq": 1650}
-    )
-    assert item["duration_us"] is None
-    assert item["rated_frequency_valid"] is False
-    assert (
-        report.timing(
-            {"Task Duration(us)": 10, "Current Freq": 1600, "Rated Freq": 1650}
-        )["rated_frequency_valid"]
-        is False
-    )
+import report_common as report
 
 
 def test_partial_roofline_does_not_establish_convergence_or_compute_peak():
@@ -119,60 +53,13 @@ def test_invalid_explicit_peaks_are_rejected(bad):
         report.roofline(10, peak_bw=bad)
 
 
-@pytest.mark.parametrize("producer_extensions", [False, True])
-def test_report_skill_runs_outside_plugin_without_workflow_state(
-    tmp_path, producer_extensions
-):
-    # Only the report skill and the unchanged backend are available. Starting a
-    # fresh interpreter also rules out workflow modules cached by other tests.
-    from test_summary_compat import SKILL as tool_skill, current_producer
-
+def test_report_skill_runs_outside_plugin_without_workflow_state(tmp_path):
     isolated = tmp_path / "standalone-report"
     shutil.copytree(
-        SCRIPT.parent.parent,
+        Path(report.__file__).parent.parent,
         isolated,
         ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache"),
     )
-    if producer_extensions:
-        collection, raw, records = current_producer(tmp_path)
-    else:
-        collection = tmp_path / "collection"
-        shutil.copytree(tool_skill / "tests/fixtures/real-capture", collection)
-        raw = collection / "summary.jsonl"
-        records = [
-            json.loads(line) for line in raw.read_text().splitlines() if line.strip()
-        ]
-    before = {str(p): report.receipt(p) for p in collection.rglob("*") if p.is_file()}
-    output = tmp_path / "report"
-    command = [
-        sys.executable,
-        "-E",
-        "-s",
-        "-B",
-        str(isolated / "scripts/npu_compute_report.py"),
-        "--collection-root",
-        str(collection),
-        "--case-id",
-        "standalone-case",
-        "--op-name",
-        records[-1]["Op Name"],
-        "--tool-skill",
-        str(tool_skill),
-        "--out",
-        str(output),
-    ]
-    result = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True)
-    assert result.returncode == 0, result.stdout + result.stderr
-    index = json.loads((output / "profile-report.json").read_text())
-    assert index["status"] == "diagnostic_valid"
-    assert index["identity"] == {}  # no manifest or optimization state needed
-    assert index["performance_eligible"] is False
-    assert index["timing"]["duration_us"] == records[-1]["Task Duration(us)"]
-    assert len(index["inspections"]) == 4
-    assert bool(index["summary_compatibility"]) == producer_extensions
-    assert before == {
-        str(p): report.receipt(p) for p in collection.rglob("*") if p.is_file()
-    }
     roofline = subprocess.run(
         [
             sys.executable,

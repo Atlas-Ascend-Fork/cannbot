@@ -43,20 +43,14 @@ def test_npu_profiling_protocol_is_single_source_and_identity_bound() -> None:
         "--dry-run",
     ):
         assert token in contract
-    # The overview delegates the confidence sampling policy to this contract.
     assert "](profile-evidence.md)" in contract
     evidence = read(contract_path.with_name("profile-evidence.md"))
-    confidence = next(
-        line
-        for line in evidence.splitlines()
-        if line.startswith("- 显式 `confidence_effect_v1`")
-    )
-    assert "最终候选稳定后" in confidence
-    assert "每侧 10 次独立进程采集" in confidence
+    assert "kind=profile_comparison" in evidence
+    assert "samples_per_variant/order" in evidence
     assert "summary 收据" in analysis
     assert "MC²" in contract and "unsupported/pending" in contract
     assert "不套用 application 协议" in analysis
-    assert "身份与覆盖完全相同时复用已有证据" in contract
+    assert "优先复用可信、可比的耗时" in contract
 
 
 def test_runtime_artifact_model_has_three_truth_layers_and_no_duplicate_summaries() -> (

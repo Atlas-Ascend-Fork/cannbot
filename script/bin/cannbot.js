@@ -5,6 +5,7 @@
 
 
 import {
+  chmodSync,
   cpSync,
   existsSync,
   lstatSync,
@@ -15,15 +16,18 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  rmdirSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { findPluginDirectory, pluginSourceDefinition } from "../lib/plugin-bundle.js";
-import { isInside, prepareSharedSkills, resolveSkillSource, sourceRevisions } from "../lib/skills-source.js";
+import { gitCommit, gitOutput, isInside, prepareSharedSkills, resolveSkillSource, sourceRevisions } from "../lib/skills-source.js";
 import { installWorkspace, hasWorkspace, preflightWorkspaceFiles } from "../lib/workspace-install.js";
 import { formatInstallPlan, planInstall } from "../lib/install-plan.js";
 import { formatDoctorReport, runDoctor } from "../lib/doctor.js";
@@ -280,7 +284,7 @@ function installSkill(source, destination, mode, options = {}) {
         renameSync(destination, backup);
         console.warn(`cannbot: moved copied Skill aside before linking: ${destination} -> ${backup}`);
       } else {
-        rmSync(destination, { force: true });
+        unlinkSync(destination);
       }
     }
     const linkTarget = process.platform === "win32"
@@ -668,7 +672,7 @@ function retireInstalledSkills(definition, plugin, target, tool, resolvedSkills)
       // Store the original absolute target so moving a relative symlink remains valid.
       const source = resolve(dirname(destination), readlinkSync(destination));
       symlinkSync(source, backup, "dir");
-      rmSync(destination);
+      unlinkSync(destination);
     } else {
       renameSync(destination, backup);
     }
@@ -705,7 +709,7 @@ function dependencyExposePath(target, exposure, definitionPath) {
 function exposeDependency(source, destination) {
   if (pathExists(destination)) {
     if (lstatSync(destination).isSymbolicLink()) {
-      rmSync(destination, { force: true });
+      unlinkSync(destination);
     } else {
       console.warn(`cannbot: dependency path already exists, keeping it unchanged: ${destination}`);
       return false;
@@ -774,12 +778,79 @@ function dependencyLinkTarget(dependencyRoot, revision) {
   return process.platform === "win32" ? resolve(revision) : relative(dependencyRoot, revision);
 }
 
+function activateRevision(dependency, dependencyRoot, revision) {
+  const live = join(dependencyRoot, dependency.name);
+  if (dependency.name === "cannbot-knowledge" && process.env.CANNBOT_SKIP_KNOWLEDGE_INDEX !== "1") {
+    // The consumer builds its index inside the checkout. Keep its files private
+    // and let Git share only immutable objects with the project cache.
+    const temporary = join(dependencyRoot, `.knowledge-${process.pid}-${Date.now()}`);
+    if (!tryRun("git", ["clone", "--local", "--quiet", "--", revision, temporary], dependencyRoot)) return false;
+    if (isSymbolicLink(live)) unlinkSync(live);
+    renameSync(temporary, live);
+    return true;
+  }
+  const link = join(dependencyRoot, `.${dependency.name}.${process.pid}.link`);
+  if (isSymbolicLink(link)) unlinkSync(link);
+  symlinkSync(dependencyLinkTarget(dependencyRoot, revision), link, process.platform === "win32" ? "junction" : "dir");
+  try {
+    renameSync(link, live);
+  } catch {
+    if (isSymbolicLink(live)) unlinkSync(live);
+    renameSync(link, live);
+  }
+  return true;
+}
+
+function sharedRevision(dependency, directory, expected) {
+  if (!existsSync(join(directory, ".git")) || isSymbolicLink(directory)) return false;
+  const origin = gitOutput(directory, ["config", "--get", "remote.origin.url"]);
+  // A configured cleaner rewrites tracked Markdown before publication.
+  const paths = dependency.cleanMarkdownWithSkill ? [".", ":(exclude,icase)*.md"] : ["."];
+  return origin && repositoryIdentity(origin) === repositoryIdentity(dependency.repository)
+    && gitCommit(directory) === expected
+    && gitOutput(directory, ["--no-optional-locks", "status", "--porcelain", "--untracked-files=no", "--", ...paths]) === "";
+}
+
+function makeReadOnly(root) {
+  for (const file of readdirSync(root, { withFileTypes: true })) {
+    if (file.name === ".git" || file.isSymbolicLink()) continue;
+    const path = join(root, file.name);
+    if (file.isDirectory()) makeReadOnly(path);
+    else if (file.isFile()) chmodSync(path, lstatSync(path).mode & 0o555);
+  }
+}
+
 // Shared dependencies keep one immutable checkout per revision next to the
 // installed dependency; the dependency path links to the revision checkout so
 // a running workflow keeps the revision it was prepared with.
-function prepareSharedDependency(dependency, dependencyRoot, skills, target, pendingCleaners = null) {
+function prepareSharedDependency(dependency, dependencyRoot, skills, target, pendingCleaners = null, projectRoot = null) {
   const live = join(dependencyRoot, dependency.name);
-  const sharedRoot = join(dependencyRoot, ".shared", dependency.name);
+  let sharedRoot = join(dependencyRoot, ".shared", dependency.name);
+  if (dependency.name === "cannbot-knowledge" && pathExists(live) && !isSymbolicLink(live)) {
+    // A failed consumer may have left an unindexed checkout with local work.
+    return existsSync(join(live, ".git"));
+  }
+  if (projectRoot) {
+    validateInstallName(dependency.name, "dependency");
+    // Never promote a user checkout (possibly dirty) into a project cache.
+    if (pathExists(live) && !isSymbolicLink(live)) {
+      console.warn(`cannbot: preserving existing task-local checkout at ${live}`);
+      return existsSync(join(live, ".git"));
+    }
+    const key = createHash("sha256").update(repositoryIdentity(dependency.repository)).digest("hex").slice(0, 16);
+    sharedRoot = dependencyExposePath(projectRoot,
+      join(".cannbot", "dependencies", "ops-perf-optimize", ".shared", dependency.name, key), "CANNBOT_PROJECT_ROOT");
+    if (isSymbolicLink(sharedRoot)) fail(`project cache cannot be a symlink: ${sharedRoot}`);
+    const ref = dependency.ref ? `refs/heads/${dependency.ref}` : "HEAD";
+    const remote = gitOutput(target, ["ls-remote", "--", dependency.repository, ref]);
+    const sha = remote?.split("\n").find((line) => line.endsWith(`\t${ref}`))?.split("\t")[0];
+    if (sha && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha)) {
+      const revision = join(sharedRoot, "rev-" + sha);
+      if (sharedRevision(dependency, revision, sha)) {
+        return activateRevision(dependency, dependencyRoot, revision);
+      }
+    }
+  }
   mkdirSync(sharedRoot, { recursive: true });
   if (pathExists(live) && !isSymbolicLink(live)) {
     // Pin the existing checkout as a revision instead of downloading it again.
@@ -801,18 +872,18 @@ function prepareSharedDependency(dependency, dependencyRoot, skills, target, pen
   args.push(dependency.repository, temporary);
   if (!tryRun("git", args, target)) {
     rmSync(temporary, { recursive: true, force: true });
-    return isSymbolicLink(live) && existsSync(join(live, ".git"));
+    return !projectRoot && isSymbolicLink(live) && existsSync(join(live, ".git"));
   }
-  const head = spawnSync("git", ["-C", temporary, "rev-parse", "--short=12", "HEAD"], { encoding: "utf8" });
-  const sha = head.status === 0 ? head.stdout.trim() : "";
+  const sha = projectRoot ? gitCommit(temporary) : gitOutput(temporary, ["rev-parse", "--short=12", "HEAD"]);
   if (!sha) {
     rmSync(temporary, { recursive: true, force: true });
     console.warn(`cannbot: ${dependency.name} clone has no revision; shared setup skipped`);
-    return isSymbolicLink(live) && existsSync(join(live, ".git"));
+    return !projectRoot && isSymbolicLink(live) && existsSync(join(live, ".git"));
   }
   const revision = join(sharedRoot, "rev-" + sha);
   if (pathExists(revision)) {
     rmSync(temporary, { recursive: true, force: true });
+    if (projectRoot && !sharedRevision(dependency, revision, sha)) fail(`inconsistent shared revision: ${revision}`);
   } else {
     if (dependency.recursive) {
       const updated = tryRun("git", ["-C", temporary, "submodule", "update", "--init", "--recursive", "--depth", "1"], target);
@@ -821,21 +892,31 @@ function prepareSharedDependency(dependency, dependencyRoot, skills, target, pen
     if (skills) {
       runMarkdownCleaner(dependency, skills, temporary, target);
     }
-    renameSync(temporary, revision);
-    if (!skills && dependency.cleanMarkdownWithSkill && pendingCleaners) {
-      pendingCleaners.push({ dependency, destination: revision });
+    if (!projectRoot) {
+      renameSync(temporary, revision);
+      if (!skills && dependency.cleanMarkdownWithSkill && pendingCleaners) {
+        pendingCleaners.push({ dependency, destination: revision });
+      }
+      return activateRevision(dependency, dependencyRoot, revision);
     }
+    const publish = () => {
+      makeReadOnly(temporary);
+      try {
+        renameSync(temporary, revision);
+      } catch (error) {
+        // A concurrent task may have published the same immutable commit first.
+        if (!sharedRevision(dependency, revision, sha)) throw error;
+        rmSync(temporary, { recursive: true, force: true });
+      }
+      return activateRevision(dependency, dependencyRoot, revision);
+    };
+    if (!skills && dependency.cleanMarkdownWithSkill && pendingCleaners) {
+      pendingCleaners.push({ dependency, destination: temporary, publish });
+      return activateRevision(dependency, dependencyRoot, temporary);
+    }
+    return publish();
   }
-  const link = join(dependencyRoot, `.${dependency.name}.link`);
-  rmSync(link, { force: true });
-  symlinkSync(dependencyLinkTarget(dependencyRoot, revision), link, process.platform === "win32" ? "junction" : "dir");
-  try {
-    renameSync(link, live);
-  } catch {
-    rmSync(live, { force: true });
-    renameSync(link, live);
-  }
-  return true;
+  return activateRevision(dependency, dependencyRoot, revision);
 }
 
 function installedKnowledgeSelection(target) {
@@ -877,6 +958,15 @@ function provisionDependencies(pluginDir, plugin, target, skills) {
   }
 
   const dependencyRoot = join(target, ".cannbot", "dependencies", plugin.name);
+  const project = plugin.name === "ops-perf-optimize" && process.env.CANNBOT_PROJECT_ROOT;
+  const projectRoot = project ? realpathSync(project) : null;
+  let parent = resolve(target);
+  while (!pathExists(parent)) parent = dirname(parent);
+  if (projectRoot && !isWithin(projectRoot, realpathSync(parent))) {
+    fail("CANNBOT_PROJECT_ROOT must contain the installation target");
+  }
+  mkdirSync(target, { recursive: true });
+  dependencyExposePath(target, join(".cannbot", "dependencies", plugin.name, "checkout"), definitionPath);
   mkdirSync(dependencyRoot, { recursive: true });
   const installed = [];
   const pendingCleaners = [];
@@ -901,6 +991,16 @@ function provisionDependencies(pluginDir, plugin, target, skills) {
     const exposedPath = dependency.expose
       ? dependencyExposePath(target, dependency.expose, definitionPath)
       : null;
+    if (selection && realpathSync(selection.root).split(sep).includes(".shared")) {
+      const live = join(dependencyRoot, dependency.name);
+      if (pathExists(live) && !isSymbolicLink(live)) fail("cannot replace existing knowledge checkout");
+      if (process.env.CANNBOT_SKIP_KNOWLEDGE_INDEX !== "1") {
+        if (!activateRevision(dependency, dependencyRoot, realpathSync(selection.root))) {
+          fail("cannot prepare private knowledge checkout");
+        }
+        selection.root = live;
+      }
+    }
     const destination = selection?.root ?? join(dependencyRoot, dependency.name);
     const linked = isSymbolicLink(destination);
     const shared = dependency.shared === true;
@@ -909,7 +1009,7 @@ function provisionDependencies(pluginDir, plugin, target, skills) {
       // Reuse the user's checkout without fetching or replacing it.
       available = true;
     } else if (shared) {
-      available = prepareSharedDependency(dependency, dependencyRoot, skills, target, pendingCleaners);
+      available = prepareSharedDependency(dependency, dependencyRoot, skills, target, pendingCleaners, projectRoot);
     } else if (linked) {
       // A link prepared by another plugin or by a shared revision owns the
       // checkout; updating it in place would change an already frozen run.
@@ -971,6 +1071,7 @@ function provisionDependencies(pluginDir, plugin, target, skills) {
 function applyDependencyCleaners(pending, skills, target) {
   for (const entry of pending ?? []) {
     runMarkdownCleaner(entry.dependency, skills, entry.destination, target);
+    entry.publish?.();
   }
 }
 
@@ -1104,10 +1205,38 @@ function loadCodexMarketplace() {
 }
 
 function installCodexPlugin(plugin, skills, target, skillInstallMode, context) {
-  const { userHome, marketplacePath, marketplace } = context;
+  // Distinct project targets still publish into one user marketplace.
+  const lock = join(dirname(context.marketplacePath), ".cannbot-install.lock");
+  mkdirSync(dirname(lock), { recursive: true });
+  const deadline = Date.now() + 60000;
+  const wait = new Int32Array(new SharedArrayBuffer(4));
+  for (;;) {
+    try {
+      mkdirSync(lock);
+      break;
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+      if (Date.now() >= deadline) fail(`Codex marketplace remains locked: ${lock}`);
+      Atomics.wait(wait, 0, 0, 50);
+    }
+  }
+  const unlock = () => rmdirSync(lock);
+  process.once("exit", unlock);
+  try {
+    // Read after acquisition so another plugin's registration is preserved.
+    return publishCodexPlugin(plugin, skills, target, skillInstallMode);
+  } finally {
+    process.off("exit", unlock);
+    unlock();
+  }
+}
+
+function publishCodexPlugin(plugin, skills, target, skillInstallMode) {
+  const { userHome, marketplacePath, marketplace } = loadCodexMarketplace();
   const pluginRoot = join(userHome, "plugins", plugin.name);
   const pluginSkills = join(pluginRoot, "skills");
-  rmSync(pluginRoot, { recursive: true, force: true });
+  if (isSymbolicLink(pluginRoot)) unlinkSync(pluginRoot);
+  else rmSync(pluginRoot, { recursive: true, force: true });
   mkdirSync(pluginSkills, { recursive: true });
   for (const skill of skills) {
     installSkill(skill.source, join(pluginSkills, skill.name), skillInstallMode);

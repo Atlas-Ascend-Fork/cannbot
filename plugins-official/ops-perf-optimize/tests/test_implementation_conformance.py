@@ -19,6 +19,9 @@ from pathlib import Path
 
 import pytest
 
+from test_git_validator_clis import fixture_pair, fixture_args, commit_fixture
+from git_tree import GitTree
+
 
 SCRIPT = (
     Path(__file__).resolve().parents[1]
@@ -28,7 +31,9 @@ SCRIPT = (
     / "validate_implementation_conformance.py"
 )
 sys.path.insert(0, str(SCRIPT.parent))
-SPEC = importlib.util.spec_from_file_location("validate_implementation_conformance", SCRIPT)
+SPEC = importlib.util.spec_from_file_location(
+    "validate_implementation_conformance", SCRIPT
+)
 assert SPEC and SPEC.loader
 CONFORMANCE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(CONFORMANCE)
@@ -47,8 +52,14 @@ def contract() -> dict:
         },
         "expectations": {"vf": True, "casttrait": True},
         "required_features": [
-            {"id": "reg_vf_hot_path", "description": "Keep the hot reduction in Reg VF"},
-            {"id": "casttrait_fp16_bf16", "description": "Widen and narrow with CastTrait"},
+            {
+                "id": "reg_vf_hot_path",
+                "description": "Keep the hot reduction in Reg VF",
+            },
+            {
+                "id": "casttrait_fp16_bf16",
+                "description": "Widen and narrow with CastTrait",
+            },
         ],
     }
 
@@ -59,6 +70,11 @@ def make_candidate(tmp_path: Path) -> Path:
     (candidate / "kernel.cpp").write_text("line1\nline2\n", encoding="utf-8")
     (candidate / "compile.json").write_text("{}\n", encoding="utf-8")
     return candidate
+
+
+def candidate_tree(tmp_path: Path) -> GitTree:
+    path = make_candidate(tmp_path)
+    return GitTree(path, commit_fixture(path))
 
 
 def complete_result() -> dict:
@@ -81,20 +97,25 @@ def complete_result() -> dict:
 
 
 def test_exact_complete_result_passes(tmp_path: Path) -> None:
-    candidate = make_candidate(tmp_path)
-    malformed, report = CONFORMANCE.validate_result(contract(), complete_result(), candidate)
+    candidate = candidate_tree(tmp_path)
+    malformed, report = CONFORMANCE.validate_result(
+        contract(), complete_result(), candidate
+    )
     assert not malformed
     assert report["decision"] == "pass"
     assert not report["conformance_failures"]
 
 
-@pytest.mark.parametrize("identifier", [
-    "l1-slots-and-single-M-dispatch",
-    "whole-K1-ND2NZ-batches",
-    "K0-subviews-and-MMAD-order",
-])
+@pytest.mark.parametrize(
+    "identifier",
+    [
+        "l1-slots-and-single-M-dispatch",
+        "whole-K1-ND2NZ-batches",
+        "K0-subviews-and-MMAD-order",
+    ],
+)
 def test_feature_id_spelling_preserves_exact_evidence_binding(tmp_path, identifier):
-    candidate = make_candidate(tmp_path)
+    candidate = candidate_tree(tmp_path)
     value, result = contract(), complete_result()
     previous = value["required_features"][0]["id"]
     value["required_features"][0]["id"] = identifier
@@ -125,31 +146,43 @@ def test_duplicate_feature_ids_are_rejected():
 
 
 def test_partial_implementation_cannot_be_called_complete(tmp_path: Path) -> None:
-    candidate = make_candidate(tmp_path)
+    candidate = candidate_tree(tmp_path)
     result = complete_result()
     result["implementation_status"] = "partial"
     result["features"]["casttrait_fp16_bf16"]["status"] = "not_implemented"
     malformed, report = CONFORMANCE.validate_result(contract(), result, candidate)
     assert not malformed
     assert report["decision"] == "fail"
-    assert "required feature casttrait_fp16_bf16 is not_implemented" in report["conformance_failures"]
-    assert "implementation_status is partial, not complete" in report["conformance_failures"]
+    assert (
+        "required feature casttrait_fp16_bf16 is not_implemented"
+        in report["conformance_failures"]
+    )
+    assert (
+        "implementation_status is partial, not complete"
+        in report["conformance_failures"]
+    )
 
 
 def test_substitution_is_rejected_even_when_features_claim_pass(tmp_path: Path) -> None:
-    candidate = make_candidate(tmp_path)
+    candidate = candidate_tree(tmp_path)
     result = complete_result()
     result["route_changed"] = True
     result["substitution_used"] = True
     malformed, report = CONFORMANCE.validate_result(contract(), result, candidate)
     assert not malformed
     assert report["decision"] == "fail"
-    assert "route_changed must be false for an exact implementation" in report["conformance_failures"]
-    assert "substitution_used must be false for an exact implementation" in report["conformance_failures"]
+    assert (
+        "route_changed must be false for an exact implementation"
+        in report["conformance_failures"]
+    )
+    assert (
+        "substitution_used must be false for an exact implementation"
+        in report["conformance_failures"]
+    )
 
 
 def test_passing_feature_requires_existing_local_evidence(tmp_path: Path) -> None:
-    candidate = make_candidate(tmp_path)
+    candidate = candidate_tree(tmp_path)
     result = complete_result()
     result["features"]["reg_vf_hot_path"]["evidence_files"] = ["missing.json"]
     malformed, report = CONFORMANCE.validate_result(contract(), result, candidate)
@@ -205,7 +238,9 @@ def test_contract_requires_target_soc_and_safety_invariants() -> None:
     except CONFORMANCE.ContractError as error:
         assert "exactly public_contract and non_target_socs" in str(error)
     else:
-        raise AssertionError("contract safety schema must reject stale or unknown policy fields")
+        raise AssertionError(
+            "contract safety schema must reject stale or unknown policy fields"
+        )
 
 
 def test_contract_target_soc_must_match_run_manifest() -> None:
@@ -215,10 +250,14 @@ def test_contract_target_soc_must_match_run_manifest() -> None:
     except CONFORMANCE.ContractError as error:
         assert "RUN_MANIFEST" in str(error)
     else:
-        raise AssertionError("implementation contract cannot broaden or switch target SoCs")
+        raise AssertionError(
+            "implementation contract cannot broaden or switch target SoCs"
+        )
 
 
-def test_candidate_safety_rejects_public_api_dtype_or_constraint_changes(tmp_path: Path) -> None:
+def test_candidate_safety_rejects_public_api_dtype_or_constraint_changes(
+    tmp_path: Path,
+) -> None:
     baseline = tmp_path / "baseline"
     candidate = tmp_path / "candidate"
     relative = Path("op_host/op_api/aclnn_test_op.cpp")
@@ -227,13 +266,15 @@ def test_candidate_safety_rejects_public_api_dtype_or_constraint_changes(tmp_pat
         path.parent.mkdir(parents=True)
         path.write_text(f"static auto supported = {{{dtype}}};\n", encoding="utf-8")
 
-    safety = CONFORMANCE.validate_candidate_safety(baseline, candidate)
+    safety = CONFORMANCE.validate_candidate_safety(*fixture_pair(baseline, candidate))
     assert safety["decision"] == "fail"
     assert safety["changed_public_contract_files"] == [relative.as_posix()]
     assert "public interface/constraint/dtype contract changed" in safety["failures"][0]
 
 
-def test_candidate_safety_ignores_baseline_build_out_staging_artifacts(tmp_path: Path) -> None:
+def test_candidate_safety_ignores_baseline_build_out_staging_artifacts(
+    tmp_path: Path,
+) -> None:
     baseline = tmp_path / "baseline"
     candidate = tmp_path / "candidate"
     for root in (baseline, candidate):
@@ -249,28 +290,34 @@ def test_candidate_safety_ignores_baseline_build_out_staging_artifacts(tmp_path:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("generated build artifact\n", encoding="utf-8")
 
-    safety = CONFORMANCE.validate_candidate_safety(baseline, candidate)
+    safety = CONFORMANCE.validate_candidate_safety(*fixture_pair(baseline, candidate))
     assert safety["decision"] == "pass", safety["failures"]
     assert safety["changed_public_contract_files"] == []
 
 
-def test_cli_enforces_frozen_isolation_even_when_scheme_claims_complete(tmp_path: Path) -> None:
-    from validate_source_isolation import snapshot
-
+def test_cli_enforces_frozen_isolation_even_when_scheme_claims_complete(
+    tmp_path: Path,
+) -> None:
     candidate = make_candidate(tmp_path)
     baseline = tmp_path / "baseline"
     shutil.copytree(candidate, baseline)
-    (candidate / "kernel.cpp").write_text("changed shared implementation\nline2\n", encoding="utf-8")
+    (candidate / "kernel.cpp").write_text(
+        "changed shared implementation\nline2\n", encoding="utf-8"
+    )
+    base, changed = fixture_pair(baseline, candidate)
     inputs = {
         "contract": contract(),
         "result": complete_result(),
         "manifest": {"configuration": {"target_socs": ["Ascend950"]}},
         "isolation-scope": {
-            "schema_version": 1, "target_socs": ["Ascend950"],
-            "baseline_files": snapshot(baseline), "editable_ranges": {}, "new_files": {},
+            "schema_version": 2,
+            "target_socs": ["Ascend950"],
+            "baseline_commit": base.commit,
+            "editable_ranges": {},
+            "new_files": {},
         },
     }
-    command = [sys.executable, str(SCRIPT), "--baseline", str(baseline), "--candidate", str(candidate)]
+    command = [sys.executable, str(SCRIPT), *fixture_args(base, changed)]
     for name, value in inputs.items():
         path = tmp_path / f"{name}.json"
         path.write_text(json.dumps(value), encoding="utf-8")
@@ -283,38 +330,51 @@ def test_cli_enforces_frozen_isolation_even_when_scheme_claims_complete(tmp_path
     assert gate["decision"] == "fail"
     assert gate["candidate_safety"]["decision"] == "pass"
     assert gate["source_isolation"]["decision"] == "fail"
-    assert any("outside frozen scope" in error for error in gate["conformance_failures"])
-    shutil.copy2(baseline / "kernel.cpp", candidate / "kernel.cpp")
+    assert any(
+        "outside frozen scope" in error for error in gate["conformance_failures"]
+    )
+    command[command.index("--candidate-rev") + 1] = base.commit
     result = subprocess.run(command, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     assert json.loads(out.read_text())["source_isolation"]["decision"] == "pass"
 
 
 def saved_gate(tmp_path):
-    from validate_source_isolation import snapshot
-
     candidate = make_candidate(tmp_path)
     baseline = tmp_path / "baseline"
     shutil.copytree(candidate, baseline)
     (candidate / "kernel.cpp").write_text("optimized\nline2\n")
+    base, changed = fixture_pair(baseline, candidate)
     inputs = {
-        "contract": contract(), "result": complete_result(),
+        "contract": contract(),
+        "result": complete_result(),
         "manifest": {"configuration": {"target_socs": ["Ascend950"]}},
         "isolation-scope": {
-            "schema_version": 1, "target_socs": ["Ascend950"],
-            "baseline_files": snapshot(baseline), "new_files": {},
-            "editable_ranges": {"kernel.cpp": [
-                {"start": 1, "end": 2, "kind": "target_private", "reason": "test change"},
-            ]},
+            "schema_version": 2,
+            "target_socs": ["Ascend950"],
+            "baseline_commit": base.commit,
+            "new_files": {},
+            "editable_ranges": {
+                "kernel.cpp": [
+                    {
+                        "start": 1,
+                        "end": 2,
+                        "kind": "target_private",
+                        "reason": "test change",
+                    },
+                ]
+            },
         },
     }
-    command = [sys.executable, str(SCRIPT), "--baseline", str(baseline), "--candidate", str(candidate)]
+    command = [sys.executable, str(SCRIPT), *fixture_args(base, changed)]
     for name, value in inputs.items():
         path = tmp_path / f"{name}.json"
         path.write_text(json.dumps(value))
         command.extend([f"--{name}", str(path)])
     gate = tmp_path / "gate.json"
-    result = subprocess.run(command + ["--out", str(gate)], capture_output=True, text=True)
+    result = subprocess.run(
+        command + ["--out", str(gate)], capture_output=True, text=True
+    )
     assert result.returncode == 0, result.stderr
     return command, gate
 
@@ -323,46 +383,48 @@ def test_verify_existing_is_read_only_and_ignores_unrelated_logs(tmp_path):
     command, gate = saved_gate(tmp_path)
     before = gate.read_bytes()
     (tmp_path / "candidate" / "debug.log").write_text("unrelated log\n")
-    result = subprocess.run(command + ["--verify-existing", str(gate)], capture_output=True, text=True)
+    result = subprocess.run(
+        command + ["--verify-existing", str(gate)], capture_output=True, text=True
+    )
     assert result.returncode == 0, result.stdout + result.stderr
     assert gate.read_bytes() == before
 
 
-@pytest.mark.parametrize("changed", [
-    "candidate/kernel.cpp", "candidate/compile.json", "contract.json",
-    "result.json", "manifest.json", "isolation-scope.json", "baseline/kernel.cpp",
-])
-def test_verify_existing_rejects_changed_identity_without_overwriting_gate(tmp_path, changed):
+@pytest.mark.parametrize(
+    "changed",
+    [
+        "feature-evidence/compile.json",
+        "contract.json",
+        "result.json",
+        "manifest.json",
+        "isolation-scope.json",
+    ],
+)
+def test_verify_existing_rejects_changed_identity_without_overwriting_gate(
+    tmp_path, changed
+):
     command, gate = saved_gate(tmp_path)
     path = tmp_path / changed
-    if path.suffix == ".cpp":
-        path.write_text("new source\nline2\n")
-    else:
-        value = json.loads(path.read_text())
-        value["revision"] = "changed"
-        path.write_text(json.dumps(value))
+    value = json.loads(path.read_text())
+    value["revision"] = "changed"
+    path.write_text(json.dumps(value))
     before = gate.read_bytes()
-    result = subprocess.run(command + ["--verify-existing", str(gate)], capture_output=True, text=True)
+    result = subprocess.run(
+        command + ["--verify-existing", str(gate)], capture_output=True, text=True
+    )
     assert result.returncode != 0
     assert gate.read_bytes() == before
 
 
-def test_copied_gate_does_not_validate_for_identical_source_in_another_candidate(tmp_path):
+def test_copied_gate_does_not_validate_for_identical_source_in_another_candidate(
+    tmp_path,
+):
     command, gate = saved_gate(tmp_path)
-    copy = tmp_path / "another-candidate"
-    shutil.copytree(tmp_path / "candidate", copy)
-    command[command.index("--candidate") + 1] = str(copy)
-    result = subprocess.run(command + ["--verify-existing", str(gate)], capture_output=True, text=True)
+    copy = tmp_path / "another-repo"
+    shutil.copytree(tmp_path / "fixture-repo", copy)
+    command[command.index("--git-repo") + 1] = str(copy)
+    result = subprocess.run(
+        command + ["--verify-existing", str(gate)], capture_output=True, text=True
+    )
     assert result.returncode == 1
     assert json.loads(result.stdout)["reason"] == "stale_or_misattributed_gate"
-
-
-def test_legacy_gate_requires_revalidation_of_existing_evidence(tmp_path):
-    command, gate = saved_gate(tmp_path)
-    value = json.loads(gate.read_text())
-    del value["evidence_identity"]
-    gate.write_text(json.dumps(value))
-    result = subprocess.run(command + ["--verify-existing", str(gate)], capture_output=True, text=True)
-    assert result.returncode == 1
-    result = subprocess.run(command + ["--out", str(gate)], capture_output=True, text=True)
-    assert result.returncode == 0

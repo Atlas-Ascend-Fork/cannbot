@@ -120,6 +120,9 @@ def test_resume_and_expand_without_recollecting_inventory(tmp_path, monkeypatch)
         analysis_blocks=lambda log: [],
     )
     monkeypatch.setattr(init.subprocess, "run", launch)
+    from contextlib import nullcontext
+
+    monkeypatch.setattr(init.device_lease, "lease", lambda *args: nullcontext())
     monkeypatch.setattr(init.device_context, "probe", lambda *a: {"physical_device": 4})
     root = tmp_path / "result"
     ctx = dict(
@@ -199,3 +202,87 @@ def test_import_only_repaired_stage(tmp_path):
 )
 def test_kernel_type_aliases(raw, family):
     assert init.kernel_family(raw) == family
+
+
+@pytest.mark.parametrize("targets", [1, 2])
+def test_task_inventory_one_scan_then_offline_role_review(
+    tmp_path, monkeypatch, targets
+):
+    from contextlib import nullcontext
+    from report_common import operation
+
+    calls = []
+    root = tmp_path / "inventory"
+
+    def launch(cmd, cwd, stdout, stderr):
+        raw = Path(cmd[1])
+        raw.mkdir()
+        (raw / "task_time.csv").write_text("recorded")
+        calls.append(cmd)
+        return SimpleNamespace(returncode=0)
+
+    def inventory(raw, device):
+        return [
+            dict(task(name, i), source=str(raw / "task_time.csv"))
+            for i, name in enumerate(["setup", "hot", "hot"], start=2)
+        ]
+
+    def backend(q):
+        assert q == {"provider": "msprof"}
+        return SimpleNamespace(
+            tools=SimpleNamespace(
+                find_tool=lambda: "prof",
+                launch_inventory=inventory,
+                build_command=lambda tool, runner, raw: [tool, str(raw)],
+            )
+        )
+
+    monkeypatch.setattr(init.subprocess, "run", launch)
+    monkeypatch.setattr(
+        init.device_context, "probe", lambda *args: {"physical_device": 4}
+    )
+    monkeypatch.setattr(init.device_lease, "lease", lambda *a: nullcontext())
+    ctx = dict(
+        cwd=str(tmp_path), case_id="rep", application_device=0, runner=["/bin/true"]
+    )
+    with operation() as timing:
+        doc = init.initialize(ctx, root, backend, inventory_only=True)
+    assert not doc["reviewed"] and doc["measurement"] is None
+    assert timing["capture_count"] == 1 and not doc["performance_eligible"]
+    rows = doc["kernel_alignment"]
+    for i, row in enumerate(rows):
+        row.update(
+            scope=("target" if 1 <= i <= targets else "setup"),
+            basis="identified in runner",
+        )
+    review = tmp_path / "roles.json"
+    init.save(review, {"kernel_alignment": list(reversed(rows))})
+    monkeypatch.setattr(
+        init.device_context, "probe", lambda *a: pytest.fail("offline device probe")
+    )
+    with operation() as costs:
+        result = init.initialize(ctx, root, backend, review, inventory_only=True)
+    assert result["reviewed"] and result["target_count"] == targets
+    assert result["target_layout"] == (
+        "one_of_many" if targets == 1 else "multi_kernel"
+    )
+    assert result["measurement"] == (
+        "kernel_timing" if targets == 1 else "invocation_timing"
+    )
+    assert [r["msprof"]["line"] for r in result["kernel_alignment"]] == [2, 3, 4]
+    assert (
+        len(calls) == 1 and costs["reused_count"] == 1 and costs["capture_count"] == 0
+    )
+    assert costs["tool_elapsed_seconds"] == 0
+    (root / "msprof/raw/task_time.csv").write_text("changed")
+    with pytest.raises(ValueError):
+        init.initialize(ctx, root, backend, inventory_only=True)
+
+
+def test_unique_mix_alias_does_not_swallow_exact_match():
+    mixed = task("foo", 2, "KERNEL_MIX_AIV")
+    detail = dict(record("foo_mix_aiv", "foo.csv"), op_type="vector")
+    assert init.align([mixed], [detail], [])[0]["msopprof"]["name"] == "foo_mix_aiv"
+    assert init.align([task("foo", 2)], [detail], [])[0]["msopprof"] is None
+    a, b = init.align([mixed, task("foo_mix_aiv", 3)], [detail], [])
+    assert a["msopprof"] is None and b["msopprof"]["name"] == "foo_mix_aiv"

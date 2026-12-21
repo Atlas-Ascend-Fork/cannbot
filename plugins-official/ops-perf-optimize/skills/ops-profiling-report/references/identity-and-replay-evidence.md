@@ -1,6 +1,5 @@
 # 设备身份与失败重放证据
 
-本契约用于身份取证及失败诊断，不改变原输出判据，也不授权恢复已暂停的精度诊断。2026-10-13 的案例来源是用户提供的 `objcopy-drift-audit/audit.json`、`baseline8/REPORT_signal11.md` 和 `combined-simulation/{combined-simulation-result.json,precision-pause.json}`；数字仅描述这些 case 与版本。
 
 ## 只读 ELF 身份
 
@@ -22,7 +21,7 @@ host `.dynsym` 与 embedded device `.symtab` 分别取证。host `nm -D` 未找�
 
 先保存板上已捕获的 concrete 入口、TensorSpec、tiling、block/核配额、原 owning storage、物理布局、storage_offset、stride 和 alias groups；设备上恢复 owning storage 后重建 view，再调用该 concrete 入口。本次正常板卡是 Ascend950PR_957b，模型是 Ascend950PR_9589/v100。重走 public guard 可能选 fallback，不能伪造型号绕 guard，也不能把 fallback 图标成候选图。调用前核验正常/模型生成 ASC、device payload 与 inner `.text`；built/live SHA 分别核验并记录 whole DSO 差异。
 
-原 [NZ、别名与 tiling 示例](ascend950-dsl-simulation.md#2-上板保存单次重放) 保持其限定范围；没有任意 tensor 的通用设备还原器。CPU clone 只用于已经成功拷回的观测保存，不能将设备输入/输出 clone 成新 buffer 来掩盖 alias 差异。
+原 [NZ、别名与 tiling 示例](ascend950-dsl-simulation.md#上板保存单次重放) 保持其限定范围；没有任意 tensor 的通用设备还原器。CPU clone 只用于已经成功拷回的观测保存，不能将设备输入/输出 clone 成新 buffer 来掩盖 alias 差异。
 
 先保留实际输入、输出、阶段状态及原 D2H/同步返回码，再执行原 verifier：
 
@@ -54,13 +53,3 @@ CPU 离线测试可在启动进程前设置 `TORCH_DEVICE_BACKEND_AUTOLOAD=0`，
 | visualization | 图可读、标签真实、离线链接可达 |
 
 每阶段状态为 `PASS/FAIL/blocked/notrun/unknown`。非零 RC 必为该阶段 FAIL；RC0 不能补齐缺失的输出或目标门禁。八阶段显式 PASS 才汇总 PASS。DB 的 callback `start_only/end_only/start_overwrites/end_overwrites` 保存原值，不能因为 `status=ok` 删除这些计数，也不能无因果证据将其归因于 SIGSEGV。
-
-## CANN 9.2.0 / DSL 0.7.0 的局部 workaround
-
-RangePop 过滤只适用于已核对导出 `__cannbot_invoke_profile_v1`、普通 `__cannbot_invoke_v9` 及缺可选导出 fallback 的版本/错误。现有[进程内过滤示例](ascend950-dsl-simulation.md#aclprofrangepop-failed-with-status--1)不修改设备代码，但跳过 host profiling callback；正常 generated ASC 与设备 payload/`.text` 的等价证据需另存。不能注入到未核验的其它版本或正式计时入口。
-
-signal11 报告中，已加载的 `libcannsim_helper.so` SHA 为 `656a2c872bb5e93a287588260cfa9e53813b7fab51e7ea94b16211265bbb1d0d`。仅该二进制的导出/机器码和实际 loaded maps 证明 `cannsim_helper_end_launch` 是零参数 void，经 `ctypes.CDLL(None)` 查已 LD_PRELOAD 的实例，并核验实际函数来源；不得额外加载一个 helper、将 void 返回寄存器当 status 或假定所有版本有同一 ABI。本次验收后显式提交救出了 DB，不是长期公开 API，也不是自动执行的通用 helper。本 Skill 不提供未经核验的注入代码。
-
-过滤 RangePop 和显式 end_launch 均未消除 SIG11。日志只将崩溃定界在末尾完成标记之后、正常退出之前；没有 native 栈，根因仍 unknown。Epilogue03/Prologue01 输出通过、完整 DB 通过，但 USER_APP=-11、record RC1，属于失败退出的诊断证据。
-
-综合 model03 没有 SIG11，84 核 END、2231/2231 静态 PC 匹配及 report/图通过，但 MM2 输出 FAIL。只交付带 FAIL 的诊断图，不能作为候选精度通过；原用户暂停记录和恢复点保持不变。外层 index 警告的 [results/core 路径与自建离线 index](ascend950-dsl-simulation.md#报告失败与目标-db-选择) 是索引绕行，不是 npusim 上游修复，也无需重跑 kernel。

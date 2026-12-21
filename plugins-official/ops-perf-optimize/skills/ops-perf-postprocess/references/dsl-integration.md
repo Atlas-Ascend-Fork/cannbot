@@ -1,6 +1,6 @@
 # DSL 后处理
 
-按 [DSL 共享验证与领域边界](../../ops-perf-acceptance-criteria/references/cannbot-dsl.md) 执行本阶段，交付与 AscendC 同构：按 [merge-protocol.md](merge-protocol.md) 把工作分支（final 标签）合并回原工程目标分支，fast-forward 等价/并发变更条件分路，不再逐文件移植。消费终选与全集证据、契约/scope、workspace-manifest；使用独立后处理实例。
+按 [DSL 共享验证与领域边界](../../ops-perf-acceptance-criteria/references/cannbot-dsl.md) 执行本阶段，交付与 AscendC 同构：按 [merge-protocol.md](merge-protocol.md) 仅 worktree 把工作分支（final 标签）合并回原工程目标分支，fast-forward 等价/并发变更条件分路，不再逐文件移植。消费终选与全集证据、契约/scope、workspace-manifest；使用独立后处理实例。 copy 和 isolated 在登记副本验证并交付副本与补丁。
 
 保持原函数签名、输出、参数检查、shape/dtype/布局支持、stream、metadata ABI 和 JIT/AOT 部署模式。纯 Python/JIT 不新增 OPP/ACLNN 包装；原 AOT/注册输入保留既有发布与加载方式。检查并发用户改动，不覆盖未知变更（用户工作树上的脏改动归用户，git 拒绝合并时提示用户处理，不代为处置）。
 
@@ -14,7 +14,7 @@
 
 保留共享源码隔离/集成安全门禁和每 SoC postprocess-performance-<soc>.json；DSL 没有 C++ AddConfig/TilingKey 时以真实 Python 路由、元信息和编译变体取证，不能伪造 C++ 宏。最终 VERIFY_REPORT.md 写回文件/接口审阅、受影响路径、functional/performance 全集结果、最终加载身份、原目标达成状态与未覆盖项；未测路径不标 PASS。
 
-性能采集统一使用 `ops-profiling-report`，按冻结策略消费 median 样本或 confidence proof。同身份与同协议的证据按 merge-protocol 复用，实际身份改变则重新采集；多目标边界不能完整覆盖时保持 pending。
+性能采集统一使用 `ops-profiling-report`，遵循当前性能标准。同身份与同协议的证据按 merge-protocol 复用，实际身份改变则重新采集；多目标边界不能完整覆盖时保持 pending。
 
 ### 证据卫生（实板踩坑）
 

@@ -310,7 +310,7 @@ def test_target_objective_and_environment_are_reusable(tmp_path: Path) -> None:
         )
 
 
-def test_load_request_validates_target_scope_and_loads_legacy_requests(
+def test_load_request_validates_target_scope_and_rejects_missing_scope(
     tmp_path: Path,
 ) -> None:
     code = tmp_path / "code"
@@ -350,8 +350,8 @@ def test_load_request_validates_target_scope_and_loads_legacy_requests(
 
     del payload["optimization_objective"]["scope"]
     request.write_text(json.dumps(payload), encoding="utf-8")
-    legacy = load_request(request, validate_live=False)
-    assert legacy["optimization_objective"]["scope"] == "aggregate"
+    with pytest.raises(ValueError, match="target objective scope"):
+        load_request(request, validate_live=False)
 
 
 def test_fixed_rounds_rejects_target_only_fields(tmp_path: Path) -> None:
@@ -773,7 +773,7 @@ def test_custom_limits_confirmation_and_freeze(tmp_path):
         }
 
 
-def test_new_effect_policy_default_override_and_legacy_missing_field(
+def test_performance_standard_freezes_and_rejects_missing_reflux(
     tmp_path: Path,
 ) -> None:
     code = tmp_path / "code"
@@ -783,52 +783,38 @@ def test_new_effect_policy_default_override_and_legacy_missing_field(
     write_cases(cases, 2)
     request = tmp_path / "request.json"
     create_request(request, code, cases)
-    assert load(request)["performance_effect_policy"] == {
-        "id": "median_v1",
-        "version": 1,
-    }
-    run("freeze", "--request", request, "--output-dir", tmp_path / "new")
-    frozen_manifest = load(tmp_path / "new/run-manifest.json")
-    assert (
-        frozen_manifest["configuration"]["performance_effect_policy"]["id"]
-        == "median_v1"
-    )
+    assert load(request)["performance_standard"]["mode"] == "strict"
+    override = {"mode": "tolerant", "tolerance": "preset"}
     create_request(
-        request,
-        code,
-        cases,
-        extra=("--performance-effect-policy", "confidence_effect_v1"),
+        request, code, cases, extra=("--performance-standard", json.dumps(override))
     )
-    assert load(request)["performance_effect_policy"]["id"] == "confidence_effect_v1"
     run("freeze", "--request", request, "--output-dir", tmp_path / "explicit")
-    assert (
-        load(tmp_path / "explicit/run-manifest.json")["configuration"][
-            "performance_effect_policy"
-        ]["id"]
-        == "confidence_effect_v1"
-    )
-    legacy = load(request)
-    legacy.pop("performance_effect_policy")
-    request.write_text(json.dumps(legacy))
-    run("freeze", "--request", request, "--output-dir", tmp_path / "legacy")
-    assert (
-        "performance_effect_policy"
-        not in load(tmp_path / "legacy/run-manifest.json")["configuration"]
-    )
+    config = load(tmp_path / "explicit/run-manifest.json")["configuration"]
+    assert config["performance_standard"] == load(request)["performance_standard"]
+    assert config["performance_standard"]["tolerance"] == "preset"
+    body = load(request)
+    del body["experience_policy"]
+    request.write_text(json.dumps(body))
+    with pytest.raises(ValueError, match="experience_policy"):
+        load_request(request)
 
 
 def _assert_frozen_choices_cannot_change(
     started: dict, frozen: dict, *, review: bool, reflux: str, strict: bool
 ) -> None:
-    from workflow_state import validate_frozen_effect_policy
+    from workflow_state import validate_frozen_settings
 
     assert frozen["configuration"]["strict_precision_mode"] is strict
     assert started["strict_precision"]["strict_precision_mode"] is strict
-    validate_frozen_effect_policy(started, frozen)
+    validate_frozen_settings(started, frozen)
+    changed_standard = json.loads(json.dumps(frozen))
+    changed_standard["configuration"]["performance_standard"]["warmup"] = 42
+    with pytest.raises(ValueError, match="frozen performance standard"):
+        validate_frozen_settings(started, changed_standard)
     changed_strict = json.loads(json.dumps(frozen))
     changed_strict["configuration"]["strict_precision_mode"] = not strict
     with pytest.raises(ValueError, match="strict precision settings changed"):
-        validate_frozen_effect_policy(started, changed_strict)
+        validate_frozen_settings(started, changed_strict)
     changed = json.loads(json.dumps(frozen))
     changed["configuration"]["experience_policy"] = (
         {"id": "evidence_lessons_v2", "version": 2}
@@ -836,15 +822,15 @@ def _assert_frozen_choices_cannot_change(
         else {"id": "disabled", "version": 1}
     )
     with pytest.raises(ValueError, match="knowledge reflux choice changed"):
-        validate_frozen_effect_policy(started, changed)
+        validate_frozen_settings(started, changed)
     if review:
         del frozen["configuration"]["code_review_skill"]
         with pytest.raises(ValueError, match="code review skill changed"):
-            validate_frozen_effect_policy(started, frozen)
+            validate_frozen_settings(started, frozen)
 
 
 @pytest.mark.parametrize("review", [False, True])
-@pytest.mark.parametrize("reflux", ["default", "enabled", "disabled", "legacy"])
+@pytest.mark.parametrize("reflux", ["default", "enabled", "disabled"])
 @pytest.mark.parametrize("strict", [False, True])
 def test_review_and_reflux_choices_survive_request_freeze_and_state(
     tmp_path: Path, review: bool, reflux: str, strict: bool
@@ -869,10 +855,6 @@ def test_review_and_reflux_choices_survive_request_freeze_and_state(
         else {"id": "evidence_lessons_v2", "version": 2}
     )
     assert created["summary"]["experience_policy"] == expected
-    if reflux == "legacy":
-        body = load(request)
-        del body["experience_policy"]
-        request.write_text(json.dumps(body))
     output = tmp_path / "run"
     run("freeze", "--request", request, "--output-dir", output)
     manifest = output / "run-manifest.json"
@@ -885,10 +867,7 @@ def test_review_and_reflux_choices_survive_request_freeze_and_state(
     started = load(state)
     assert created["summary"]["strict_precision_mode"] is strict
     for record in (load(request), frozen["configuration"], started):
-        if reflux == "legacy":
-            assert "experience_policy" not in record
-        else:
-            assert record["experience_policy"] == expected
+        assert record["experience_policy"] == expected
         assert ("code_review_skill" in record) == review
         if review:
             assert record["code_review_skill"] == "ascendc-code-review"
@@ -924,7 +903,8 @@ def test_freeze_rejects_a_failed_preflight_report(tmp_path: Path) -> None:
     with pytest.raises(subprocess.CalledProcessError) as failure:
         run("freeze", "--output-dir", output, "--request", request)
     assert "preflight failed with 2 failure" in failure.value.stdout
-    # A passing report (or no report at all) still freezes.
+    # A historical report beside the request does not belong to this run.
+    (request.parent / "preflight-report.json").write_text('{"fail_count": 1}')
     (baseline_dir / "preflight-report.json").write_text(
         json.dumps(
             {

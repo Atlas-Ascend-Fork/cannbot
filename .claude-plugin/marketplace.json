@@ -439,7 +439,7 @@
         "source": "git-subdir",
         "url": "https://gitcode.com/cann/cannbot-skills.git",
         "path": "ops",
-        "sha": "70e2c52e1c2abe53ccee944c46932a3413af0652"
+        "sha": "34b3934e870055ec5b6869c0b46dd4d361730a9d"
       },
       "strict": false,
       "version": "4.1.0",
@@ -477,7 +477,7 @@
         "source": "git-subdir",
         "url": "https://gitcode.com/cann/cannbot-skills.git",
         "path": "infra",
-        "sha": "70e2c52e1c2abe53ccee944c46932a3413af0652"
+        "sha": "34b3934e870055ec5b6869c0b46dd4d361730a9d"
       },
       "strict": false,
       "version": "1.0.0",
@@ -486,6 +486,23 @@
       },
       "category": "skills",
       "skills": ["./gitcode-toolkit"]
+    },
+    {
+      "name": "tool-npu-compute-skill",
+      "description": "npu-compute 的 SIMT 补充诊断工具，供 ops-perf-optimize 使用。",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://gitcode.com/cann/cannbot-skills.git",
+        "path": "tools",
+        "sha": "34b3934e870055ec5b6869c0b46dd4d361730a9d"
+      },
+      "strict": false,
+      "version": "1.0.0",
+      "author": {
+        "name": "CANNBot"
+      },
+      "category": "skills",
+      "skills": ["./tool-npu-compute"]
     },
     {
       "name": "ops-perf-optimize",
@@ -505,7 +522,8 @@
       "category": "development",
       "dependencies": [
         "ops-perf-optimize-skills",
-        "gitcode-toolkit-skill"
+        "gitcode-toolkit-skill",
+        "tool-npu-compute-skill"
       ]
     },
     {

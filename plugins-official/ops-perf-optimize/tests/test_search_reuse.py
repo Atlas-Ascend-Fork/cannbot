@@ -8,10 +8,8 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # -----------------------------------------------------------------------------------------------------------
 
-"""Regressions for shared policy and frozen proof statistics."""
+"""Regressions for search policy reuse."""
 
-import random
-import statistics
 import sys
 from pathlib import Path
 
@@ -24,7 +22,6 @@ sys.path.insert(0, str(SCRIPTS))
 # ruff: noqa: E402
 import search_policy
 from search import policy
-from performance_effect_evidence import compute_statistics, quantile
 from test_search_frontier import frontier
 
 
@@ -42,46 +39,31 @@ def test_both_policy_imports_share_git_and_csv_contracts(tmp_path):
         policy.validate_parent({"parent": {"commit": "bad", "tree": "b" * 40}}, None)
 
 
-def test_invalidated_results_do_not_change_search_history():
+def test_failed_attempts_do_not_increase_stagnation():
     event = {
         "kind": "search_result",
-        "invalidated": True,
-        "result": {"scheme_id": "s1", "outcome": "measured"},
-        "classification": "no_improvement",
+        "result": {"scheme_id": "s1", "outcome": "precision_failed"},
+        "classification": "precision_failed",
         "context": "c",
     }
     replay = policy.replay({"events": [event]})
     assert replay["stagnation"] == 0
-    assert replay["results"] == {}
+    assert replay["results"]["s1"] == event
 
 
-def test_existing_bootstrap_preserves_frozen_proof_algorithm():
-    values = [-1.1, -2.3, 0.7, -0.5, 1.2, -0.9]
-    method = {
-        "id": "python_mt19937_percentile_median_v1",
-        "statistic": "median",
-        "quantile": "linear",
-        "confidence": 0.95,
-        "draws": 1000,
-        "seed": 7,
-    }
-    rng = random.Random(7)
-    medians = sorted(
-        statistics.median(rng.choices(values, k=len(values))) for _ in range(1000)
-    )
-    result = compute_statistics(values, method)
-    assert result["paired_ci_us"] == [
-        quantile(medians, 0.025),
-        quantile(medians, 0.975),
-    ]
+def test_supplied_measurement_statistics_must_still_be_valid(tmp_path):
+    from test_search_policy import Run, write
 
-
-def test_f1_observation_gate_requires_measured():
-    assert search_policy.needs_observation_gate({"outcome": "measured"}, True)
-    assert not search_policy.needs_observation_gate(
-        {"outcome": "screened", "provisional": True}, True
-    )
-    assert not search_policy.needs_observation_gate({"outcome": "measured"}, False)
+    run = Run(tmp_path)
+    contract = run.plan(1)
+    args, _, _ = run.outcome(1, contract, values=(90, 90), selected=True)
+    path = tmp_path / "round1/selection.json"
+    selection = search_policy.load(path)
+    selection["search"]["score_distribution"] = {"samples": []}
+    write(path, selection)
+    before = run.state.read_bytes()
+    assert "score_distribution" in run.cli("mark", *args, ok=False)["error"]
+    assert run.state.read_bytes() == before
 
 
 def test_f2_observation_payload_has_explicit_mechanism_keys():

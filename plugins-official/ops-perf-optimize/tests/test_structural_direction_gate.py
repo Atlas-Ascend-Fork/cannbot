@@ -14,7 +14,6 @@ import csv
 import json
 import subprocess
 import sys
-import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -68,19 +67,11 @@ def _prepared_run(tmp_path: Path, *, with_reference: bool = False) -> Path:
     return out
 
 
-def test_structural_gate_blocks_unresolved_and_allows_after_resolution(tmp_path: Path) -> None:
+def test_unresolved_direction_does_not_block_completion(tmp_path: Path) -> None:
     out = _prepared_run(tmp_path, with_reference=True)
     st = out / "workflow-state.json"
     _run(STATE, "structural-direction", "--state", st, "--id", "whole-op-fusion",
          "--status", "blocked_by_scope", "--round", "1")
-    # success/completed must be rejected while a direction is blocked_by_scope
-    rejected = _run(STATE, "finish", "--state", st, "--status", "success",
-                    "--reason-code", "completed", "--message", "x", check=False)
-    assert rejected.returncode != 0
-    assert "unrealized structural directions" in (rejected.stderr + rejected.stdout)
-    # resolving to realized clears the structural gate; control then passes to the
-    # independently-enforced four-stage completeness gate (see test_five_stage_workflow.py).
-    _run(STATE, "structural-direction", "--state", st, "--id", "whole-op-fusion", "--status", "realized")
     after = _run(STATE, "finish", "--state", st, "--status", "success",
                  "--reason-code", "completed", "--message", "done", check=False)
     combined = after.stderr + after.stdout

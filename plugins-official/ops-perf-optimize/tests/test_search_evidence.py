@@ -22,11 +22,11 @@ SCRIPTS = (
 sys.path.insert(0, str(SCRIPTS))
 # ruff: noqa: E402
 from search import evidence
-from performance_effect_evidence import receipt
+from receipts import receipt
 from summarize_performance_effects import summarize
 from device_fixture import bind_plan
 from test_msopprof import fake_tool
-from test_npu_compute_evidence import fixture as identity_fixture, write as write_receipt
+from test_profile_evidence import fixture as identity_fixture, write as write_receipt
 
 
 def write(path, value):
@@ -35,18 +35,12 @@ def write(path, value):
     return path
 
 
-def make_index(
-    folder, values=None, cases=("a", "b"), policy="median_v1", manifest=None
-):
+def make_index(folder, values=None, cases=("a", "b"), standard=None, manifest=None):
     folder.mkdir(parents=True, exist_ok=True)
     if manifest is None:
         manifest = write(
             folder / "manifest.json",
-            {
-                "configuration": {
-                    "performance_effect_policy": {"id": policy, "version": 1}
-                }
-            },
+            {"configuration": {"performance_standard": standard or {"mode": "strict"}}},
         )
     case_path = folder / "cases.csv"
     case_path.write_text("case_id\n" + "\n".join(cases) + "\n")
@@ -63,7 +57,7 @@ def make_index(
         )
         summary = write(
             folder / f"{scheme}-effect.json",
-            summarize(baseline, candidate, policy_id=policy),
+            summarize(baseline, candidate, standard=standard),
         )
         refs.append({"scheme_id": scheme, "effect_summary": receipt(summary)})
     return write(
@@ -82,10 +76,10 @@ def test_existing_summary_keeps_units_and_does_not_fabricate_repeats(tmp_path):
     result = evidence.build(index, {"nodes": [{"scheme_id": "fast"}]})
     case = result["candidates"][0]["cases"][0]
     assert (case["candidate_us"], case["reference_us"], case["ratio"]) == (90, 100, 0.9)
-    assert case["classification"] == "effective_improvement"
+    assert case["classification"] == "improvement"
     assert "ratio_samples" not in case
     assert "confidence_interval" not in case
-    assert result["policy_id"] == "median_v1"
+    assert result["candidates"][0]["statistic"] == "median"
     assert result["evidence_role"] == "screening"
 
 
@@ -95,7 +89,7 @@ def test_existing_summary_keeps_units_and_does_not_fabricate_repeats(tmp_path):
         ("sha", "dependency changed"),
         ("csv", "stale or altered"),
         ("summary", "stale or altered"),
-        ("policy", "policy differs"),
+        ("policy", "measurement settings changed"),
         ("cases", "coverage/order"),
         ("scheme", "unknown/duplicate"),
         ("duplicate", "unknown/duplicate"),
@@ -112,21 +106,14 @@ def test_rejects_invalid_evidence_bindings(tmp_path, mutation, message):
         path.write_text(path.read_text().replace("90", "80"))
     elif mutation == "summary":
         payload = json.loads(summary.read_text())
-        payload["cases"][0]["classification"] = "effective_regression"
+        payload["cases"][0]["classification"] = "regression"
         write(summary, payload)
         data["candidates"][0]["effect_summary"] = receipt(summary)
     elif mutation == "policy":
         manifest = tmp_path / "manifest.json"
         write(
             manifest,
-            {
-                "configuration": {
-                    "performance_effect_policy": {
-                        "id": "confidence_effect_v1",
-                        "version": 1,
-                    }
-                }
-            },
+            {"configuration": {"performance_standard": {"statistic": "mean"}}},
         )
         data["manifest"] = receipt(manifest)
     elif mutation == "cases":
@@ -139,7 +126,13 @@ def test_rejects_invalid_evidence_bindings(tmp_path, mutation, message):
         data["candidates"].append(data["candidates"][0])
     write(index, data)
     with pytest.raises(ValueError, match=message):
-        evidence.build(index, {"nodes": [{"scheme_id": "fast"}]})
+        evidence.read(
+            write(
+                tmp_path / "observations.json",
+                evidence.build(index, {"nodes": [{"scheme_id": "fast"}]}),
+            ),
+            {"nodes": [{"scheme_id": "fast"}]},
+        )
 
 
 def test_saved_adaptation_detects_transitive_csv_changes(tmp_path):
@@ -151,25 +144,35 @@ def test_saved_adaptation_detects_transitive_csv_changes(tmp_path):
         evidence.read(saved, frontier)
 
 
-def test_existing_short_collection_feeds_search_without_new_captures(tmp_path, monkeypatch):
+def test_existing_short_collection_feeds_search_without_new_captures(
+    tmp_path, monkeypatch
+):
     import collect_profile
+    import device_lease
     import report_contract
 
-    plan_path, registration, *_ = identity_fixture(tmp_path)
+    # The synthetic profiler should not depend on activity on the host NPU.
+    monkeypatch.setattr(device_lease, "observe", lambda device: {"device": device})
+    plan_path, registration, *_ = identity_fixture(tmp_path, samples=False, count=1)
     plan = json.loads(plan_path.read_text())
     manifest_path = Path(plan["manifest"]["path"])
     manifest = json.loads(manifest_path.read_text())
-    manifest["configuration"]["performance_effect_policy"]["id"] = "median_v1"
     monkeypatch.setenv("ASCEND_HOME_PATH", "/example/cann")
     monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "0")
     backend = report_contract.backend({"provider": "msopprof"})
     plan.update(backend.prepare({"tool": str(fake_tool(tmp_path)), "launch_count": 2}))
-    plan.update(kind="profile_median_v1", samples_per_variant=1, order=plan["order"][:2],
-                manifest=write_receipt(manifest_path, manifest))
+    plan.update(
+        kind="profile_comparison",
+        samples_per_variant=1,
+        order=plan["order"][:2],
+        manifest=write_receipt(manifest_path, manifest),
+    )
     for variant, kernel, blocks in (("baseline", "A", 4), ("candidate", "B", 8)):
-        plan["identities"][variant].update(kernel_name=kernel, block_dim=blocks)
+        plan["identities"][variant].update(report_op_name=kernel, block_dim=blocks)
     bind_plan(plan)
-    monkeypatch.setattr(backend.device_context, "probe", lambda *args: plan["device_binding"])
+    monkeypatch.setattr(
+        backend.device_context, "probe", lambda *args: plan["device_binding"]
+    )
     registered = json.loads(registration.read_text())
     registered["artifacts"] = [write_receipt(plan_path, plan)]
     write(registration, registered)
@@ -180,13 +183,17 @@ def test_existing_short_collection_feeds_search_without_new_captures(tmp_path, m
     assert all(json.loads(path.read_text())["status"] == "valid" for path in attempts)
 
     def forbid_capture(*args, **kwargs):
-        pytest.fail("search must consume existing measurements without launching a capture")
+        pytest.fail(
+            "search must consume existing measurements without launching a capture"
+        )
 
     monkeypatch.setattr(backend, "collect_attempt", forbid_capture)
     summary = write(
         tmp_path / "effect.json",
         summarize(
-            output / "baseline.csv", output / "candidate.csv", policy_id="median_v1"
+            output / "baseline.csv",
+            output / "candidate.csv",
+            standard=manifest["configuration"]["performance_standard"],
         ),
     )
     cases = tmp_path / "search-cases.csv"

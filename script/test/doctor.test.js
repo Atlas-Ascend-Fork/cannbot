@@ -160,6 +160,13 @@ test("shared revisions and git skill source drift audit detects broken links, or
   mkdirSync(join(depRoot, ".shared", "dep-ok", ".tmp-12345"), { recursive: true });
   symlinkSync(".shared/dep-broken/rev-deadbeef1234", join(depRoot, "dep-broken"), "dir");
 
+  const projectCache = join(depRoot, ".shared", "dep-ok", "0123456789abcdef");
+  mkdirSync(join(projectCache, "rev-" + "a".repeat(40)), { recursive: true });
+  mkdirSync(join(projectCache, ".tmp-project"), { recursive: true });
+  const issues = runDoctor({ projectDir: project, homeDir: fakeHome }).issues;
+  assert.equal(issues.filter((issue) => issue.code === "ORPHAN_SHARED_REV").length, 1);
+  assert.ok(issues.some((issue) => issue.code === "STALE_SHARED_TMP_DIR" && issue.path.endsWith(".tmp-project")));
+
   const skillsRepo = join(sb, "local-skills");
   const initialCommit = initRepo(skillsRepo, { "s1/SKILL.md": "---\nname: s1\ndescription: s1\n---\nv1\n" });
   mkdirSync(join(project, ".claude", "skills"), { recursive: true });

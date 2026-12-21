@@ -6,13 +6,14 @@
 ROLE: implementation
 TASK_KIND: implement-validate-select
 INPUT_ARTIFACTS:
-  <analysis.md, implementation-contract-<scheme_id>.json and frozen source-isolation scope>
-  <previous rounds' analysis.md and selection.json absolute paths, or absent>
+  <analysis.md, implementation-contract-<scheme_id>.json and frozen source-isolation scope if already prepared>
+  <previous rounds' analysis.md, selection.json and pending directions from inspect.search.pending_candidates, if any>
   <references adopted during analysis, if any>
   <current/original baseline identities, workspace-manifest and frozen cases>
   <schedule model/checks when schedule_policy is enabled>
 OUTPUT_ARTIFACTS:
-  <attempt commit, real build/load identity and actual test/performance results>
+  <when also handling analysis, deliver candidate-frontier-<scheme_id>.json or candidate-frontier-audit.json with the round analysis before making changes>
+  <actual results and build/load evidence, commit for measured or retained candidates>
   <scheme-conformance.json, scheme-conformance-gate.json for the retained candidate>
   <selection.json and round/cumulative effect summaries>
   <final-functional-regression.md, final-performance-comparison.md and final tag when exiting>

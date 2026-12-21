@@ -9,23 +9,13 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # -----------------------------------------------------------------------------------------------------------
 
-"""Read-only source-tree views shared by the git-native validators.
-
-A TreeSource is a uniform read-only view over either a directory checkout
-(`DirectoryTree`) or a git commit (`GitTree`). Validators consume tree views so
-the same semantic gates run on both backends. All git invocations pin
-`core.autocrlf=false` and `core.eol=lf` so line coordinates and byte content
-match the raw file bytes recorded in the repository.
-
-Directory mode remains the parity oracle for git mode: tests materialize git
-revisions through `git archive` and assert both modes agree on gate decisions.
-"""
+"""Read-only Git revisions shared by the implementation and integration checks."""
 
 from __future__ import annotations
 
 import difflib
 import hashlib
-import os
+import json
 import re
 import subprocess
 from dataclasses import dataclass
@@ -33,9 +23,12 @@ from pathlib import Path
 
 
 GIT_CONFIG_ARGS = (
-    "-c", "core.autocrlf=false",
-    "-c", "core.eol=lf",
-    "-c", "core.quotepath=false",
+    "-c",
+    "core.autocrlf=false",
+    "-c",
+    "core.eol=lf",
+    "-c",
+    "core.quotepath=false",
 )
 FILE_MODES = {"100644", "100755"}
 SYMLINK_MODE = "120000"
@@ -68,7 +61,14 @@ def is_git_repo(root: Path) -> bool:
     if not root.is_dir():
         return False
     result = subprocess.run(
-        ("git", *GIT_CONFIG_ARGS, "-C", str(root), "rev-parse", "--is-inside-work-tree"),
+        (
+            "git",
+            *GIT_CONFIG_ARGS,
+            "-C",
+            str(root),
+            "rev-parse",
+            "--is-inside-work-tree",
+        ),
         capture_output=True,
     )
     return result.returncode == 0 and result.stdout.strip() == b"true"
@@ -91,6 +91,11 @@ def rev_resolve(repo: Path, rev: str) -> str:
 
 def tree_sha(repo: Path, rev: str) -> str:
     return run_git(repo, "rev-parse", "--verify", f"{rev}^{{tree}}").strip()
+
+
+def commit_identity(repo: Path, rev: str = "HEAD") -> dict[str, str]:
+    commit = rev_resolve(repo, rev)
+    return {"commit": commit, "tree": tree_sha(repo, commit)}
 
 
 def git_ls_entries(repo: Path, rev: str) -> dict[str, str]:
@@ -134,19 +139,25 @@ class Hunk:
     new_count: int
 
 
-def git_diff_hunks(repo: Path, old_rev: str, new_rev: str, relative: str) -> list[Hunk] | None:
+def git_diff_hunks(
+    repo: Path, old_rev: str, new_rev: str, relative: str
+) -> list[Hunk] | None:
     """Hunks for one path; None signals a binary diff without line numbers."""
-    output = run_git(repo, "diff", "-U0", "--no-renames", old_rev, new_rev, "--", relative)
+    output = run_git(
+        repo, "diff", "-U0", "--no-renames", old_rev, new_rev, "--", relative
+    )
     hunks: list[Hunk] = []
     for line in output.splitlines():
         match = HUNK_PATTERN.match(line)
         if match:
-            hunks.append(Hunk(
-                old_start=int(match.group("old_start")),
-                old_count=int(match.group("old_count") or "1"),
-                new_start=int(match.group("new_start")),
-                new_count=int(match.group("new_count") or "1"),
-            ))
+            hunks.append(
+                Hunk(
+                    old_start=int(match.group("old_start")),
+                    old_count=int(match.group("old_count") or "1"),
+                    new_start=int(match.group("new_start")),
+                    new_count=int(match.group("new_count") or "1"),
+                )
+            )
     if hunks:
         return hunks
     if "Binary files " in output:
@@ -166,7 +177,9 @@ def hunks_to_old_opcodes(hunks: list[Hunk]) -> list[tuple[str, int, int]]:
             opcodes.append(("insert", hunk.old_start, hunk.old_start))
         else:
             tag = "delete" if hunk.new_count == 0 else "replace"
-            opcodes.append((tag, hunk.old_start - 1, hunk.old_start - 1 + hunk.old_count))
+            opcodes.append(
+                (tag, hunk.old_start - 1, hunk.old_start - 1 + hunk.old_count)
+            )
     return opcodes
 
 
@@ -183,11 +196,15 @@ def hunks_to_candidate_ranges(hunks: list[Hunk]) -> list[tuple[int, int]]:
     return ranges
 
 
-def difflib_opcodes(old_bytes: bytes | None, new_bytes: bytes | None) -> list[tuple[str, int, int]]:
+def difflib_opcodes(
+    old_bytes: bytes | None, new_bytes: bytes | None
+) -> list[tuple[str, int, int]]:
     if old_bytes is None or new_bytes is None:
         return []
     matcher = difflib.SequenceMatcher(
-        a=old_bytes.splitlines(keepends=True), b=new_bytes.splitlines(keepends=True), autojunk=False,
+        a=old_bytes.splitlines(keepends=True),
+        b=new_bytes.splitlines(keepends=True),
+        autojunk=False,
     )
     return [
         (tag, i1, i2)
@@ -196,12 +213,14 @@ def difflib_opcodes(old_bytes: bytes | None, new_bytes: bytes | None) -> list[tu
     ]
 
 
-def difflib_candidate_ranges(old_bytes: bytes | None, new_bytes: bytes | None) -> list[tuple[int, int]]:
+def difflib_candidate_ranges(
+    old_bytes: bytes | None, new_bytes: bytes | None
+) -> list[tuple[int, int]]:
     if old_bytes is None or new_bytes is None:
         return []
-    # Mirrors the legacy integration-safety hunk computation exactly.
     matcher = difflib.SequenceMatcher(
-        a=old_bytes.splitlines(), b=new_bytes.splitlines(),
+        a=old_bytes.splitlines(),
+        b=new_bytes.splitlines(),
     )
     ranges: list[tuple[int, int]] = []
     for tag, _i1, _i2, j1, j2 in matcher.get_opcodes():
@@ -213,88 +232,7 @@ def difflib_candidate_ranges(old_bytes: bytes | None, new_bytes: bytes | None) -
     return ranges
 
 
-class TreeSource:
-    """Read-only view over a source tree: directory checkout or git commit."""
-
-    def __init__(self, kind: str, label: str) -> None:
-        self.kind = kind
-        self._label = label
-
-    # -- entry inventory ---------------------------------------------------
-
-    def entries(self, ignored_dirs: set[str]) -> dict[str, str]:
-        """All files below the root, minus ignored directory names.
-
-        Returns relative POSIX path -> entry kind ('file', 'symlink',
-        'gitlink'); directories are never listed.
-        """
-        raise NotImplementedError
-
-    # -- content access ----------------------------------------------------
-
-    def read_bytes(self, relative: str) -> bytes | None:
-        raise NotImplementedError
-
-    def read_text(self, relative: str) -> str | None:
-        content = self.read_bytes(relative)
-        return None if content is None else content.decode("utf-8", "replace")
-
-    def exists(self, relative: str) -> bool:
-        return self.read_bytes(relative) is not None
-
-    def line_count(self, relative: str) -> int | None:
-        content = self.read_bytes(relative)
-        return None if content is None else len(content.splitlines())
-
-    # -- identity ----------------------------------------------------------
-
-    def label(self) -> str:
-        return self._label
-
-    def identity(self) -> dict[str, str]:
-        raise NotImplementedError
-
-
-class DirectoryTree(TreeSource):
-    """A plain directory checkout (the legacy validator input)."""
-
-    def __init__(self, root: Path) -> None:
-        super().__init__("directory", str(root.resolve()))
-        self.root = root.resolve()
-
-    def entries(self, ignored_dirs: set[str]) -> dict[str, str]:
-        if not self.root.is_dir():
-            raise GitError(f"source root is not a directory: {self.root}")
-
-        def fail_on_walk_error(error: OSError) -> None:
-            raise error
-
-        result: dict[str, str] = {}
-        for current, directories, files in os.walk(self.root, onerror=fail_on_walk_error):
-            directories[:] = sorted(set(directories) - ignored_dirs)
-            for name in sorted(files):
-                path = Path(current) / name
-                kind = "symlink" if path.is_symlink() else "file"
-                result[path.relative_to(self.root).as_posix()] = kind
-        return result
-
-    def read_bytes(self, relative: str) -> bytes | None:
-        path = self.root / relative
-        if not path.is_file():
-            return None
-        return path.read_bytes()
-
-    def identity(self) -> dict[str, str]:
-        digest = hashlib.sha256()
-        for relative in sorted(self.entries({"__unused__"})):
-            content = self.read_bytes(relative)
-            digest.update(relative.encode("utf-8"))
-            digest.update(b"\0")
-            digest.update(hashlib.sha256(content or b"").digest())
-        return {"kind": "directory", "label": self.label(), "sha256": digest.hexdigest()}
-
-
-class GitTree(TreeSource):
+class GitTree:
     """One commit of a git repository, read through git plumbing."""
 
     def __init__(self, repo: Path, rev: str) -> None:
@@ -303,7 +241,13 @@ class GitTree(TreeSource):
         self.commit = rev_resolve(self.repo, rev)
         self._entries_cache: dict[str, str] | None = None
         self._blob_cache: dict[str, str] | None = None
-        super().__init__("git", f"git:{self.repo}@{self.commit}")
+
+    def label(self) -> str:
+        return f"git:{self.repo}@{self.commit}"
+
+    def read_text(self, relative: str) -> str | None:
+        content = self.read_bytes(relative)
+        return None if content is None else content.decode("utf-8", "replace")
 
     def entries(self, ignored_dirs: set[str]) -> dict[str, str]:
         if self._entries_cache is None:
@@ -358,80 +302,143 @@ class GitTree(TreeSource):
         }
 
 
-def as_tree(value: "TreeSource | Path") -> TreeSource:
-    """Wrap a plain directory Path into a DirectoryTree view."""
-    if isinstance(value, TreeSource):
-        return value
-    return DirectoryTree(Path(value))
+def pin_source(ref: dict, root: Path, source: GitTree, run: Path) -> dict:
+    """Detach tracked source evidence from an editable or disposable checkout."""
+    path = Path(ref["path"])
+    relative = path.relative_to(root).as_posix()
+    data = source.read_bytes(relative)
+    if data is None:
+        return ref  # Ordinary artifacts retain the normal file/receipt checks.
+    digest = hashlib.sha256(data).hexdigest()
+    if digest != ref["sha256"]:
+        raise ValueError(f"stale source evidence for {source.commit}: {relative}")
+    stable = (
+        run
+        / "source-evidence"
+        / source.commit
+        / tree_sha(source.repo, source.commit)
+        / relative
+    )
+    if stable.resolve() != stable:
+        raise ValueError(f"source snapshot path is a symlink: {stable}")
+    stable.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with stable.open("xb") as out:
+            out.write(data)
+    except FileExistsError as error:
+        if stable.read_bytes() != data:
+            raise ValueError(f"source snapshot changed: {stable}") from error
+    return {**ref, "path": str(stable)}
 
 
-def source_filtered(entries: dict[str, str], suffixes: set[str], build_names: set[str],
-                    config_dirs: set[str]) -> dict[str, str]:
+def registered_workspace(manifest):
+    registration = manifest["inputs"]["workspace"]
+    data = Path(registration["path"]).read_bytes()
+    if hashlib.sha256(data).hexdigest() != registration["sha256"]:
+        raise ValueError("workspace registration changed")
+    return json.loads(data)
+
+
+def pin_workspace_refs(refs, run: Path, manifest: dict, parent=None):
+    """Only Git-backed source files belong to the immutable copy of a checkpoint."""
+    code = manifest.get("inputs", {}).get("code", {})
+    if code.get("identity_method") != "git-tree-v1":
+        return refs
+    repo = Path(code["path"])
+    workspace = run / "worktree"
+    if "workspace" in manifest["inputs"]:
+        workspace = Path(registered_workspace(manifest)["path"])
+    source = None
+    pinned = []
+    for ref in refs:
+        if not isinstance(ref, dict) or not isinstance(ref.get("path"), str):
+            raise ValueError("source evidence needs a file receipt")
+        path = Path(ref["path"])
+        if not path.is_relative_to(workspace) or path.is_relative_to(
+            run / "source-evidence"
+        ):
+            pinned.append(ref)
+            continue
+        try:
+            if source is None:
+                source = (
+                    GitTree(repo, parent["commit"])
+                    if parent
+                    else GitTree(workspace, "HEAD")
+                )
+                if parent and source.identity()["tree"] != parent["tree"]:
+                    raise ValueError("source evidence parent tree changed")
+            pinned.append(pin_source(ref, workspace, source, run))
+        except GitError as exc:
+            raise ValueError(str(exc)) from exc
+    return pinned
+
+
+def source_filtered(
+    entries: dict[str, str],
+    suffixes: set[str],
+    build_names: set[str],
+    config_dirs: set[str],
+) -> dict[str, str]:
     """Apply the source-isolation suffix rules to a raw entry inventory."""
     result: dict[str, str] = {}
     for relative, kind in entries.items():
         path = Path(relative)
-        config = (
-            path.suffix.lower() in {".json", ".yaml", ".yml"}
-            and config_dirs.intersection(path.parts)
-        )
-        if path.suffix.lower() not in suffixes and path.name not in build_names and not config:
+        config = path.suffix.lower() in {
+            ".json",
+            ".yaml",
+            ".yml",
+        } and config_dirs.intersection(path.parts)
+        if (
+            path.suffix.lower() not in suffixes
+            and path.name not in build_names
+            and not config
+        ):
             continue
         result[relative] = kind
     return result
 
 
-def tree_snapshot(tree: TreeSource, suffixes: set[str], build_names: set[str],
-                  config_dirs: set[str], ignored_dirs: set[str]) -> dict[str, str]:
+def tree_snapshot(
+    tree: GitTree,
+    suffixes: set[str],
+    build_names: set[str],
+    config_dirs: set[str],
+    ignored_dirs: set[str],
+) -> dict[str, str]:
     """Snapshot of source/build inputs: relative path -> sha256 of content."""
-    entries = source_filtered(tree.entries(ignored_dirs), suffixes, build_names, config_dirs)
+    entries = source_filtered(
+        tree.entries(ignored_dirs), suffixes, build_names, config_dirs
+    )
     snapshot: dict[str, str] = {}
     for relative, kind in entries.items():
         if kind != "file":
             raise GitError(f"source symlink/hardlink is not isolated: {relative}")
-        snapshot[relative] = hashlib.sha256(tree.read_bytes(relative) or b"").hexdigest()
+        snapshot[relative] = hashlib.sha256(
+            tree.read_bytes(relative) or b""
+        ).hexdigest()
     return snapshot
 
 
-def changed_files(baseline: TreeSource, candidate: TreeSource,
-                  ignored_dirs: set[str]) -> list[str]:
-    """Paths whose content differs between two trees of the same kind."""
-    before = baseline.entries(ignored_dirs)
-    after = candidate.entries(ignored_dirs)
-    changed: list[str] = []
-    for relative in sorted(set(before) | set(after)):
-        if baseline.read_bytes(relative) != candidate.read_bytes(relative):
-            changed.append(relative)
-        elif before.get(relative) != after.get(relative):
-            # Entry-kind changes (file <-> symlink/gitlink) are changes too.
-            changed.append(relative)
-    return changed
+def old_side_opcodes(
+    baseline: GitTree, candidate: GitTree, relative: str
+) -> list[tuple[str, int, int]]:
+    """Read blobs only for binary patches, which have no Git line hunks."""
+    hunks = git_diff_hunks(baseline.repo, baseline.commit, candidate.commit, relative)
+    if hunks is None:
+        return difflib_opcodes(
+            baseline.read_bytes(relative), candidate.read_bytes(relative)
+        )
+    return hunks_to_old_opcodes(hunks)
 
 
-def old_side_opcodes(baseline: TreeSource, candidate: TreeSource,
-                     relative: str) -> list[tuple[str, int, int]]:
-    """Difflib-style old-side opcodes for one path.
-
-    Binary diffs carry no line numbers in git output; both tree kinds then
-    fall back to difflib over raw bytes so gate decisions stay identical.
-    """
-    old_bytes = baseline.read_bytes(relative)
-    new_bytes = candidate.read_bytes(relative)
-    if isinstance(baseline, GitTree) and isinstance(candidate, GitTree):
-        hunks = git_diff_hunks(baseline.repo, baseline.commit, candidate.commit, relative)
-        if hunks is None:
-            return difflib_opcodes(old_bytes, new_bytes)
-        return hunks_to_old_opcodes(hunks)
-    return difflib_opcodes(old_bytes, new_bytes)
-
-
-def candidate_ranges(baseline: TreeSource, candidate: TreeSource, relative: str) -> list[tuple[int, int]]:
+def candidate_ranges(
+    baseline: GitTree, candidate: GitTree, relative: str
+) -> list[tuple[int, int]]:
     """1-based inclusive candidate-side changed ranges for one path."""
-    old_bytes = baseline.read_bytes(relative)
-    new_bytes = candidate.read_bytes(relative)
-    if isinstance(baseline, GitTree) and isinstance(candidate, GitTree):
-        hunks = git_diff_hunks(baseline.repo, baseline.commit, candidate.commit, relative)
-        if hunks is None:
-            return difflib_candidate_ranges(old_bytes, new_bytes)
-        return hunks_to_candidate_ranges(hunks)
-    return difflib_candidate_ranges(old_bytes, new_bytes)
+    hunks = git_diff_hunks(baseline.repo, baseline.commit, candidate.commit, relative)
+    if hunks is None:
+        return difflib_candidate_ranges(
+            baseline.read_bytes(relative), candidate.read_bytes(relative)
+        )
+    return hunks_to_candidate_ranges(hunks)

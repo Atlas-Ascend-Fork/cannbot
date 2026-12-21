@@ -1,10 +1,10 @@
 # 构建入口与 harness 协议
 
-本参考定义 run worktree 内原实现构建的入口选择、runner/harness 规则与构建看门狗（基线评估在 worktree 上构建原实现时适用）。核心原则（A1）：**主体代码存放位置与修改永远留在 git 仓（worktree）内**；仓外只放 harness（runner、打包骨架、采集入口）。
+在隔离工作区修改及构建算子，runner、打包骨架与采集入口可放在仓外。
 
 ## 1. 构建入口选择（只读探测）
 
-对 worktree 做只读探测（`git_workspace.py probe --code-dir <dir> --out <json>` 提供 `build_entry_hints`）：
+用 `git_workspace.py probe --code-dir <dir> --out <json>` 查看工作区构建入口提示。
 
 | 探测结果 | 入口 | 说明 |
 |---|---|---|
@@ -25,7 +25,7 @@
 
 1. **注册输入**：脚手架取自目标机本次 CANN 安装的自带模板（两套家族：`tools/op_project_templates/ascendc/customize/`（cmake/config.cmake + opbuild + presets）与 `tools/new_op_project_template/custom_op/`（`find_package(ASC)` + `npu_op_*`）），先只读探测确认家族再实例化；不得沿用旧文档参数或编造命令。
 2. **直调输入**：现场搭建最小可运行 harness，保留原 launch ABI。
-3. **staging 衔接规则（A1 硬约束）**：骨架/harness 消费的算子源**来自 git worktree**；构建期生成的 staging 副本（骨架要求的目录重排、拷贝等）是**构建派生产物**，记录来源 commit，**禁止在 staging 区直接修改代码**——发现任何修改需求必须回到 worktree 实施后重建。staging 信息记入 workspace-manifest 的 `build.staging` 字段。
+3. 骨架构建生成的 staging 副本记录来源 commit 到 `workspace-manifest` 的 `build.staging`。修改源码时回到隔离工作区后重新构建。
 4. 采用 TTK runner 时，环境校验与 CSV 转换统一加载 TTK 标准 skill（`ttk-how-run-test` / `ttk-how-write-case` / `ttk-how-write-plugin`）。**TTK 必须从 TTK 安装根目录运行**（`cd /path/to/ops-test-kit && python3 -m ttk ...`）：warmup kernel 编译产物写入 CWD 相对 `kernel_meta/`，而校验读 TTK 根的 `kernel_meta/`，从其他目录运行必然报 `Compile warmup kernel failed`。用绝对路径引用用例 CSV 和输出文件。
 
 ## 3.5 构建执行纪律与解释器绑定
@@ -34,6 +34,6 @@
 
 ## 4. 构建与加载身份
 
-- 在 worktree（基线 commit 检出）上以真实构建入口构建；构建命令、构建产物与实际加载产物记入 workspace-manifest 与执行身份证据。
+- 在工作区（基线 commit 检出）上以真实构建入口构建；构建命令、构建产物与实际加载产物记入 workspace-manifest 与执行身份证据。
 - 证明实际加载的是本次构建产物而非系统同名算子：核对加载库绝对路径、SHA、vendor 搜索路径与调用入口；内置同名算子歧义先解决并取证加载顺序。
 - 编译、安装到 run 工作区自定义产物目录；不覆盖 SDK/系统 OPP；共享 CANN SDK 只读。

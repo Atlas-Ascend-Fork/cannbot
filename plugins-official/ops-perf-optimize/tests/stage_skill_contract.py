@@ -67,7 +67,6 @@ def check_skill_layout(skills: Path, workflows: Path) -> None:
         == {
             "workflow-contract.md",
             "request-intake.md",
-            "migration.md",
         }
     )
     require((workflows / "references/state-reporting.md").is_file())

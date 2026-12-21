@@ -16,8 +16,6 @@ noise and negative interactions. Timing alone cannot refute a mechanism.
 
 from __future__ import annotations
 
-import statistics
-
 
 def _components(item, candidates, base):
     factors = item["factors"]
@@ -27,7 +25,7 @@ def _components(item, candidates, base):
         values = other["factors"]
         if values.keys() != factors.keys() or other["reference"] != item["reference"]:
             continue
-        if other["inconclusive"] or not other["ratio"] < 1:
+        if not other["improved"]:
             continue
         axes = {name for name, value in values.items() if base.get(name) != value}
         if axes < changed and len(axes) == len(changed) - 1:
@@ -50,11 +48,9 @@ def build(measurements, frontier, base_factors, history=()):
                 "expected_gain_range": item.get(
                     "expected_gain_range", node.get("expected_gain_range")
                 ),
-                "ratio": statistics.geometric_mean(case["ratio"] for case in cases),
+                "ratio": 1 / item["aggregate_speedup"],
                 "reference": [(c["case_id"], c["reference_us"]) for c in cases],
-                "inconclusive": any(
-                    c["classification"] == "inconclusive" for c in cases
-                ),
+                "inconclusive": item["decision"] == "confirmation_required",
             }
         )
     rows, counts = [], {}
@@ -76,8 +72,7 @@ def build(measurements, frontier, base_factors, history=()):
                 "review the mechanism evidence and retry conditions",
             )
         elif item["inconclusive"] or all(
-            c["classification"] in ("unchanged", "jitter_no_effect")
-            for c in item["cases"]
+            c["classification"] in ("unchanged", "noise") for c in item["cases"]
         ):
             reason, action = (
                 "noise",
@@ -88,7 +83,7 @@ def build(measurements, frontier, base_factors, history=()):
                 "negative_interaction",
                 "split the combination and retest supported components",
             )
-        elif item["ratio"] < 1 and (not expected or 1 - item["ratio"] >= expected[0]):
+        elif item["improved"] and (not expected or 1 - item["ratio"] >= expected[0]):
             reason, action = (
                 "improved",
                 "use the existing selection and promotion gates",
@@ -103,6 +98,9 @@ def build(measurements, frontier, base_factors, history=()):
             {
                 "scheme_id": item["scheme_id"],
                 "changed_axes": changed,
+                "decision": item["decision"],
+                "improved": item["improved"],
+                "aggregate_speedup": item["aggregate_speedup"],
                 "reason": reason,
                 "action": action,
                 "ratio": item["ratio"],

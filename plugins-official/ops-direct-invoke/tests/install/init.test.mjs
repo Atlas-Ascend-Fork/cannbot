@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import assert from "node:assert/strict";
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -897,7 +897,10 @@ for (const location of ["private assets", "registered client Skills"]) {
     const overrides = location === "private assets"
       ? join(config.asset_root, "custom-overrides") : join(f.target, ".dsh/skills");
     const source = join(overrides, "ops-direct-invoke-repo-guide");
-    if (location === "registered client Skills") rmSync(source, { force: true });
+    if (location === "registered client Skills") {
+      assert.ok(lstatSync(source).isSymbolicLink());
+      unlinkSync(source);
+    }
     write(join(source, "SKILL.md"), "---\nname: ops-direct-invoke-repo-guide\ndescription: owned override\n---\nPRESERVE OVERRIDE\n");
     const watched = [configPath, join(f.target, ".dsh/cannbot-plugin.json"),
       join(config.performance_root, "opmodel-calls.txt"), join(source, "SKILL.md"),

@@ -140,6 +140,7 @@ def _run(captures, scope="round"):
         text=True,
         check=False,
     )
+    assert completed.stdout, completed.stderr
     return completed.returncode, json.loads(completed.stdout)
 
 

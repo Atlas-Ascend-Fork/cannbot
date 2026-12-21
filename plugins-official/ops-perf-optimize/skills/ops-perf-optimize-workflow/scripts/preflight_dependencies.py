@@ -11,17 +11,13 @@
 """Workflow startup dependency preflight for ops-perf-optimize.
 
 Run this AFTER the optimization request is confirmed and BEFORE
-``prepare_case_sets.py freeze``.  Every dependency the workflow's scripts,
-harnesses, build and device chain need is checked in one pass, so missing
-pieces surface here instead of mid-run:
+``prepare_case_sets.py freeze``. Checks shared dependencies:
 
 * plugin scripts (prepare_case_sets / workflow_state / summarize / validators)
-* configured Python environment (torch / torch_npu / numpy / ml_dtypes)
-* CANN environment (resolved ASCEND_HOME_PATH, version, compiler,
-  opapi library family)
+* configured Python interpreter and optional ml_dtypes
+* CANN environment (resolved ASCEND_HOME_PATH, version, compiler)
 * validation runner (TTK checks only when selected; original C++ comparator otherwise)
-* build toolchain (git repo, build.sh, cmake, g++, makeself)
-* device (visible, initializable, busy state, HBM)
+* build toolchain (git, cmake, g++, ccache)
 
 Exit code 0 when no FATAL check failed (warnings allowed), 1 otherwise.
 The JSON report path is printed on stdout.
@@ -31,7 +27,6 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import glob
 import hashlib
 import json
 import os
@@ -49,22 +44,13 @@ PLUGIN_SCRIPTS = (
     "prepare_case_sets.py",
     "workflow_state.py",
     "summarize_performance_effects.py",
-    "performance_effect_evidence.py",
+    "receipts.py",
     "validate_implementation_conformance.py",
     "validate_integration_safety.py",
     "validate_source_isolation.py",
     "build_performance_targets.py",
     "validate_postprocess_performance.py",
     "validate_execution_identity.py",
-)
-OPAPI_FAMILY = (
-    "libopapi.so",
-    "libopapi_math.so",
-    "libopapi_nn.so",
-    "libopapi_transformer.so",
-    "libopapi_cv.so",
-    "libopapi_ras.so",
-    "libopapi_oam.so",
 )
 TTK_REPO_URL = "https://gitcode.com/cann/ops-test-kit.git"
 DEFAULT_TTK_ROOT = Path("/tmp/ops-test-kit")
@@ -78,20 +64,6 @@ TTK_STANDARD_SKILLS = (
     "ttk-how-write-case",
     "ttk-how-write-plugin",
     "ttk-how-diagnose",
-)
-# Include the project Skill directories used by the installer.
-SKILL_DIR_CANDIDATES = (
-    Path.cwd() / ".opencode" / "skills",
-    Path.cwd() / ".claude" / "skills",
-    Path.cwd() / ".agents" / "skills",
-    Path.cwd() / ".dsh" / "skills",
-    Path.cwd() / ".pi" / "skills",
-    Path.cwd() / ".hermes" / "skills",
-    Path.cwd() / ".codeartsdoer" / "skills",
-    Path.home() / ".config" / "opencode" / "skills",
-    Path.home() / ".claude" / "skills",
-    Path.home() / ".agents" / "skills",
-    Path.home() / ".codeartsdoer" / "skills",
 )
 MIN_FREE_GB = 20
 
@@ -248,27 +220,6 @@ def check_python_env(report: Report, python_exe: str, cann_command: str) -> None
         "build/collection scripts must invoke this exact executable",
     )
 
-    probe = (
-        "import torch, torch_npu, numpy; "
-        "assert torch.npu.is_available(), 'npu not available'; "
-        "print('torch', torch.__version__, '| torch_npu', torch_npu.__version__, "
-        "'| numpy', numpy.__version__)"
-    )
-    code, output = run_shell(
-        f"{cann_command} && {shlex.quote(python_exe)} -c {shlex.quote(probe)}",
-        timeout=180,
-    )
-    if code != 0:
-        report.add(
-            "torch_npu",
-            "python-env",
-            "fail",
-            f"import/init failed: {output[-240:]}",
-            "match torch_npu with the CANN version or fix the environment",
-        )
-        return
-    report.add("torch_npu", "python-env", "ok", output)
-
     code, output = run_shell(
         f"{cann_command} && {shlex.quote(python_exe)} -c 'import ml_dtypes' 2>&1",
         timeout=60,
@@ -324,22 +275,6 @@ def _cann_tools(report: Report, cann_command: str, backend: str = "ascendc") -> 
             report.add(tool, "cann", "ok", output)
 
 
-def _opapi_libraries(ascend_home: Path) -> dict[str, str]:
-    lib_dirs = [
-        directory
-        for directory in (ascend_home / "x86_64-linux" / "lib64", ascend_home / "lib64")
-        if directory.is_dir()
-    ]
-    present: dict[str, str] = {}
-    for name in OPAPI_FAMILY:
-        for directory in lib_dirs:
-            candidate = directory / name
-            if candidate.exists():
-                present[name] = str(candidate)
-                break
-    return present
-
-
 def check_cann(report: Report, cann_command: str, backend: str = "ascendc") -> dict:
     code, raw_home = run_shell(f"{cann_command} && printf '%s' \"$ASCEND_HOME_PATH\"")
     home = ""
@@ -375,19 +310,7 @@ def check_cann(report: Report, cann_command: str, backend: str = "ascendc") -> d
             "version.info not found under ASCEND_HOME_PATH",
         )
     _cann_tools(report, cann_command, backend)
-    present = _opapi_libraries(ascend_home)
-    if not present:
-        report.add(
-            "opapi-libs",
-            "cann",
-            "warn" if backend == "cannbot_dsl" else "fail",
-            "no opapi libraries under ASCEND_HOME_PATH (incomplete CANN/ops install)",
-            "install the missing CANN ops packages",
-        )
-        return {"home": home, "version": version, "opapi": present}
-    # Measurement readiness is resolved by the report entry when it is invoked.
-    report.add("opapi-libs", "cann", "ok", ", ".join(sorted(present)))
-    return {"home": home, "version": version, "opapi": present}
+    return {"home": home, "version": version}
 
 
 def check_dsl(
@@ -531,113 +454,35 @@ def check_ttk(
     return chosen
 
 
-def _link_skills_into(dest: Path, source: Path) -> None:
-    for name in TTK_STANDARD_SKILLS:
-        src = source / name
-        if not src.is_dir():
-            continue
-        target = dest / name
-        if target.is_symlink() or target.exists():
-            target.unlink()
-        target.symlink_to(src)
-
-
 def link_ttk_skills(report: Report, ttk_root: Path) -> None:
-    """Symlink the standard TTK skills into the client skill discovery dir.
-
-    The TTK repo ships 4 standard skills under $TTK/.claude/skills/; link them into
-    installed client Skill directories so they load as standalone skills.
-    Downstream TTK work reads these 4 skills directly.
-    """
-    ttk_skills_dir = ttk_root / ".claude" / "skills"
-    if not ttk_skills_dir.is_dir():
-        report.add(
-            "ttk-skills",
-            "ttk",
-            "warn",
-            f"{ttk_skills_dir} missing (ops-test-kit too old to ship standard skills)",
-            "update ops-test-kit to a version shipping .claude/skills/",
-        )
-        return
-    dests = [d for d in dict.fromkeys(SKILL_DIR_CANDIDATES) if d.is_dir()]
-    if not dests:
-        report.add(
-            "ttk-skills",
-            "ttk",
-            "warn",
-            "no client skill dir found in .opencode, .claude, .agents, .dsh, "
-            ".pi, .hermes or .codeartsdoer",
-            "run init.sh first, then link $TTK/.claude/skills/* into the "
-            "client's skills dir manually",
-        )
-        return
+    """Expose the TTK copy selected by this project without replacing existing skills."""
+    source = ttk_root.resolve() / ".claude/skills"
     missing = [
-        name for name in TTK_STANDARD_SKILLS if not (ttk_skills_dir / name).is_dir()
+        n for n in TTK_STANDARD_SKILLS if not (source / n / "SKILL.md").is_file()
     ]
     if missing:
         report.add(
-            "ttk-skills",
-            "ttk",
-            "warn",
-            f"{ttk_skills_dir} missing skills, skipped: {', '.join(missing)}",
+            "ttk-skills", "ttk", "warn", f"missing from {source}: {', '.join(missing)}"
         )
-    linked: list[str] = []
-    for dest in dests:
-        try:
-            _link_skills_into(dest, ttk_skills_dir)
-            linked.append(str(dest))
-        except OSError as exc:
-            report.add(
-                "ttk-skills",
-                "ttk",
-                "warn",
-                f"symlink into {dest} failed: {exc}",
-                f"link {ttk_skills_dir}/* into {dest} manually",
-            )
-    if linked:
-        report.add(
-            "ttk-skills",
-            "ttk",
-            "ok",
-            f"linked {', '.join(n for n in TTK_STANDARD_SKILLS if n not in missing)} "
-            f"-> {'; '.join(linked)} (restart the client to load)",
-        )
-
-
-def _build_entries(code_dir: Path) -> list[str]:
-    roots = [code_dir]
-    if not (code_dir / ".git").exists():
-        for parent in code_dir.parents:
-            roots.append(parent)
-            if (parent / ".git").exists():
-                break
-        else:
-            roots = [code_dir]  # Do not infer an unrelated archive parent.
-    entries = []
-    for root in roots:
-        for name in (
-            "build.sh",
-            "CMakeLists.txt",
-            "Makefile",
-            "setup.py",
-            "pyproject.toml",
+    project = Path.cwd()
+    for client in (".opencode", ".claude", ".agents", ".codeartsdoer", ".dsh", ".pi", ".hermes"):
+        dest = project / client / "skills"
+        if (
+            project == Path.home()
+            or not dest.is_dir()
+            or not dest.resolve().is_relative_to(project)
         ):
-            if (root / name).is_file():
-                entries.append(str(root / name))
-    return entries
-
-
-def _report_build_entry(report: Report, code_dir: Path) -> None:
-    entries = _build_entries(code_dir)
-    report.add(
-        "build-entry",
-        "build",
-        "warn" if entries else "fail",
-        "build entry candidates: " + ", ".join(entries)
-        if entries
-        else "no build entry found in code dir or enclosing repository",
-        "verify the single-operator target and working directory; keep code_dir unchanged",
-    )
+            continue
+        for name in TTK_STANDARD_SKILLS:
+            target = dest / name
+            if name in missing or target.exists() or target.is_symlink():
+                continue
+            try:
+                target.symlink_to(source / name)
+            except OSError as exc:
+                report.add("ttk-skills", "ttk", "warn", f"cannot link {target}: {exc}")
+    if not missing:
+        report.add("ttk-skills", "ttk", "ok", f"TTK skill sources: {source}")
 
 
 def _check_build_tools(report: Report) -> None:
@@ -667,21 +512,6 @@ def check_build(report: Report, code_dir: Path) -> None:
         )
         return
     report.add("code-dir", "build", "ok", str(code_dir))
-    if not (code_dir / ".git").exists():
-        report.add(
-            "git-repo",
-            "build",
-            "warn",
-            "code dir is not a git repository "
-            "(worktree/archive extraction may still work)",
-        )
-    else:
-        report.add("git-repo", "build", "ok", "git repository")
-    if (code_dir / "build.sh").is_file():
-        report.add("build.sh", "build", "ok", "present")
-    else:
-        # An operator directory need not be the repository's build entrypoint.
-        _report_build_entry(report, code_dir)
     _check_build_tools(report)
 
 
@@ -719,57 +549,10 @@ def check_git(report: Report, code_dir: Path) -> None:
             "workspace",
             "warn",
             f"code_dir is not a git repository: {code_dir}",
-            "baseline finalize must record the confirmed dirty-state policy; git init "
-            "happens in place only with the frozen GIT_INIT consent, otherwise the run aborts",
+            "git_workspace.py prepare creates an isolated copy for non-Git inputs",
         )
         return
     report.add("git", "workspace", "ok", f"git repository ready: {code_dir}")
-
-
-def check_device(
-    report: Report, python_exe: str, cann_command: str, device: int
-) -> None:
-    devices = glob.glob("/dev/davinci*")
-    if not devices:
-        report.add(
-            "device-nodes",
-            "device",
-            "fail",
-            "no /dev/davinci* nodes",
-            "check the driver",
-        )
-        return
-    report.add("device-nodes", "device", "ok", f"{len(devices)} nodes")
-    probe = (
-        f"import torch, torch_npu; "
-        f"torch.npu.set_device({device}); "
-        f"x = torch.randn(64, device='npu'); "
-        f"free, total = torch.npu.mem_get_info(); "
-        f"print('init ok; HBM free %.1f/%.1f GB' % (free/2**30, total/2**30))"
-    )
-    code, output = run_shell(
-        f"{cann_command} && {shlex.quote(python_exe)} -c {shlex.quote(probe)}",
-        timeout=180,
-    )
-    if code == 0:
-        report.add("device-init", "device", "ok", output)
-        return
-    if "507033" in output or "Operation not permitted" in output:
-        report.add(
-            "device-init",
-            "device",
-            "warn",
-            "device busy (aclError 507033) — shared device; retry when free",
-            "wait for the current occupant or use another device",
-        )
-    else:
-        report.add(
-            "device-init",
-            "device",
-            "fail",
-            f"init failed: {output[-240:]}",
-            "fix driver/runtime pairing or the device id",
-        )
 
 
 def check_disk(report: Report, out_path: Path) -> None:
@@ -808,9 +591,7 @@ def _parse_arguments() -> argparse.Namespace:
         default=None,
         help="ops-test-kit root (default: $TTK_ROOT or common paths)",
     )
-    parser.add_argument("--device", type=int, default=0)
     parser.add_argument("--out", default=None, help="JSON report output path")
-    parser.add_argument("--skip-device", action="store_true")
     parser.add_argument("--skip-build", action="store_true")
     parser.add_argument(
         "--validation-runner",
@@ -856,8 +637,6 @@ def _run_preflight_checks(
         check_git(report, code_dir)
         if not args.skip_build:
             check_build(report, code_dir)
-    if not args.skip_device:
-        check_device(report, python_exe, cann_command, args.device)
     check_disk(report, request_path.parent)
     return python_exe, cann_command, code_dir, backend, environment_path
 

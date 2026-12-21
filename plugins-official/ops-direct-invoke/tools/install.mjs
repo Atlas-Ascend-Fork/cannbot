@@ -292,9 +292,6 @@ export async function initialize({ options, pluginDir, sourceRepositoryRoot, sou
     report("安装性能优化插件 ops-perf-optimize");
     performance = await install({ ...options, pluginId: "ops-perf-optimize", pluginDir: undefined,
       overrideSkills: undefined, target: config.performance_root, registerNative: false, summary: false,
-      // The knowledge installer uses its generic .agents layout for these clients.
-      knowledgeConsumer: ["pi", "hermes"].includes(options.tool)
-        ? { client: "codex", useResolvedRoot: true } : undefined,
       skills: shared?.root ?? options.skills });
     report("准备性能插件资源与 OpModel 运行时");
     const { findPluginDirectory } = await import(pathToFileURL(join(installerRoot, "lib/plugin-bundle.js")).href);
@@ -382,6 +379,11 @@ export async function initialize({ options, pluginDir, sourceRepositoryRoot, sou
       const cleaner = external.find((entry) => entry.name === dependency.cleanMarkdownWithSkill);
       const checkout = join(options.target, ".cannbot/dependencies", NAME, dependency.name);
       if (!cleaner || !existsSync(join(checkout, ".git"))) continue;
+      // The perf installer cleans before publishing an immutable checkout.
+      if (performance && perfDependencyNames.has(dependency.name)) {
+        const prepared = join(config.performance_root, ".cannbot/dependencies", performance.plugin, dependency.name);
+        if (existsSync(prepared) && realpathSync(prepared) === realpathSync(checkout)) continue;
+      }
       const script = join(cleaner.source, "scripts/clean_markdown.py");
       if (!existsSync(script)) continue;
       const result = spawnSync("python3", [script, "--dir", checkout, "--no-backup", "--quiet"],

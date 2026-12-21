@@ -16,6 +16,7 @@ selected full cards and degrade to kb_unavailable without blocking the workflow.
 """
 
 import json
+import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -53,6 +54,7 @@ def test_install_declares_knowledge_repo_without_bundling_legacy_query() -> None
     assert manifest["dependencies"] == [
         "ops-perf-optimize-skills",
         "gitcode-toolkit-skill",
+        "tool-npu-compute-skill",
     ]
 
 
@@ -65,8 +67,32 @@ def test_marketplace_does_not_reinstall_the_legacy_query_bundle() -> None:
     quickstart = read(ROOT / "quickstart.md")
     assert "ops-perf-install-check" in quickstart
     installer = read(ROOT / "installer" / "install-knowledge.sh")
-    assert '"$TARGET" consumer --skip-repository-update' in installer
+    assert (
+        '"$TARGET" "$PROFILE" --knowledge-root "$DESTINATION" --skip-repository-update'
+        in installer
+    )
     assert "discover --json" in installer
+
+
+def test_perf_marketplace_matches_shared_skill_sources() -> None:
+    sources = json.loads(read(ROOT / "plugin-sources.json"))
+    gitlink = subprocess.check_output(
+        ["git", "ls-files", "-s", "--", sources["skillsRepository"]],
+        cwd=REPO,
+        text=True,
+    ).split()[1]
+    entries = {
+        p["name"]: p
+        for p in json.loads(read(REPO / ".claude-plugin/marketplace.json"))["plugins"]
+    }
+    expanded = []
+    for name in entries[ROOT.name]["dependencies"]:
+        plugin = entries[name]
+        source = plugin["source"]
+        assert source["sha"] == gitlink
+        assert source["url"] == "https://gitcode.com/cann/cannbot-skills.git"
+        expanded.extend(str(Path(source["path"]) / skill) for skill in plugin["skills"])
+    assert sorted(expanded) == sorted(sources["skills"])
 
 
 def test_default_dispatch_omits_optional_root_fields() -> None:

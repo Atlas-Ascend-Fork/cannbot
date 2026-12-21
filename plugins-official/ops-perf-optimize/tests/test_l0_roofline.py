@@ -121,6 +121,11 @@ def test_dominant_pipe_and_annotate_frontier_never_prunes(tmp_path):
         if n.get("explore_tag") == "open"
     )
     assert search.validate_frontier(ann)
+    assert l0_roofline.main(argv[:-1]) == 0
+    updated = json.loads(f_in.read_text())
+    evidence = updated["prefilter"]["l0"]["evidence"]
+    assert all(item["path"] != str(f_in) for item in evidence)
+    assert search.validate_frontier(updated)
 
 
 def test_cli_engine_report_keeps_pruning_disabled(tmp_path):

@@ -10,12 +10,12 @@
 
 | 阶段 / ROLE | 派发方式 | 执行 Skill |
 |---|---|---|
-| 基线评估 / `baseline` | 通用 subagent + 加载 `ops-perf-baseline-evaluate`（两次派发：定稿 → 采集） | `ops-perf-baseline-evaluate` |
+| 基线评估 / `baseline` | 通用 subagent + 加载 `ops-perf-baseline-evaluate` | `ops-perf-baseline-evaluate` |
 | 诊断分析 / `analysis` | 通用 subagent + 加载 `ops-perf-analysis` | `ops-perf-analysis` |
 | 实施验证 / `implementation` | 通用 subagent + 加载 `ops-perf-implementation` | `ops-perf-implementation` |
 | 后处理 / `integration` | 通用 subagent + 加载 `ops-perf-postprocess` | `ops-perf-postprocess` |
 
-**git 版本管理是 harness 贯穿机制**（单点协议 `$WORKFLOW_ROOT/workflows/references/harness-git.md` + 单点脚本 `git_workspace.py`），不属于任何单一阶段：基线定稿在基线评估派发 1，worktree 由主 Agent 在两次派发之间机械调用建立，attempt commit / final 标签 / 合并交付贯穿实施与后处理，两个后端同构。基线评估分两次派发：派发 1 定稿基线 commit（HEAD/upstream 已提交状态；GIT_INIT/DIRTY_POLICY 处置），派发 2 在 run worktree 上构建原实现、建立功能基线并采集。用例生成归 baseline；每轮由实施代理执行一个隔离方案（两个后端均为工作分支上的一个 attempt commit），评估后决定保留候选或基线，独立构建/静态检查可并行。主 Agent 负责请求接入、设备排他调度、scope 冻结、门禁复核、选择登记、恢复和报告，不制定优化算法或修改候选。
+基线角色一次完成[工作区准备](../workflows/references/harness-git.md)、用例准备、构建与采集。主 Agent 负责请求、设备调度、范围、验收、选择登记、恢复和报告。独立构建与静态检查可并行。
 
 ### 运行目录布局
 
@@ -24,9 +24,10 @@
 ```text
 $OUTPUT_DIR/
 ├── optimization-request.json、run-manifest.json、workflow-state.json、性能调优报告.md   # run 级，脚本管理，固定在根目录
-├── baseline/        预检、冻结集合 CSV、环境报告、目标证据与逐 case 目标、基线定稿与 worktree 身份（workspace-manifest）、构建/harness 证据、功能基线与兼容矩阵、原实现身份
+├── baseline/        预检、冻结集合 CSV、环境报告、目标证据与逐 case 目标、基线与工作区身份（workspace-manifest）、构建/harness 证据、功能基线与兼容矩阵、原实现身份
 ├── analysis/        roundN/（分析报告、实施契约、隔离 scope、调度模型、调优选例）
-├── implementation/  roundN/（attempt 工程与证据、采集与 effect、终选）、最终全集验收与 final 标签（两个后端统一）
+├── source-evidence/  仅保存工作区内作为证据的源码文件
+├── implementation/  roundN/（探索证据、采集与 effect、终选）、最终全集验收与 final 标签（两个后端统一）
 └── integration/     合并条件分路（fast-forward 等价证据或全集 gate）、安全门禁、回路由与 VERIFY_REPORT
 ```
 
@@ -34,11 +35,11 @@ $OUTPUT_DIR/
 
 ### 语言后端
 
-`backend=ascendc|cannbot_dsl` 属于请求/manifest 输入身份，旧请求缺省为 ascendc，不从 .py 后缀猜测。DSL 还冻结 `dsl.repo_root`（领域文档/样例参考）、`dsl.entrypoint`（module:callable 原公开入口）、`dsl.execution_mode=jit|aot`、`dsl.workload_scope=network_cases`。repo_root 不是候选 import 的后备路径。
+`backend=ascendc|cannbot_dsl` 属于请求/manifest 输入身份，默认 ascendc，不从 .py 后缀猜测。DSL 还冻结 `dsl.repo_root`（领域文档/样例参考）、`dsl.entrypoint`（module:callable 原公开入口）、`dsl.execution_mode=jit|aot`、`dsl.workload_scope=network_cases`。repo_root 不是候选 import 的后备路径。
 
 DSL 默认 standard，围绕指定网络 case 优化，不自动生成 1000 条泛化库存。用户明确 generalization 才沿原模式执行；不静默切换。功能使用原 pytest/checker/golden 和必要修改边界，保持功能/性能全集与影响路径验收。网络性能 case 需冻结长度、索引/页表分布、mask、量化及 metadata 配置，不仅 shape。
 
-五个角色和阶段键保持不变，Agent 的原有技能依赖全部保留。先加载本阶段 Skill 和共享验证，再按 backend 选择执行步骤：AscendC 使用原阶段步骤；DSL 按本阶段 Skill 的语言路由执行（共享验证与领域边界见 ops-perf-acceptance-criteria 的 references/cannbot-dsl.md），使用原测试入口，并交付编译及实际加载证据。原测试使用 TTK 时保留 TTK；原工程包含 Native/AOT、C++ 扩展或注册入口时保留对应构建与集成检查。纯 Python/JIT 输入不要求改造成 C++ 注册工程。阶段依赖、exact/forbidden、身份、全集、抖动和恢复门禁均须满足；语言选择不允许跳过门禁。其他声明技能按本阶段实际任务使用，客户端自动预加载不改变其适用范围。
+先加载本阶段 Skill 和共享验证，再按 backend 选择执行步骤：AscendC 使用原阶段步骤；DSL 按本阶段 Skill 的语言路由执行（共享验证与领域边界见 ops-perf-acceptance-criteria 的 references/cannbot-dsl.md），使用原测试入口，并交付编译及实际加载证据。原测试使用 TTK 时保留 TTK；原工程包含 Native/AOT、C++ 扩展或注册入口时保留对应构建与集成检查。纯 Python/JIT 输入不要求改造成 C++ 注册工程。阶段依赖、exact/forbidden、身份、全集、抖动和恢复门禁均须满足；语言选择不允许跳过门禁。其他声明技能按本阶段实际任务使用，客户端自动预加载不改变其适用范围。
 
 主 Agent 将 DSL 仓库与领域原文件路径、原测试、dsl-environment.json、编译依据按职责放入 INPUT_ARTIFACTS；analysis 接收适用的知识来源、最佳实践、优化方法和理论建模的概览、索引与适用范围，按 `ops-perf-analysis` 的「Agent 的参考输入」结合当前证据自主选择资料与方案，各项之间没有固定先后顺序；MC²、AscendC 静态性能检视和 AscendC API 文档检索不作为 DSL 参考输入。implementation 消费已冻结方案及其采用的证据。基线评估（工作区功能基线）、最终实施、后处理交接增加 dsl-compile-evidence.json，workflow_state.py 在 complete 时机械验证并登记编译/加载依赖。仅有源码与二进制 SHA、同名 kernel 或进程 exit 0 不能代替血缘证明。
 
@@ -47,7 +48,7 @@ DSL 分析生成实施契约前必须执行本阶段 [方案净收益评估](../
 原短程序可整体重排合法计算流，scope 按真实依赖和公开接口确定；不要求虚构 C++ 模板。性能收益以上板完整调用及同协议证据判定，编译/初始化成本单列。修改同文件 Python wrapper 时逐项审阅其公开契约。
 先识别现有目标设备的 `NpuArch` 和具体型号，在可用设备上完成验证；`TARGET_SOCS` 和原始证据记录实际测试型号。优化适用范围按 `NpuArch` 族确定，同族代码须泛化，未测型号不得记为已验证。
 
-主 Agent 按[启动配置表](request-intake.md)定稿请求，交给 baseline 执行依赖/NPU 检查与集合冻结。环境有 fail 时禁止 freeze；warn 有理由可继续。`existing/reuse_performance` 使用确定性脚本，生成是可选动作。性能调优子集超过上限的确认提案由 baseline 返回主 Agent，确认后继续，不静默重选。仅性能对标卡不同不自动切换为 generalization。
+主 Agent 按[启动配置表](request-intake.md)定稿请求，交给 baseline 执行依赖检查与集合冻结。环境有 fail 时禁止 freeze；warn 有理由可继续。`existing/reuse_performance` 使用确定性脚本，生成是可选动作。性能调优子集超过上限的确认提案由 baseline 返回主 Agent，确认后继续，不静默重选。仅性能对标卡不同不自动切换为 generalization。
 
 baseline 允许在 freeze 前以 REQUEST 派发，此时 RUN_MANIFEST/WORKFLOW_STATE 为 pending；freeze 后初始化状态。后续合法 attach/confirm 必须 sync-manifest；未声明的身份变化为 stale_inputs。主 Agent 串行接入集合更新，不让多个代理并发修改 manifest。
 
@@ -57,20 +58,20 @@ baseline 允许在 freeze 前以 REQUEST 派发，此时 RUN_MANIFEST/WORKFLOW_S
 
 | 阶段 | 必要输入 | 输出与放行条件 |
 |---|---|---|
-| baseline | 已确认 request、原代码/库存、对标配置 | 派发 1：基线 commit 定稿（HEAD/upstream 已提交状态，GIT_INIT/DIRTY_POLICY 处置）；派发 2：worktree 上原实现构建/加载证据、`functional-acceptance.md`（strict/conditional）、`source-compatibility.md`、`workspace-manifest.json`、`preflight-report.json`、`环境检查报告.md`、冻结集合、`performance-targets.json`、`性能目标.md`；原实现实测另有 `execution-identity.json`；环境无 fail，目标精确覆盖性能全集 × TARGET_SOCS，功能库存就绪，原工程目标分支与用户工作树零改动（git 机械操作除外） |
-| analysis | 当前可信基线、冻结目标/调优集合、已有性能证据 | 一份 `analysis/roundN/analysis.md`、一个就绪方案的 `implementation-contract-<scheme_id>.json` 和 source-isolation scope；每个 case 覆盖，计算映射/精度路径及方案收益与目标差额有证据对应，必要机制落入 required features，方案 exact/forbidden，知识卡引用有路径与采用/排除，主 Agent 冻结 scope；无就绪方案时交证据与下一诊断动作 |
+| baseline | 已确认 request、原代码/库存、对标配置 | 基线 commit、工作区中的原实现构建/加载证据、`functional-acceptance.md`（strict/conditional）、`source-compatibility.md`、`workspace-manifest.json`、`preflight-report.json`、`环境检查报告.md`、冻结集合、`performance-targets.json`、`性能目标.md`；原实现实测另有 `execution-identity.json`；环境无 fail，目标精确覆盖性能全集 × TARGET_SOCS，功能库存就绪，原工程目标分支与用户工作树零改动（git 机械操作除外） |
+| analysis | 当前可信基线、冻结目标/调优集合、已有性能证据 | 一份 `analysis/roundN/analysis.md`、本轮候选清单、就绪方案的 `implementation-contract-<scheme_id>.json` 和 source-isolation scope；每个 case 覆盖，计算映射/精度路径及方案收益与目标差额有证据对应，必要机制落入 required features，方案 exact/forbidden，知识卡引用有路径与采用/排除，主 Agent 冻结 scope；无就绪方案时交证据与下一诊断动作 |
 | implementation | 冻结方案/scope、当前与原始基线、用例/目标、`analysis.md` | 每轮 attempt 的探索或验收结果、`selection.json`（含 attempt 记录）、effect 摘要、构建/加载身份和原始测试/性能证据；退出循环时另交最终功能/性能全集报告和最终保留身份（两个后端统一为 final 标签） |
-| integration | 最终保留 commit 与验收证据、workspace-manifest、两个全集 | 合并条件判定（fast-forward 等价：`merge-equivalence.json` + 复用清单免重测；并发变更：重新冻结 scope + 全量复测）、目标 SoC 的 `postprocess-performance-<soc>.json`、安全 gate、回路由复验、可选的代码检视报告、`VERIFY_REPORT.md`；原入口保持、非目标族不变、按后处理策略验收 |
+| integration | 最终保留 commit 与验收证据、workspace-manifest、两个全集 | 合并条件判定（fast-forward 等价：`merge-equivalence.json` + 复用清单免重测；并发变更：重新冻结 scope + 新实现全集复验）、目标 SoC 的 `postprocess-performance-<soc>.json`、安全 gate、回路由复验、可选的代码检视报告、`VERIFY_REPORT.md`；原入口保持、非目标族不变、按后处理策略验收 |
 
 计算映射、精度路径与理论建模在 analysis 搜索、比较方案时按分析 Skill 的[分析标准](../../ops-perf-analysis/references/analysis-execution.md#分析标准)评估并按需取证。交接复核其采用/排除依据与证据可信度，未决结构方向沿用原台账；不以性能预测模型的运行成功或预测精度作为实施放行条件。implementation 消费冻结机制并提供实际实现及验证证据；精度、安全及实测终选规则不变。
 
 调度契约**按需开启**（新请求默认不冻结，create-request 显式 `--schedule-policy` 或 request 写入该字段才启用）：仅当候选方案涉及跨 tile、多 engine 或异步缓冲复用时才值得付出模型填写与检查成本；非异步调度类方案直接跳过。启用 `manifest.configuration.schedule_policy={"id":"schedule_contract_v1","version":1}` 时，analysis/implementation 按 [调度契约](../../ops-perf-acceptance-criteria/references/async-schedule-contract.md) 交接候选模型与检查报告。analysis 在原阶段内完成 A1 独立程序/微任务恢复、A2 数据/资源/复用与事件约束检查、A3 本轮唯一候选模型；主 Agent 核验适用性、未知项与身份后冻结。implementation 先消费契约，再核对实际生成代码和运行/序列证据。模型可行不等于 eligible，更不等于更快。同步/所有权关键未知先 probe；纯性能收益 unknown 不阻止合法候选实测。integration 的路由、编译选路或输入分支改变时，对新身份重新核验，不能把满 tile 的证据外推到未覆盖路径。旧 request/manifest 缺字段保持原门禁；新策略不重写历史状态。
 
-阶段返回 `status`、产物绝对路径、代码/二进制 SHA、门禁结论、未决证据与下一动作。证据身份与覆盖完全相同时复用已有证据，不重采择优。
+阶段返回 `status`、产物绝对路径、代码/二进制 SHA、门禁结论、未决证据与下一动作。
 
-性能统一入口为 `ops-profiling-report`；调用前只约定目标、身份、输入输出与采样计划，后端选择和依赖探测由报告入口负责。工作流按 [报告采集与性能证据](../../ops-perf-acceptance-criteria/references/profile-evidence.md) 保留默认 median 与显式 confidence 两条路径；独立报告不反向加载工作流。报告入口无法覆盖的目标边界保持 pending。源码、构建、实际加载、输入与协议未变时复用有效证据。
+各阶段以 `inspect.performance_standard` 读取[当前性能标准](../../ops-perf-acceptance-criteria/references/performance-jitter-policy.md)。性能统一入口为 `ops-profiling-report`；调用前只约定目标、身份、输入输出与采样计划，后端选择和依赖探测由报告入口负责。正式计时按[统一采集协议](../../ops-perf-acceptance-criteria/references/performance-collection.md)执行。报告入口无法覆盖的目标边界保持 pending。
 
-原实现性能对标在正式功能或性能采集前先通过 execution identity 门禁：冻结源码、本次构建产物与实际加载产物必须形成可复核的同源链。**v13 过渡设计说明**：执行身份层的源码主键仍是目录树哈希（source-tree-v1），git 身份（基线 commit/树哈希）在 manifest 中作为附加事实记录，尚未作为身份链主键——这是为 DSL/非 git 输入与历史证据复用保留的双重口径，属已知过渡态；集成后如需重验执行身份，用 `git archive <基线 commit>` 导出作为字节归档（与旧 original_snapshot 逐字节等价）。为取得实际加载路径而执行的专用身份探针不产生功能、精度或性能结论。身份不成立时只修正构建或加载路由；不得把该运行的现象归因于冻结源码。身份成立后的基线失败只在本阶段完成故障归类所需的最小复现与对照，根因搜索留给诊断或实施阶段。
+原实现性能对标在正式功能或性能采集前先通过 execution identity 门禁：冻结源码、本次构建产物与实际加载产物必须形成可复核的同源链。登记基线 commit 和 tree。为取得实际加载路径而执行的专用身份探针不产生功能、精度或性能结论。身份不成立时只修正构建或加载路由；不得把该运行的现象归因于冻结源码。身份成立后的基线失败只在本阶段完成故障归类所需的最小复现与对照，根因搜索留给诊断或实施阶段。
 
 派发中的事实必须引用对应身份的证据；待验证的源码路由、完成度或精度解释写成待办，不能写进 ACCEPTANCE 充当已成立前提。父子结论冲突时以冻结输入和实际证据核对差异；不得以派发文字覆盖失败 gate、改变比较器或放宽 scope。能在原授权内补齐的证据由原阶段继续，涉及契约变更才返回主 Agent 决策。
 
@@ -80,15 +81,17 @@ baseline 允许在 freeze 前以 REQUEST 派发，此时 RUN_MANIFEST/WORKFLOW_S
 
 standard：基线评估（定稿 + 工作区功能基线与采集）→ 每轮 analysis → implementation → 主 Agent 登记终选 → 下一轮或 integration。每轮分析和实施把策略/效果写入现有 `analysis.md` 与 `selection.json`；下一轮分析读取此前 `analysis.md` 和 `selection.json`，复用已证实机制和失败分类。这些字段不参与候选选择或验收门禁，但缺记录须在报告中如实说明原因。
 
+**每轮候选清单**。标准和泛化调优都由主 Agent 在每轮分析保存点登记[候选清单](../../ops-perf-acceptance-criteria/references/architecture-search.md#候选前沿与搜索执行frontier)，包括同轮单派发和零方案轮次。下一轮将 `inspect.search.pending_candidates` 与上一轮选择结果交给负责分析的 Agent，复核仍未尝试的方向。清单不设脚本验收门禁。
+
 **逐 case 收敛账本**：工作流维护机器计算的 `case_convergence` 账本（`case_ledger.py`）。每个性能保存点完成时按 `performance-targets.json` × 累计实测自动重算：case 状态为 `pending`（未测）/`headroom_open`（已测未达标）/`optimized`（逐 SoC 实测 ≤ 冻结目标）/`converged`（有绑定当前参考实现的逐 case verdict 证据）/`waived`（用户显式豁免）；verdict 绑定实现身份，参考实现晋升即降级 `stale`。下轮分析输入必须携带剩余未达标清单；账本不可用时如实报告，不得据缺席推断收敛。
 
-**同轮单派发（默认）**：延续方向（carry code、同方向精化、组合既有组件）的轮次默认按"同轮诊断修订"走**单次实施派发**——实施信封附带本轮方案上下文（上一轮 analysis 摘要、selection 结果、契约与 scope 引用），实施代理在既有"同轮未终选诊断修订"机制内完成方案确认与实施；不为每次延续新开独立分析派发。仅当出现**新方向、search 重规划、候选失败分类或首轮分析**时才派发独立分析。分析独立派发的产物仍是唯一契约真源；单派发不放宽任何门禁。最终保留 commit 上的全集验收由 implementation 完成（两个后端统一为 final 标签）。baseline 也参与选择，无有效收益时保留 baseline；未实测的拼接代码不参与选择。`expected_effect`、历史 `abandon_if` 和整体优化目标不是候选淘汰条件，有有效净收益的候选即使未达目标也可保留并进入下一轮。每轮按同协议逐 case 核对实测净收益与剩余目标差额。
+主 Agent 按任务需要安排分析分工。实施代理兼做分析时，交接上一轮分析摘要、终选结果和修改范围。最终保留 commit 上的全集验收由 implementation 完成（两个后端统一为 final 标签）。baseline 也参与选择，无有效收益时保留 baseline；未实测的拼接代码不参与选择。`expected_effect`、历史 `abandon_if` 和整体优化目标不是候选淘汰条件，有有效净收益的候选即使未达目标也可保留并进入下一轮。每轮按同协议逐 case 核对实测净收益与剩余目标差额。
 
-每轮只冻结并实施一个方案（一个 attempt），契约内耦合的架构特性作为整体评估。允许在同一契约和 scope 内诊断、修复实现；需要改变优化方向、依赖或范围时，先记录本轮处置和保留实现，再在下一轮重新分析、冻结。诊断证据不能提升基线或替代终选。正式确认计划注册后，按原采集协议完成，不得把慢样本改称探索后择优重采。
+每轮最多冻结并实施一个方案（一个 attempt），契约内耦合的架构特性作为整体评估。允许在同一契约和 scope 内诊断、修复实现；需要改变优化方向、依赖或范围时，先记录本轮处置和保留实现，再在下一轮重新分析、冻结。诊断证据不能提升基线或替代终选。正式确认计划注册后，按原采集协议完成，不得把慢样本改称探索后择优重采。
 
-新请求冻结 `search_policy={"id":"architecture_search_v1","version":1}`，按 [搜索决策](../../ops-perf-acceptance-criteria/references/architecture-search.md) 在既有 analysis/implementation 交接中登记契约依赖与实测结果。连续三次**可比较的候选评估**未刷新最优、决策耗尽或已测架构瓶颈触发重新分析；编译/精度失败和无效采集分别处置，统计待确认先补证，不计作无收益。每轮结束后读取 `inspect.search.next_action` 决定下一轮的分析重点。重规划从最早受影响的决策展开，保留可信实现；它不增加用户轮数、不重置泛化计数、不构成自动退出条件。实际停止仍按下文目标与完成规则。search 契约的父实现在两个后端统一用 git 模式 `{"commit","tree"}`（由 conformance 对照冻结基线 revision 核验）。
+新请求冻结 `search_policy={"id":"architecture_search_v1","version":1}`，按 [搜索决策](../../ops-perf-acceptance-criteria/references/architecture-search.md) 在既有 analysis/implementation 交接中登记契约依赖与实测结果。连续三次**可比较的候选评估**未刷新最优、决策耗尽或已测架构瓶颈提示重新分析；编译/精度失败和无效采集分别处置，统计待确认先补证，不计作无收益。每轮结束后读取 `inspect.search.next_action` 决定下一轮的分析重点。重规划从最早受影响的决策展开，保留可信实现；它不增加用户轮数、不重置泛化计数、不构成自动退出条件。实际停止仍按下文目标与完成规则。search 契约的父实现在两个后端统一用 git 模式 `{"commit","tree"}`（由 conformance 对照冻结基线 revision 核验）。
 
-`fixed_rounds` 执行已确认轮数，默认 5 轮；`target` 使用冻结的 metric/comparison/value/unit，可选 max_rounds，无显式上限则不另设上限。每轮恰好一份实施契约、恰好一个 attempt；候选在功能门禁、序列压测或性能比较中不达标时，本轮结论为保留当前基线（搜索决策按其失败分类处置），下一轮重新分析。`target` 的性能循环只在目标达成、显式轮数/用户停止条件到达，或证据证明所有仍可能填补目标差额的合法方向均不可实施后结束。某轮零实施契约、候选退化、连续数轮无改善、缺少物理 roofline，均不单独证明“没有可信方向”；一次候选退化须先区分机制、实现、正确性和证据问题。循环停止不截断未完成的精度诊断。
+`fixed_rounds` 执行已确认轮数，默认 5 轮；`target` 使用当前用户目标 metric/comparison/value/unit，可选 max_rounds，无显式上限则不另设上限。有就绪方案时每轮一份实施契约、一个 attempt；精度或功能失败时保留原参考。性能暂时未改善的正确实现可作为下一轮探索起点，独立保留最快合格的全集版本。`target` 的性能循环只在目标达成、显式轮数/用户停止条件到达，或证据证明所有仍可能填补目标差额的合法方向均不可实施后结束。某轮零实施契约、候选退化、连续数轮无改善、缺少物理 roofline，均不单独证明“没有可信方向”；一次候选退化须先区分机制、实现、正确性和证据问题。循环停止不截断未完成的精度诊断。
 
 **预算停止与收敛是不同的终态**：`finish --reason-code` 中 `no_material_improvement` 与 `ceiling_bound` 是**收敛声明**，受逐 case 硬门禁——账本存在任何 `pending`/`headroom_open` case、目标不可用或性能证据失效时被拒绝（退出码 2 + 未了结清单）；`budget_exhausted` 是**诚实预算停止**，用于轮数/预算耗尽且账本仍有未了结 case 的场景，终态记录由脚本附上机器生成的逐 case 汇总与未了结清单，报告措辞脚本渲染，禁止把预算耗尽报告成"优化不动"。freeze 阶段对 `fixed_rounds` 轮数与调优 case 数明显失配时输出 advisory，建议提高轮数、改 target 模式或按 shape 档位分批子 run。
 
@@ -100,13 +103,13 @@ standard：基线评估（定稿 + 工作区功能基线与采集）→ 每轮 a
 
 **剩余工作信封（分批续跑的官方机制）**：任意时点可用 `$WORKFLOW_SCRIPTS/workflow_state.py remaining-work --state <state> [--out <path>]` 从账本生成聚焦剩余 case 的后续 run 提案：**继承**冻结输入与基线身份、已验证机制（`mechanism.status=verified`）和已达标 case 结论；**不继承**失败先验、停滞计数与 retry 封锁（同机制可在新证据下重新尝试）。信封只是续跑提案，不是原 run 的收敛结论；用 `remaining_cases` 构造新 run 的调优集合时按身份复用基线证据，不得拼接不同实现的历史性能。超大调优集（超 `input-freezing` 上限需确认）建议按 shape 档位分批子 run，每批独立循环、共享基线。
 
-分析发现的结构性方向是跨轮义务，登记进 `workflow-state` 的结构方向台账（`$WORKFLOW_SCRIPTS/workflow_state.py structural-direction --id <稳定id> --status <status>`）：`not_attempted`/`blocked_by_scope` 为**未了结**（`blocked_by_scope` 在授权范围内重冻结后重试。需扩大授权时等待用户决定），`realized`/`infeasible_evidenced`/`blocked_by_precision` 为了结。**硬门禁**：台账存在未了结方向时，`$WORKFLOW_SCRIPTS/workflow_state.py finish --status success --reason-code completed` 被拒绝；须先把每个方向推进到了结态，或以 `finish --status awaiting_operator --reason-code structural_headroom_unrealized` 显式驻留交人工决策。运行时风险（死锁/同步）不能作为 `infeasible_evidenced` 的理由，须先经 `ascendc-sync-audit` 产出缓解方案或"风险不可避免"的证据。
+用 `workflow_state.py structural-direction --id <稳定id> --status <status>` 跨轮记录结构优化方向。扩大授权范围前由用户决定。运行时风险（死锁/同步）不能作为 `infeasible_evidenced` 的理由，须先经 `ascendc-sync-audit` 产出缓解方案或"风险不可避免"的证据。
 
 `ceiling_bound` 只停止性能探索：implementation 仍完成保留基线的交接和最终 demo 全集验收，随后进入 integration；完成剩余验收后再登记任务终态，是否达到用户目标据实报告。
 
 generalization 保留既有规则：
 
-- baseline 准备默认 1000 条性能/功能合一全集和精确覆盖的竞品证据，并在 worktree 上建立原实现功能基线。
+- baseline 准备默认 1000 条性能/功能合一全集和精确覆盖的竞品证据，并在工作区中建立原实现功能基线。
 - analysis 取得当前 NPU 全集性能及 ratio，每轮从 `ratio < 1.0` 中确定性选择最多 30 条；选例方法属于 analysis，计算口径属于共享验证。
 - implementation 先按 geomean ratio ≥ 1.0 且 min ratio ≥ 0.6 判断候选达标，再按原有 ratio/有效性能/复杂度顺序终选；内层最多 3 轮。
 - 达到内层门限、没有不达标 case 或内层到上限时，implementation 执行外层全集验证。全集未达标且未到上限时回 analysis；外层最多 2 次，恢复不清零计数。
@@ -119,7 +122,7 @@ generalization 保留既有规则：
 |---|---|
 | 请求/环境/对标缺失或集合未就绪 | 返回 baseline；需用户决定的缺口由主 Agent 汇总询问 |
 | 原始对标的源码、构建产物或实际加载产物身份不一致 | 返回 baseline 修正构建/加载路由；该身份上的运行结论全部失效 |
-| worktree、基线 commit、harness 或基线加载错误 | 返回 baseline（对应派发），冻结原工程不变 |
+| 工作区、基线 commit、harness 或基线加载错误 | 返回 baseline，冻结原工程不变 |
 | 采集证据缺失/失效、方案与契约不一致 | 返回 analysis；旧方案冻结范围不得被实施代理放宽 |
 | 单候选新增/恶化精度失败、符合性失败或压测崩溃 | implementation 修复或淘汰该 attempt，其他候选和当前基线继续；无其他活跃方案时保留基线，下一轮重新分析 |
 | 回集成接线、隔离或两类全集退化 | integration 修复接线或将真实输入条件回原代码，并复验新身份 |
@@ -137,15 +140,15 @@ generalization 保留既有规则：
 
 用户要求使用本地知识库，或通过 `CANNBOT_KNOWLEDGE_ROOT`、项目 `.cannbot/knowledge.env` 配置了知识仓时，在首次需要查询前从项目目录运行一次 `knowledge-query` 的 `discover --json`（用户指定仓根时传 `--knowledge-root`）。将结果中的绝对路径 `root` 作为 `KB_ROOT` 传给需要检索的阶段。未启用或用户明确关闭时省略本地检索和该字段。启用后不可用记 `kb_unavailable` 并继续。
 
-派发前主 Agent 必须读取本次 `ROLE` 对应的 `workflows/prompts/<role>.md`，按[通用信封](../workflows/task-prompts.md)和角色模板逐字段填写信封，并按[共享机执行纪律](../workflows/references/execution-discipline.md)填写 `RESOURCE_DISCIPLINE`（`nice -n 19`、CPU 线程上限、默认单卡与进程组清理，子代理交接自证）。信封内路径与工作流脚本调用必须是解析后的绝对路径，`$WORKFLOW_ROOT`/`$WORKFLOW_SCRIPTS` 是主 Agent 侧占位符而非环境变量；子 agent 在自己工作目录内的常规相对路径操作不受影响。同一 `ROLE` 已有 `in_progress` 或取消中的会话时，先核对保存点与产物再决定是否补派；预计超过 2 分钟的命令建议后台执行并轮询日志。
+按[通用信封](../workflows/task-prompts.md)派发，按[共享机执行纪律](../workflows/references/execution-discipline.md)填写 `RESOURCE_DISCIPLINE`。同一 `ROLE` 已有 `in_progress` 或取消中的会话时，先核对保存点与产物再决定是否补派；预计超过 2 分钟的命令建议后台执行并轮询日志。
 
 使用 `$WORKFLOW_SCRIPTS/workflow_state.py` 管理状态，具体命令和字段按需读取 `$WORKFLOW_ROOT/workflows/references/state-reporting.md`。主 Agent 派发前 mark in_progress，验收后 complete；诊断假设/候选变化时记录 progress。阶段没有真实开始时间就保留未知，不伪造耗时。
 
-保留 `phase.baseline/analysis/implementation/integration` 和原 round/gen 保存点（基线评估两次派发共用 `phase.baseline`，派发间由主 Agent 机械调用 harness 建 worktree，不另立阶段键）。phase.analysis 记录初次交接，轮内重复诊断用细粒度键；phase.implementation 在最终全集验收后完成。每轮 complete 前登记所保留实现的本轮与累计摘要，二者引用同一候选 CSV；原始基线不能换成上一轮基线或连乘加速比。
+保留 `phase.baseline/analysis/implementation/integration` 和原 round/gen 保存点。phase.analysis 记录初次交接，轮内重复诊断用细粒度键；phase.implementation 在最终全集验收后完成。每轮 complete 前登记所保留实现的本轮与累计摘要，二者引用同一候选 CSV；原始基线不能换成上一轮基线或连乘加速比。
 
-主 Agent 依据阶段结论登记状态；持续报告由脚本重绘；每轮刷新完整实测范围，最终引用回集成后的性能与身份。恢复前 verify 检查 manifest 和 artifact SHA；失效保存点不能被当作完成。版本变化按 [migration.md](migration.md) 审计，只失效受影响证据。
+主 Agent 依据阶段结论登记状态；持续报告由脚本重绘；每轮刷新完整实测范围，最终引用回集成后的性能与身份。恢复前 verify 检查 manifest 和 artifact SHA；失效保存点不能被当作完成。
 
-运行结束时，按后处理的 [知识卡使用评分](../../ops-perf-postprocess/SKILL.md#知识卡使用评分运行收尾)汇总实际采用的卡片，将评分随 `integration/VERIFY_REPORT.md` 归档并在最终交付中引用。评分不依赖知识回流开关；提前停止且未进入后处理时，由主 Agent 依据已有结果执行同一步骤，标明未验证范围，不为评分续跑任务。评分不改变终态或原验收判据。
+启用知识回流且提前结束时，主 Agent 按已有材料完成知识卡评分，不为评分续跑。
 
 中止或空返回后，先核对现有保存点和实际产物，只派发尚缺的工作。`verify` 只验证已登记文件是否改变，不证明其属于当前候选；未登记或归属不明的产物保留为未核验，不从文件存在、复制目录或工具 completed 推断完成。只有当前基线副本且无方案实现证据时，按未实施恢复。
 
@@ -156,7 +159,7 @@ generalization 保留既有规则：
 - 四个阶段的交接产物齐全。request、manifest、state 的冻结配置和集合身份一致。
 - 逐 case 收敛账本与报告一致：收敛类终态（`no_material_improvement`/`ceiling_bound`）要求全部冻结调优 case 处于 `optimized`/`converged`/`waived`；`scope=per_case` 目标下的 `success/completed` 同样要求账本完全了结，聚合指标达标不冒充逐 case 达标；预算停止用 `budget_exhausted` 并附未了结清单，不得与收敛互冒。
 - 拟晋升候选有符合性、隔离、构建、功能与可比较性能证据；screened 仅需实际探索材料和未采用原因。
-- 结构空间判定以算子内在最小成本 roofline 为普适锚点，`REFERENCE_PERF` 仅在恰有可比实现时作机会性增强、缺参考不阻塞不降级；结构方向台账无 `not_attempted`/`blocked_by_scope` 残留（否则终态为 `awaiting_operator` + `structural_headroom_unrealized`，不得伪装 `success/completed`）。
+- 结构空间判定以算子内在最小成本 roofline 为普适锚点，`REFERENCE_PERF` 仅在恰有可比实现时作机会性增强、缺参考不阻塞不降级。
 - 最终保留 commit（final 标签）完成功能/性能全集验收，原工程经条件化合并（fast-forward 等价或全量复验）交付，非目标芯片族与未涉及模板保持原实现。
 - 目标 SoC 上的两个全集均无新增或恶化的精度失败，性能通过后处理逐例门禁。回路由和 no-op 均须有最终身份的全集证据。
 - 存在冻结 GEIR 用例时，最终集成验收已完成清缓存后的四组合 GEIR 回归并全部通过；ACLNN 功能回归结果不作为 GEIR 通过证据。

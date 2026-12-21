@@ -19,6 +19,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 SCRIPTS = (
     Path(__file__).resolve().parents[1]
     / "skills"
@@ -27,6 +29,7 @@ SCRIPTS = (
 )
 sys.path.insert(0, str(SCRIPTS))
 
+from baseline_fixture import freeze_baseline, baseline_artifacts, complete_phases
 from test_round_performance_report import Run  # noqa: E402
 
 TARGET_US = 50.0
@@ -54,38 +57,40 @@ class LedgerRun(Run):
         root: Path,
         *,
         with_targets: bool = True,
+        ids=("a", "b", "c"),
         objective: dict | None = None,
     ):
-        super().__init__(root, objective=objective)
-        self.targets = None
-        if not with_targets:
-            return
+        code = root / "code"
+        code.mkdir()
+        (code / "kernel.cpp").write_text("// fixture")
+        cases = root / "cases.csv"
+        cases.write_text("case_id\n" + "".join(f"{name}\n" for name in ids))
+        manifest = freeze_baseline(root, code, cases)
+        data = json.loads(manifest.read_bytes())
+        # Exercise the ledger independently of architecture search.
+        request = Path(data["request"]["path"])
+        config = json.loads(request.read_bytes())
+        config.pop("search_policy")
+        data["configuration"].pop("search_policy")
+        if objective:
+            data["configuration"]["optimization_objective"] = objective
+        request.write_text(json.dumps(config))
+        from prepare_case_sets import identity
+
+        data["request"] = identity(request)
+        manifest.write_text(json.dumps(data))
+        super().__init__(root, manifest=manifest)
         self.targets = root / "performance-targets.json"
-        self.targets.write_text(
-            json.dumps(
-                {
-                    "schema_version": 1,
-                    "target_socs": ["Ascend950"],
-                    "cases": [
-                        {
-                            "case_id": case,
-                            "target_soc": "Ascend950",
-                            "target_us": TARGET_US,
-                        }
-                        for case in ("a", "b", "c")
-                    ],
-                }
+        if with_targets:
+            artifacts = baseline_artifacts(manifest, TARGET_US)
+            self.command(
+                "mark",
+                "--stage",
+                "phase.baseline",
+                "--status",
+                "complete",
+                *[item for path in artifacts for item in ("--artifact", path)],
             )
-        )
-        self.command(
-            "mark",
-            "--stage",
-            "phase.baseline",
-            "--status",
-            "complete",
-            "--artifact",
-            self.targets,
-        )
 
     def ledger(self) -> dict:
         return json.loads(self.state.read_text())["case_convergence"]
@@ -117,34 +122,6 @@ def _one_round(run, name, values, candidate):
     measured = run.performance(name, values)
     effects = run.effects(f"effect-{name}", original, measured)
     run.complete("round1.complete", (effects, effects), candidate)
-
-
-def _reset_targets(run, targets):
-    run.targets.write_text(
-        json.dumps(
-            {
-                "schema_version": 1,
-                "target_socs": ["Ascend950"],
-                "cases": [
-                    {
-                        "case_id": case_id,
-                        "target_soc": "Ascend950",
-                        "target_us": target_us,
-                    }
-                    for case_id, target_us in targets
-                ],
-            }
-        )
-    )
-    run.command(
-        "mark",
-        "--stage",
-        "phase.baseline",
-        "--status",
-        "complete",
-        "--artifact",
-        run.targets,
-    )
 
 
 def _subset_round(run, stage, name, case_id, value, candidate):
@@ -393,11 +370,12 @@ def test_remaining_work_envelope_inherits_facts_and_drops_priors(tmp_path):
     ]
     assert all(item["mechanism"]["status"] == "verified" for item in inherited)
     assert payload["source_state"]["path"] == str(run.state.resolve())
-    assert payload["source_manifest"]["path"] == str(
-        run.root / "run-manifest.json"
-    )
+    assert payload["source_manifest"]["path"] == str(run.root / "run-manifest.json")
     assert payload["inherit"]["reference_candidate"] == "cand-1"
-    assert payload["inherit"]["frozen_inputs"] == {}
+    assert (
+        payload["inherit"]["frozen_inputs"]
+        == json.loads((tmp_path / "run-manifest.json").read_bytes())["inputs"]
+    )
     assert "terminal" not in json.loads(run.state.read_text())
 
 
@@ -469,6 +447,7 @@ def test_per_case_objective_finish_requires_all_cases_met(tmp_path):
     )
     run.complete("round2.complete", (round_effects, cumulative), "cand-2")
     assert run.ledger()["cases"]["c"]["status"] == "optimized"
+    complete_phases(tmp_path / "run-manifest.json", run.command, [40, 100, 45])
     done = run.command(
         "finish",
         "--status",
@@ -490,6 +469,7 @@ def test_aggregate_and_legacy_objectives_allow_completed_with_disclosure(tmp_pat
         root.mkdir(parents=True, exist_ok=True)
         run = LedgerRun(root, objective=objective)
         _one_round(run, "cand", [40, 100, 100], "cand-1")
+        complete_phases(root / "run-manifest.json", run.command, [40, 100, 100])
         done = run.command(
             "finish",
             "--status",
@@ -507,8 +487,7 @@ def test_aggregate_and_legacy_objectives_allow_completed_with_disclosure(tmp_pat
 
 
 def test_cross_candidate_case_results_cannot_be_stitched_into_success(tmp_path):
-    run = LedgerRun(tmp_path, objective=_objective("per_case"))
-    _reset_targets(run, (("a", 50.0), ("b", 50.0)))
+    run = LedgerRun(tmp_path, objective=_objective("per_case"), ids=("a", "b"))
     _subset_round(run, "round1.complete", "first-a", "a", 40, "cand-1")
     _subset_round(run, "round2.complete", "second-b", "b", 45, "cand-2")
 
@@ -532,6 +511,7 @@ def test_cross_candidate_case_results_cannot_be_stitched_into_success(tmp_path):
     # unchanged: round3 supplies the missing case on cand-2 itself.
     _subset_round(run, "round3.complete", "second-a", "a", 40, "cand-2")
     assert run.ledger()["cases"]["a"]["status"] == "optimized"
+    complete_phases(tmp_path / "run-manifest.json", run.command, [40, 45])
     done = run.command(
         "finish",
         "--status",
@@ -575,18 +555,17 @@ def test_targets_are_baseline_owned_nonempty_finite_and_frozen(tmp_path):
         ((("a", float("nan")),), "finite and positive"),
         ((("a", float("inf")),), "finite and positive"),
     ):
-        _reset_targets(run, rows)
-        rejected = run.command(
-            "finish",
-            "--status",
-            "success",
-            "--reason-code",
-            "completed",
-            "--message",
-            "invalid targets must fail closed",
-            expected=2,
-        )
-        assert message in rejected["error"]
+        from case_ledger import targets_map
+
+        with pytest.raises(ValueError, match=message):
+            targets_map(
+                {
+                    "cases": [
+                        {"case_id": case, "target_us": value, "target_soc": "Ascend950"}
+                        for case, value in rows
+                    ]
+                }
+            )
 
 
 def test_target_coverage_is_checked_against_frozen_collection(tmp_path):
@@ -743,3 +722,20 @@ def test_create_request_defaults_to_per_case_scope_and_validates(tmp_path):
     assert (
         "target fields are valid only with --optimization-mode target" in result.stdout
     )
+
+
+def test_verdict_requires_registered_identity(tmp_path):
+    from case_ledger import verdict_issues
+
+    run = LedgerRun(tmp_path)
+    source = json.loads((tmp_path / "run-manifest.json").read_bytes())["inputs"]["code"]
+    assert run.ledger()["reference_candidate"] == source["sha256"]
+    verdict = run.verdict("a", source["sha256"])
+    payload = json.loads(verdict.read_bytes())
+    assert verdict_issues(payload, "a", None)
+    assert not verdict_issues(payload, "a", source["sha256"])
+    run.command(
+        "case-converge", "--case-id", "a", "--status", "converged", "--verdict", verdict
+    )
+    _one_round(run, "candidate", [90, 90, 90], "cand-1")
+    assert run.ledger()["cases"]["a"]["status"] == "headroom_open"

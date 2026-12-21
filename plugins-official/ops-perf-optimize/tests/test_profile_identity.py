@@ -9,12 +9,13 @@
 """Report integration with frozen policies and real Git worktree identities."""
 
 import json
+import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
-from test_npu_compute_evidence import evidence, fixture, prove, write
+from test_profile_evidence import evidence, fixture, replay, screening, write
 from prepare_case_sets import code_identity
 from summarize_performance_effects import summarize
 import search_policy
@@ -27,24 +28,20 @@ def rebind(paths, plan):
     write(paths[1], registration)
     collection = json.loads(paths[2].read_text())
     collection["plan"] = reference
+    for row in collection["samples"]:
+        path = Path(row["attempts"][0]["path"])
+        attempt = json.loads(path.read_text())
+        attempt["comparison_identity"] = plan["identities"][row["variant"]]
+        row["attempts"] = [write(path, attempt)]
     write(paths[2], collection)
 
 
-def test_confidence_plan_cannot_disable_frequency_verification(tmp_path):
+def test_plan_rejects_unknown_frequency_policy(tmp_path):
     paths = fixture(tmp_path)
     plan = json.loads(paths[0].read_text())
-    plan["frequency_policy"] = "record_only"
+    plan["frequency_policy"] = "unknown"
     write(paths[0], plan)
-    with pytest.raises(ValueError, match="require rated frequency"):
-        evidence.validate_plan(paths[0])
-
-
-def test_plan_cannot_silently_change_the_frozen_policy(tmp_path):
-    paths = fixture(tmp_path)
-    plan = json.loads(paths[0].read_text())
-    plan["kind"] = evidence.MEDIAN_KIND
-    write(paths[0], plan)
-    with pytest.raises(ValueError, match="frozen policy differs"):
+    with pytest.raises(ValueError, match="frequency policy"):
         evidence.validate_plan(paths[0])
 
 
@@ -62,6 +59,8 @@ def test_predeclared_independent_order_need_not_be_paired(tmp_path):
 
 
 def git_fixture(tmp_path):
+    git_exe = shutil.which("git")
+    assert git_exe is not None
     paths = fixture(tmp_path)
     plan = json.loads(paths[0].read_text())
     manifest_path = Path(plan["manifest"]["path"])
@@ -80,14 +79,14 @@ def git_fixture(tmp_path):
         ]
         for command in commands:
             subprocess.run(
-                ["git", "-C", str(source), *command], check=True, capture_output=True
+                [git_exe, "-C", str(source), *command], check=True, capture_output=True
             )
         if variant == "baseline":
             manifest["inputs"]["code"] = code_identity(source)
             worktree = tmp_path / "baseline-worktree"
             subprocess.run(
                 [
-                    "git",
+                    git_exe,
                     "-C",
                     str(source),
                     "worktree",
@@ -125,69 +124,20 @@ def git_fixture(tmp_path):
     return paths, plan, manifest, expected
 
 
-def test_worktree_report_proof_matches_gate_commit_and_tree(tmp_path):
+def test_worktree_collection_rechecks_actual_source(tmp_path):
     paths, plan, manifest, expected = git_fixture(tmp_path)
-    proof = write(tmp_path / "proof.json", prove(paths))
-    summary = summarize(
-        paths[3],
-        paths[4],
-        policy_id="confidence_effect_v1",
-        evidence_paths=[proof["path"]],
-    )
-    result = {
-        "outcome": "measured",
-        "effect_summary": write(tmp_path / "effect.json", summary),
-    }
-    contract = {
-        "case_ids": ["case"],
-        "target_socs": ["Ascend950"],
-        "search": {"baseline_performance": evidence.receipt(paths[3])},
-    }
-    assert (
-        search_policy.checked_measurement(result, manifest, contract, expected, [])
-        == summary
-    )
-    for field in ("commit", "tree"):
-        mismatched = {
-            **expected,
-            "candidate": {**expected["candidate"], field: "0" * 40},
-        }
-        with pytest.raises(ValueError, match="another candidate implementation"):
-            search_policy.checked_measurement(
-                result, manifest, contract, mismatched, []
-            )
+    replay(paths)
+    (tmp_path / "optimized/operator.cpp").write_text("changed")
+    with pytest.raises(ValueError, match="source|changed"):
+        replay(paths)
 
 
 def test_worktree_screening_validates_without_directory_gate_keys(tmp_path):
-    from npu_compute_report import timing
-
     paths, plan, manifest, expected = git_fixture(tmp_path)
-    reports = {}
-    for side, slot in [("baseline", 0), ("candidate", 1)]:
-        raw = evidence.receipt(tmp_path / f"captures/{slot}/unpacked/summary.jsonl")
-        info = json.loads(Path(raw["path"]).read_text())
-        reports[side] = write(
-            tmp_path / f"{side}/report.json",
-            {
-                "provider": "npu-compute",
-                "case_id": "case",
-                "status": "diagnostic_valid",
-                "performance_eligible": False,
-                "summary": raw,
-                "op_info": info,
-                "timing": timing(info),
-                "inspections": [],
-                "identity": {
-                    "execution_identity": plan["identities"][side][
-                        "execution_identity"
-                    ],
-                    "input_snapshot": plan["snapshot"],
-                },
-            },
-        )
+    reports = screening(paths)
     paths[3].write_text("case_id,total_us\ncase,100\n")
     paths[4].write_text("case_id,total_us\ncase,90\n")
-    summary = summarize(paths[3], paths[4], policy_id="confidence_effect_v1")
+    summary = summarize(paths[3], paths[4])
     result = {
         "outcome": "screened",
         "provisional": True,

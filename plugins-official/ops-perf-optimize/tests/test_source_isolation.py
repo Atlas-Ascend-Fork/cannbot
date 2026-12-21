@@ -19,6 +19,8 @@ from pathlib import Path
 
 import pytest
 
+from test_git_validator_clis import fixture_pair
+
 
 SCRIPT = (
     Path(__file__).resolve().parents[1]
@@ -33,6 +35,17 @@ assert SPEC and SPEC.loader
 ISOLATION = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(ISOLATION)
 TARGETS = ["Ascend950"]
+
+
+def validate(scope, baseline, candidate, targets):
+    base, changed = fixture_pair(baseline, candidate)
+    return ISOLATION.validate_source_isolation_git(
+        {**scope, "baseline_commit": base.commit},
+        base.repo,
+        base.commit,
+        changed.commit,
+        targets,
+    )
 
 
 def write(root: Path, name: str, text: str) -> None:
@@ -56,9 +69,8 @@ def prepared(tmp_path: Path) -> tuple[Path, Path, dict]:
     write(baseline, "CMakeLists.txt", "add_subdirectory(op_kernel)\n")
     shutil.copytree(baseline, candidate)
     scope = {
-        "schema_version": 1,
+        "schema_version": 2,
         "target_socs": TARGETS,
-        "baseline_files": ISOLATION.snapshot(baseline),
         "editable_ranges": {
             "op_kernel/entry.cpp": [
                 {
@@ -88,7 +100,7 @@ def prepared(tmp_path: Path) -> tuple[Path, Path, dict]:
 
 def test_copy_and_narrow_route_edits_pass(prepared) -> None:
     baseline, candidate, scope = prepared
-    report = ISOLATION.validate_source_isolation(scope, baseline, candidate, TARGETS)
+    report = validate(scope, baseline, candidate, TARGETS)
     assert report["decision"] == "pass"
     assert (baseline / "op_kernel/shared.h").read_bytes() == (
         candidate / "op_kernel/shared.h"
@@ -119,9 +131,8 @@ def test_diff_spans_use_exact_authorized_union_without_filling_gaps(
         ),
     )
     scope = {
-        "schema_version": 1,
+        "schema_version": 2,
         "target_socs": TARGETS,
-        "baseline_files": ISOLATION.snapshot(baseline),
         "new_files": {},
         "editable_ranges": {
             "kernel.cpp": [
@@ -135,12 +146,7 @@ def test_diff_spans_use_exact_authorized_union_without_filling_gaps(
             ]
         },
     }
-    assert (
-        ISOLATION.validate_source_isolation(scope, baseline, candidate, TARGETS)[
-            "decision"
-        ]
-        == expected
-    )
+    assert validate(scope, baseline, candidate, TARGETS)["decision"] == expected
 
 
 @pytest.mark.parametrize(
@@ -161,7 +167,7 @@ def test_shared_helpers_uninvolved_templates_and_build_routes_are_protected(
 ) -> None:
     baseline, candidate, scope = prepared
     write(candidate, path, text)
-    report = ISOLATION.validate_source_isolation(scope, baseline, candidate, TARGETS)
+    report = validate(scope, baseline, candidate, TARGETS)
     assert report["decision"] == "fail"
     assert any(path in error for error in report["failures"])
 
@@ -171,10 +177,7 @@ def test_all_target_socs_does_not_unlock_other_templates(prepared) -> None:
     scope["target_socs"] = ["Ascend910B", "Ascend950"]
     write(candidate, "op_kernel/uninvolved.h", "void OtherShape() { Optimized(y); }\n")
     assert (
-        ISOLATION.validate_source_isolation(
-            scope, baseline, candidate, scope["target_socs"]
-        )["decision"]
-        == "fail"
+        validate(scope, baseline, candidate, scope["target_socs"])["decision"] == "fail"
     )
 
 
@@ -185,12 +188,7 @@ def test_insertions_do_not_move_permission_to_neighboring_code(prepared) -> None
         "op_kernel/entry.cpp",
         "void ChangedInterface() {\n  if (TargetSoc()) Optimized(x);\n  else Legacy(x);\n}\n",
     )
-    assert (
-        ISOLATION.validate_source_isolation(scope, baseline, candidate, TARGETS)[
-            "decision"
-        ]
-        == "fail"
-    )
+    assert validate(scope, baseline, candidate, TARGETS)["decision"] == "fail"
 
 
 @pytest.mark.parametrize("change", ["delete", "undeclared_new", "missing_copy"])
@@ -202,30 +200,21 @@ def test_file_inventory_cannot_be_silently_changed(prepared, change) -> None:
         write(candidate, "common/override.h", "#define kTile 256\n")
     else:
         (candidate / "op_kernel/arch35/optimized.h").unlink()
-    assert (
-        ISOLATION.validate_source_isolation(scope, baseline, candidate, TARGETS)[
-            "decision"
-        ]
-        == "fail"
-    )
+    assert validate(scope, baseline, candidate, TARGETS)["decision"] == "fail"
 
 
-@pytest.mark.parametrize(
-    "field", ["baseline_files", "target_socs", "copied_from", "range"]
-)
+@pytest.mark.parametrize("field", ["target_socs", "copied_from", "range"])
 def test_invalid_or_stale_scope_is_rejected(prepared, field) -> None:
     baseline, candidate, original = prepared
     scope = copy.deepcopy(original)
-    if field == "baseline_files":
-        scope["baseline_files"].pop("common/params.h")
-    elif field == "target_socs":
+    if field == "target_socs":
         scope[field] = ["Ascend910B"]
     elif field == "copied_from":
         scope["new_files"]["op_kernel/arch35/optimized.h"][field] = "../outside.h"
     else:
         scope["editable_ranges"]["op_kernel/entry.cpp"][0]["end"] = 500
     with pytest.raises(ValueError):
-        ISOLATION.validate_source_isolation(scope, baseline, candidate, TARGETS)
+        validate(scope, baseline, candidate, TARGETS)
 
 
 @pytest.mark.parametrize("kind", ["symlink", "hardlink", "directory_symlink"])
@@ -243,18 +232,13 @@ def test_aliasing_original_source_is_rejected(prepared, kind) -> None:
         else:
             path.hardlink_to(baseline / "common/params.h")
     with pytest.raises(ValueError, match="isolated"):
-        ISOLATION.validate_source_isolation(scope, baseline, candidate, TARGETS)
+        ISOLATION.snapshot(candidate)
 
 
 def test_reports_do_not_become_source_changes(prepared) -> None:
     baseline, candidate, scope = prepared
     write(candidate, "scheme-conformance.json", '{"decision": "pass"}\n')
-    assert (
-        ISOLATION.validate_source_isolation(scope, baseline, candidate, TARGETS)[
-            "decision"
-        ]
-        == "pass"
-    )
+    assert validate(scope, baseline, candidate, TARGETS)["decision"] == "pass"
 
 
 @pytest.mark.skipif(
@@ -285,23 +269,17 @@ def test_xllm_shared_code_mutation_in_physical_copy_is_rejected(
     shutil.copytree(original, baseline)
     shutil.copytree(original, candidate)
     scope = {
-        "schema_version": 1,
+        "schema_version": 2,
         "target_socs": TARGETS,
-        "baseline_files": ISOLATION.snapshot(baseline),
         "editable_ranges": {},
         "new_files": {},
     }
-    assert (
-        ISOLATION.validate_source_isolation(scope, baseline, candidate, TARGETS)[
-            "decision"
-        ]
-        == "pass"
-    )
+    assert validate(scope, baseline, candidate, TARGETS)["decision"] == "pass"
     kernel = candidate / "op_kernel/layer_norm_fwd.cpp"
     source = kernel.read_text()
     assert source.count(old) == 1
     kernel.write_text(source.replace(old, new), encoding="utf-8")
-    report = ISOLATION.validate_source_isolation(scope, baseline, candidate, TARGETS)
+    report = validate(scope, baseline, candidate, TARGETS)
     assert report["decision"] == "fail"
     assert any("op_kernel/layer_norm_fwd.cpp" in error for error in report["failures"])
     assert ISOLATION.snapshot(original) == before

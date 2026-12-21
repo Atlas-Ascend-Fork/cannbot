@@ -113,7 +113,6 @@ def _is_valid_schedule_policy(value: dict[str, Any]) -> bool:
 
 
 def validate_schedule_policy(value: Any) -> dict[str, Any] | None:
-    """Missing policy denotes a historical request; do not silently migrate it."""
     if value is None:
         return None
     if not isinstance(value, dict) or not _is_valid_schedule_policy(value):
@@ -181,22 +180,11 @@ def _dirty_tree_sha(repo: Path) -> str:
         shutil.rmtree(index_dir, ignore_errors=True)
 
 
-def code_identity(
-    path: Path, *, recorded: dict[str, Any] | None = None
-) -> dict[str, Any]:
-    """Identity of a code directory.
-
-    git repositories use git-tree-v1: the dirty working state is hashed via a
-    temporary git index, so validation costs O(changes) and ignores are
-    respected. Non-git inputs keep the source-tree-v1 directory walk. Recorded
-    legacy identities are re-validated with the method that produced them.
-    """
+def code_identity(path: Path) -> dict[str, Any]:
+    """Identify Git sources by tree, standalone sources by content."""
     resolved = path.resolve()
     git_facts = _git_identity(resolved)
-    if git_facts and not (
-        isinstance(recorded, dict)
-        and recorded.get("identity_method") == "source-tree-v1"
-    ):
+    if git_facts:
         return {
             "path": str(resolved),
             "kind": "directory",
@@ -312,10 +300,14 @@ def inventory_csv(path: Path) -> Path:
     )
 
 
-def case_id(row: dict[str, str], source_index: int) -> str:
+def case_id(row: dict[str, str], source_index: int, inventory=None) -> str:
     for key in ID_COLUMNS:
         if row.get(key):
             return row[key]
+    if row.get("testcase_name") and (
+        inventory is None or inventory.get("use_testcase_name")
+    ):
+        return row["testcase_name"]
     return f"row-{source_index + 2}"
 
 
@@ -425,6 +417,13 @@ def collection(
         "count": len(rows),
         "sha256": sha256_file(path),
     }
+    if rows and "testcase_name" in rows[0]:
+        result["use_testcase_name"] = True
+        # Never let filtering hide a collision between TTK names and explicit IDs.
+        if len({case_id(row, i) for i, row in enumerate(rows)}) != len(rows):
+            raise ValueError(
+                "duplicate case IDs in testcase_name inventory; provide unique case_id"
+            )
     if selection is not None:
         result["selection"] = selection
     return result
@@ -516,6 +515,7 @@ def _frozen_functional_directory(
         **identity(destination_dir),
         "count": len(rows),
         "case_manifest": str(frozen_csv.resolve()),
+        "use_testcase_name": "testcase_name" in fields,
         "validation": inventory_validation(fields, rows),
     }
 
@@ -629,7 +629,7 @@ def normalized_competitor_rows(source: Path) -> list[dict[str, str]]:
 
 def case_ids_from_collection(item: dict[str, Any]) -> set[str]:
     _, rows = read_csv(inventory_csv(Path(item["path"])))
-    ids = [case_id(row, index) for index, row in enumerate(rows)]
+    ids = [case_id(row, index, item) for index, row in enumerate(rows)]
     if len(ids) != len(set(ids)):
         raise ValueError("frozen collection contains duplicate case IDs")
     return set(ids)
@@ -801,9 +801,8 @@ def request_summary(request: dict[str, Any]) -> dict[str, Any]:
         "optimization_objective": request["optimization_objective"],
         "reference_perf": request.get("reference_perf"),
         "dirty_policy": request.get("dirty_policy", "b"),
-        "git_init": request.get("git_init"),
         "performance_reference": request.get("performance_reference"),
-        "performance_effect_policy": request.get("performance_effect_policy"),
+        "performance_standard": request.get("performance_standard"),
         "schedule_policy": request.get("schedule_policy"),
         "search_policy": request.get("search_policy"),
         "code_review_skill": request.get("code_review_skill"),
@@ -818,9 +817,22 @@ def request_summary(request: dict[str, Any]) -> dict[str, Any]:
 DIRTY_POLICIES = ("b", "d", "c")
 
 
-def _validate_request_policies(request: dict[str, Any]) -> None:
-    from performance_effect_evidence import policy
+def validate_experience_policy(settings):
+    policy = settings.get("experience_policy")
+    if (
+        not isinstance(policy, dict)
+        or type(policy.get("version")) is not int
+        or policy
+        not in (
+            {"id": "evidence_lessons_v2", "version": 2},
+            {"id": "disabled", "version": 1},
+        )
+    ):
+        raise ValueError("missing or invalid experience_policy")
 
+
+def _validate_request_policies(request: dict[str, Any]) -> None:
+    validate_experience_policy(request)
     dirty_policy = request.get("dirty_policy", "b")
     if dirty_policy not in DIRTY_POLICIES:
         raise ValueError(
@@ -829,19 +841,9 @@ def _validate_request_policies(request: dict[str, Any]) -> None:
             "d: save an audit patch then discard, c: abort)"
         )
     request["dirty_policy"] = dirty_policy
-    git_init = request.get("git_init")
-    if git_init is not None and not isinstance(git_init, bool):
-        raise ValueError("git_init must be a boolean consent for in-place git init")
-    request["git_init"] = git_init
-    if "performance_effect_policy" in request:
-        request["performance_effect_policy"] = policy(
-            request["performance_effect_policy"]
-        )
     if "schedule_policy" in request:
         if request["schedule_policy"] is None:
-            raise ValueError(
-                "explicit null schedule_policy is invalid; historical requests omit it"
-            )
+            raise ValueError("explicit null schedule_policy is invalid")
         validate_schedule_policy(request["schedule_policy"])
     if "search_policy" in request:
         validate_search_policy(request["search_policy"])
@@ -977,19 +979,24 @@ def _validate_objective(request: dict[str, Any]) -> None:
             raise ValueError("target objective requires metric, value, and unit")
         if objective.get("comparison") not in ("ge", "le", "eq"):
             raise ValueError("target comparison must be ge, le, or eq")
-        if "scope" not in objective:
-            objective["scope"] = "aggregate"
-        elif objective["scope"] not in OBJECTIVE_SCOPES:
-            raise ValueError(
-                "target objective scope must be per_case or aggregate "
-                "(legacy requests without scope stay aggregate)"
-            )
+        if objective.get("scope") not in OBJECTIVE_SCOPES:
+            raise ValueError("target objective scope must be per_case or aggregate")
         if objective.get("max_rounds") is not None and (
             not isinstance(objective["max_rounds"], int) or objective["max_rounds"] <= 0
         ):
             raise ValueError("target max_rounds must be a positive integer")
     else:
         raise ValueError(f"invalid optimization objective mode: {objective['mode']}")
+
+
+def _validate_performance_settings(request):
+    _validate_objective(request)
+    from summarize_performance_effects import effective_standard
+
+    active = effective_standard(request)
+    _validate_objective({"optimization_objective": active["objective"]})
+    request["optimization_objective"] = active.pop("objective")
+    request["performance_standard"] = active
 
 
 def _validate_cann_environment(request: dict[str, Any], validate_live: bool) -> None:
@@ -1065,7 +1072,7 @@ def load_request(path: Path, *, validate_live: bool = True) -> dict[str, Any]:
     performance_cases = request.get("performance_cases")
     _validate_performance_cases(request, tuning_mode)
     _validate_performance_reference(request, tuning_mode)
-    _validate_objective(request)
+    _validate_performance_settings(request)
     _validate_cann_environment(request, validate_live)
     _validate_python_environment(request, validate_live)
     if validate_live:
@@ -1259,12 +1266,8 @@ def _build_create_request(
         "optimization_objective": optimization_objective(args),
         "reference_perf": str(reference_perf) if reference_perf else None,
         "dirty_policy": args.dirty_policy,
-        "git_init": args.git_init,
         "performance_reference": reference,
-        "performance_effect_policy": {
-            "id": getattr(args, "performance_effect_policy", None) or "median_v1",
-            "version": 1,
-        },
+        "performance_standard": getattr(args, "performance_standard", {}),
         "search_policy": dict(SEARCH_POLICY),
         "experience_policy": (
             {"id": "evidence_lessons_v2", "version": 2}
@@ -1349,6 +1352,7 @@ def command_create_request(args: argparse.Namespace) -> int:
     ):
         raise ValueError("--dsl-* options require --backend cannbot_dsl")
     _set_create_precision(request, args)
+    _validate_performance_settings(request)
     validate_backend(request)
     atomic_json(args.request.resolve(), request)
     emit(
@@ -1381,10 +1385,9 @@ def load_manifest(path: Path) -> dict[str, Any]:
             f"Unsupported run-manifest schema: {payload.get('schema_version')}"
         )
     validate_backend(payload.get("configuration", {}), validate_live=False)
-    from performance_effect_evidence import policy
 
-    policy(payload.get("configuration", {}).get("performance_effect_policy"))
     configuration = payload.get("configuration", {})
+    validate_experience_policy(configuration)
     configuration.update(_strict_precision_settings(configuration))
     if "schedule_policy" in configuration:
         if configuration["schedule_policy"] is None:
@@ -1395,39 +1398,29 @@ def load_manifest(path: Path) -> dict[str, Any]:
     return payload
 
 
-def _checked_preflight(output_dir: Path, request_source: Path) -> Path | None:
-    """Defense in depth: refuse to freeze when a recorded preflight failed."""
-    candidates = [
-        output_dir / "baseline" / "preflight-report.json",
-        request_source.parent / "preflight-report.json",
-    ]
-    selected = None
-    for report_path in candidates:
-        if not report_path.is_file():
-            continue
-        selected = selected or report_path
-        try:
-            payload = json.loads(report_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as error:
-            raise ValueError(
-                f"cannot read preflight report {report_path}: {error}"
-            ) from error
-        fail_count = payload.get("summary", {}).get(
-            "fail_count", payload.get("fail_count")
+def _checked_preflight(output_dir: Path) -> Path | None:
+    """Only the preflight in this run applies to its frozen inputs."""
+    report_path = output_dir / "baseline" / "preflight-report.json"
+    if not report_path.is_file():
+        return None
+    try:
+        payload = json.loads(report_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise ValueError(f"cannot read preflight report {report_path}: {error}") from error
+    fail_count = payload.get("summary", {}).get("fail_count", payload.get("fail_count"))
+    if isinstance(fail_count, int) and fail_count > 0:
+        raise ValueError(
+            f"preflight failed with {fail_count} failure(s): {report_path}; "
+            "fix dependencies or re-confirm the environment before freeze"
         )
-        if isinstance(fail_count, int) and fail_count > 0:
-            raise ValueError(
-                f"preflight failed with {fail_count} failure(s): {report_path}; "
-                "fix dependencies or re-confirm the environment before freeze"
-            )
-    return selected
+    return report_path
 
 
 def command_freeze(args: argparse.Namespace) -> int:
     output_dir = args.output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     request_source = args.request.resolve()
-    preflight = _checked_preflight(output_dir, request_source)
+    preflight = _checked_preflight(output_dir)
     request = load_request(request_source)
     tuning_mode = request.get("tuning_mode", "standard")
     code_dir = Path(request["code_dir"])
@@ -1456,6 +1449,10 @@ def command_freeze(args: argparse.Namespace) -> int:
         manifest["configuration"].update(
             frozen_short_names(request["target_socs"], preflight)
         )
+    if args.geir_cases:
+        geir = baseline_stage_dir(output_dir) / "geir-full-cases.csv"
+        _, rows = freeze_csv(args.geir_cases, geir)
+        manifest["collections"]["geir_full"] = collection(geir, rows)
     _freeze_dsl_environment(args, request, request_source, output_dir, manifest)
     if tuning_mode == "standard":
         confirmation = _freeze_standard(
@@ -1551,6 +1548,32 @@ def _freeze_dsl_environment(
     }
 
 
+def _baseline_inputs(code_dir: Path, run: Path) -> dict:
+    """A prepared run measures the committed tree, excluding local edits."""
+    path = run / "baseline" / "baseline.json"
+    workspace = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    if not workspace.get("workspace_kind"):
+        return {"code": code_identity(code_dir)}
+    from git_tree import tree_sha
+
+    if Path(workspace["original_dir"]) != code_dir.resolve():
+        raise ValueError("prepared workspace does not match requested source")
+    repo = Path(workspace["repo"])
+    head = workspace["baseline_commit"]
+    if tree_sha(repo, head) != workspace["baseline_tree_sha"]:
+        raise ValueError("prepared baseline commit and tree differ")
+    return {
+        "workspace": identity(path),
+        "code": {
+            "path": str(repo),
+            "kind": "directory",
+            "identity_method": "git-tree-v1",
+            "sha256": workspace["baseline_tree_sha"],
+            "git": {"head_commit": head, "dirty_files": []},
+        },
+    }
+
+
 def _freeze_manifest(
     request: dict[str, Any],
     tuning_mode: str,
@@ -1579,18 +1602,14 @@ def _freeze_manifest(
         **_strict_precision_settings(request),
         "generalization": request.get("generalization"),
     }
-    if "performance_effect_policy" in request:
-        configuration["performance_effect_policy"] = request[
-            "performance_effect_policy"
-        ]
+    configuration["performance_standard"] = request["performance_standard"]
     if "schedule_policy" in request:
         configuration["schedule_policy"] = request["schedule_policy"]
     if "search_policy" in request:
         configuration["search_policy"] = request["search_policy"]
     if "code_review_skill" in request:
         configuration["code_review_skill"] = request["code_review_skill"]
-    if "experience_policy" in request:
-        configuration["experience_policy"] = request["experience_policy"]
+    configuration["experience_policy"] = request["experience_policy"]
     return {
         "schema_version": RUN_SCHEMA_VERSION,
         "created_at": now(),
@@ -1598,7 +1617,7 @@ def _freeze_manifest(
         "request": identity(frozen_request),
         "configuration": configuration,
         "inputs": {
-            "code": code_identity(code_dir),
+            **_baseline_inputs(code_dir, frozen_request.parent),
             "performance_cases": identity(performance_source)
             if performance_source
             else None,
@@ -1930,10 +1949,10 @@ def _add_create_parser(subparsers: Any) -> None:
     )
     create.add_argument("--performance-cases", type=Path)
     create.add_argument(
-        "--performance-effect-policy",
-        choices=("median_v1", "legacy_jitter_v1", "confidence_effect_v1"),
-        default=None,
-        help="default: median_v1; explicit choice wins",
+        "--performance-standard",
+        type=json.loads,
+        default={},
+        help="partial performance settings as JSON",
     )
     create.add_argument(
         "--performance-reference",
@@ -2053,13 +2072,6 @@ def _add_create_objective_arguments(create: argparse.ArgumentParser) -> None:
         "then discard, c abort",
     )
     create.add_argument(
-        "--git-init",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help="consent for in-place git init when code_dir is not a git repository; "
-        "refusal aborts the run",
-    )
-    create.add_argument(
         "--reference-perf",
         type=Path,
         help="optional performance anchor: a case_id,ref_total_us CSV (same-operator/competitor/ceiling "
@@ -2078,6 +2090,7 @@ def _add_freeze_parser(subparsers: Any) -> None:
         type=Path,
         help="preflight DSL environment snapshot (default: beside request)",
     )
+    freeze.add_argument("--geir-cases", type=Path, help="Frozen GEIR inventory CSV")
     freeze.add_argument("--confirm-performance", action="store_true")
     freeze.set_defaults(func=command_freeze)
 

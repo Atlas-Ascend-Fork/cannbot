@@ -13,13 +13,13 @@
 
 派发方先完整读取工作流契约，再按本次 `ROLE` 读取且只读取一份角色模板。不得预载其他角色模板，也不得从模板反推阶段、模式或验收规则。
 
-四个 ROLE 统一派发给当前环境的**通用 subagent**。“加载 <上表中本 ROLE 的阶段 Skill>”和填写后的信封就是完整任务正文。基线评估分两次派发（定稿 → 采集），两次派发之间由主 Agent 机械调用 harness 建立 run worktree。用例生成由 baseline 角色按需读取 `prompts/generation.md` 的库存变体，不另派 generation 角色。
+四个 ROLE 统一派发给当前环境的**通用 subagent**。“加载 <上表中本 ROLE 的阶段 Skill>”和填写后的信封就是完整任务正文。基线角色完成一次工作区准备，后续信封使用其返回的工作区路径。用例生成由 baseline 角色按需读取 `prompts/generation.md` 的库存变体，不另派 generation 角色。
 
 ## 派发前检查（主 Agent 必做）
 
 1. **读取本 ROLE 的角色模板**：先完整读取 `$WORKFLOW_ROOT/workflows/prompts/<role>.md`，按模板字段逐项填写信封。只凭下方“通用信封”手写视为派发准备未完成，容易漏掉角色固定产物（例如 implementation 的 `final-functional-regression.md`、`final-performance-comparison.md`）。
 2. **信封与工作流脚本路径用绝对路径**：信封中的每条路径、以及子 agent 对工作流脚本（`scripts/` 目录下）的调用，必须使用解析后的绝对路径；`WORKFLOW_ROOT`/`WORKFLOW_SCRIPTS` 是主 Agent 侧的占位符，**不是环境变量**，不要当 shell 变量展开。子 agent 在自己工作目录内对普通文件做 `sed`/`grep`/`ls` 等常规相对路径操作不受此限制。
-3. **填写共享机资源纪律（`RESOURCE_DISCIPLINE`）**：按 [`references/execution-discipline.md`](references/execution-discipline.md) 在信封中明确 `nice -n 19`、CPU 线程上限（`OMP_NUM_THREADS=1` 等）、默认单卡与进程组清理要求，并要求子代理在交接中自证已执行。
+3. 信封中提供[共享机执行纪律](references/execution-discipline.md)的绝对路径。
 
 ## 通用信封
 
@@ -42,11 +42,11 @@ CODE_DIR: <assigned isolated absolute path>
 INPUT_ARTIFACTS: <absolute paths, one per line>
 OUTPUT_ARTIFACTS: <absolute paths, one per line>
 ACCEPTANCE: <本次角色模板指定的验收项>
-RESOURCE_DISCIPLINE: <shared-host limits per workflows/references/execution-discipline.md: nice -n 19, OMP/OPENBLAS/MKL/TORCH_NUM_THREADS=1, default single device, bounded build -j, setsid/pgrp cleanup>
+RESOURCE_DISCIPLINE: <absolute path to workflows/references/execution-discipline.md>
 CONDITIONAL_SKILLS: <additional skills required by the selected route, or absent>
 ```
 
-角色模板补充本阶段取值，与通用信封合并后派发。基线 freeze 前 `TUNING_MODE`、`TARGET_SOCS` 取自已确认 REQUEST；freeze 后 `TUNING_MODE` 必须取自 manifest，输入与输出必须是绝对路径。执行细则以对应阶段 Skill 为准；角色基础技能以 Agent 定义为准，条件技能只按契约和已确认输入填写，不能因猜测预载。
+角色模板补充本阶段取值，与通用信封合并后派发。基线 freeze 前 `TUNING_MODE`、`TARGET_SOCS` 取自已确认 REQUEST；freeze 后 `TUNING_MODE` 必须取自 manifest。执行细则以对应阶段 Skill 为准；角色基础技能以 Agent 定义为准，条件技能只按契约和已确认输入填写，不能因猜测预载。
 
 
 主 Agent 不预载阶段执行参考，不将整份工作流契约复制进任务。受派 Agent 先加载角色声明的本阶段 Skill 和共享验证，再按 backend 及实际任务加载领域与工具技能；不加载其他阶段 Skill。`workflows/prompts/<role>.md` 是主 Agent 的派发模板，不随信封下发，受派 Agent 的角色定义即阶段 Skill。受派 Agent 先读自己的角色定义及冻结输入；manifest/state 已初始化时，先用 `$WORKFLOW_SCRIPTS/workflow_state.py inspect --state <WORKFLOW_STATE> --stage <本阶段键>` 读取配置、集合身份和本阶段记录，按需读取原文件的详细字段；基线 freeze 前改读已确认 REQUEST。只写分配目录。返回 `status`、产物绝对路径、适用的源码/二进制 SHA、门禁结论和未决证据；不得用对话摘要代替落盘文件。输入不完整、身份不匹配或验收不可机械验证时，返回主 Agent 补齐，不在 prompt 中临时发明流程。

@@ -8,7 +8,7 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # -----------------------------------------------------------------------------------------------------------
 
-"""Exercise the report boundary with distinct raw formats and legacy receipts."""
+"""Exercise the report boundary with distinct raw report formats."""
 
 import json
 import sys
@@ -17,8 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from test_npu_compute_evidence import evidence, fixture, text, write
-import npu_compute_backend as backend
+from test_profile_evidence import fixture, text, write, replay
 import report_contract
 
 
@@ -31,28 +30,7 @@ def rebind_plan(paths, plan, collection):
     write(paths[2], collection)
 
 
-def test_existing_backend_kind_preserves_archived_proof_format(tmp_path):
-    from performance_effect_evidence import build_proof, verify_proof
-
-    paths = fixture(tmp_path)
-    plan, collection = (
-        json.loads(paths[0].read_text()),
-        json.loads(paths[2].read_text()),
-    )
-    plan["kind"] = collection["kind"] = "npu_compute10_independent_v1"
-    rebind_plan(paths, plan, collection)
-    proof = build_proof(*paths, "case")
-    assert proof["kind"] == "npu_compute10_independent_v1"
-    destination = tmp_path / "legacy-proof.json"
-    write(destination, proof)
-    assert verify_proof(destination, paths[3], paths[4]) == proof
-
-
-def test_workflow_proof_accepts_another_raw_format_via_report_adapter(
-    tmp_path, monkeypatch
-):
-    from performance_effect_evidence import build_proof, verify_proof
-
+def test_collector_accepts_another_raw_format_via_report_adapter(tmp_path, monkeypatch):
     paths = fixture(tmp_path)
     plan, collection = (
         json.loads(paths[0].read_text()),
@@ -62,25 +40,26 @@ def test_workflow_proof_accepts_another_raw_format_via_report_adapter(
     plan["protocol"] = protocol
     plan["tool"] = text(tmp_path / "fixture-meter", "synthetic adapter test")
     for identity in plan["identities"].values():
-        identity["target"] = identity.pop("kernel_name")
+        identity["target"] = identity.pop("report_op_name")
         identity.pop("block_dim")
     for row in collection["samples"]:
         attempt_path = Path(row["attempts"][0]["path"])
         attempt = json.loads(attempt_path.read_text())
         identity = plan["identities"][row["variant"]]
         raw = Path(attempt["summary"]["path"])
-        prior = json.loads(raw.read_text())
+        prior = json.loads(raw.read_text())["record"]
         attempt["summary"] = write(
             raw,
             {
                 "target": identity["target"],
-                "elapsed_ns": prior["Task Duration(us)"] * 1000,
-                "process": prior["Pid"],
+                "elapsed_ns": prior["duration_us"] * 1000,
+                "process": prior["pid"],
                 "device": 0,
                 "clock_mhz": 1650,
             },
         )
         attempt["protocol"] = protocol
+        attempt["comparison_identity"] = identity
         attempt["command"] = [plan["tool"]["path"], *identity["runner"]]
         attempt["run_log"] = write(
             Path(attempt["run_log"]["path"]), {"artifact": attempt["archive"]["path"]}
@@ -122,13 +101,12 @@ def test_workflow_proof_accepts_another_raw_format_via_report_adapter(
         report_contract._BACKENDS, "fixture-meter", "fixture_meter_adapter"
     )
     monkeypatch.setitem(sys.modules, "fixture_meter_adapter", adapter)
-    proof = build_proof(*paths, "case")
-    assert proof["kind"] == "profile10_independent_v1"
-    assert proof["statistics"]["ci_us"][1] < 0 and len(calls) == 20
-    destination = tmp_path / "proof.json"
-    write(destination, proof)
-    assert verify_proof(destination, paths[3], paths[4]) == proof
-    assert len(calls) == 40
+    monkeypatch.setitem(
+        report_contract._TOOLS, "fixture-meter", {"measurement": "kernel_timing"}
+    )
+    out = replay(paths)
+    assert (out / "candidate.csv").read_text().splitlines()[-1] == "case,90.01"
+    assert len(calls) == len(collection["samples"])
     # Different protocols cannot silently fall back to a supported parser.
     with pytest.raises(ValueError, match="unsupported"):
         report_contract.validate_measurement(
@@ -136,33 +114,14 @@ def test_workflow_proof_accepts_another_raw_format_via_report_adapter(
         )
 
 
-def test_measurement_preparation_only_queries_capabilities(tmp_path, monkeypatch):
-    executable = tmp_path / "npu-compute"
-    executable.write_text("synthetic CLI")
-    monkeypatch.setattr(backend.shutil, "which", lambda name: str(executable))
-    monkeypatch.setattr(backend, "tool_skill", lambda context: tmp_path)
-    commands = []
-
-    def run(command, **kwargs):
-        commands.append(command)
-        return SimpleNamespace(
-            returncode=0, stdout="--cache-control PipeUtilization", stderr=""
+def test_diagnostic_provider_is_never_a_timing_backend():
+    with pytest.raises(ValueError, match="diagnostic reports only"):
+        report_contract.backend({"provider": "npu-compute"})
+    with pytest.raises(ValueError, match="diagnostic reports only"):
+        report_contract.validate_screening(
+            {
+                "provider": "npu-compute",
+                "status": "diagnostic_valid",
+                "performance_eligible": False,
+            }
         )
-
-    monkeypatch.setattr(backend.subprocess, "run", run)
-    binding = backend.prepare()
-    assert commands == [
-        [str(executable), "--help"],
-        [str(executable), "--list-sections"],
-    ]
-    assert binding["tool"]["sha256"] == evidence.receipt(executable)["sha256"]
-    assert binding["protocol"] == backend.PROTOCOL
-    monkeypatch.setattr(
-        backend.subprocess,
-        "run",
-        lambda *a, **k: SimpleNamespace(
-            returncode=0, stdout="unsupported set", stderr=""
-        ),
-    )
-    with pytest.raises(ValueError, match="capability"):
-        backend.prepare()

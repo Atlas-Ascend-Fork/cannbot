@@ -41,16 +41,11 @@ OPTIONS = ["--task-time=l0", "--ai-core=off", "--ascendcl=off", "--sys-lp=off"]
 
 
 def find_tool(requested=None):
-    candidates = (
-        [requested]
-        if requested
-        else ["msprof"]
-        + [
-            str(Path(os.environ[key]) / "tools/profiler/bin/msprof")
-            for key in ("ASCEND_HOME_PATH", "ASCEND_HOME")
-            if os.environ.get(key)
-        ]
-    )
+    candidates = [requested or "msprof"]
+    if not requested:
+        for key in ("ASCEND_HOME_PATH", "ASCEND_HOME"):
+            if os.environ.get(key):
+                candidates.append(Path(os.environ[key]) / "tools/profiler/bin/msprof")
     for candidate in candidates:
         found = shutil.which(str(candidate))
         if found:
@@ -60,13 +55,14 @@ def find_tool(requested=None):
 
 def capabilities(tool):
     run = subprocess.run([tool, "--help"], capture_output=True, text=True, timeout=30)
-    require(run.returncode == 0, "msprof --help failed: " + run.stdout + run.stderr)
+    help_text = run.stdout + run.stderr
+    require(run.returncode == 0, "msprof --help failed: " + help_text)
+    # Accept compact option lists too, without confusing [--options] in usage with a flag.
+    flags = re.findall(r"(?m)^[ \t]*((?:--[a-z][a-z0-9-]*[ \t]*)+)", help_text)
     return {
         "tool": receipt(tool),
-        "help": run.stdout + run.stderr,
-        "options": sorted(
-            set(re.findall(r"--[a-z][a-z0-9-]*", run.stdout + run.stderr))
-        ),
+        "help": help_text,
+        "options": sorted(set(" ".join(flags).split())),
     }
 
 
@@ -79,7 +75,7 @@ def build_command(tool, runner, output, options=None, supported=None):
     )
     options = OPTIONS if options is None else options
     require(isinstance(options, list), "options must be --name=value argv entries")
-    names = []
+    names = {"--output"}
     for option in options:
         require(
             isinstance(option, str) and re.fullmatch(r"--[a-z][a-z0-9-]*=.+", option),
@@ -87,16 +83,12 @@ def build_command(tool, runner, output, options=None, supported=None):
         )
         name = option.split("=", 1)[0]
         require(
-            name not in names
-            and name not in ("--output", "--application", "--environment"),
+            name not in names and name not in ("--application", "--environment"),
             "duplicate or launch-overriding msprof option: " + name,
         )
-        names.append(name)
+        names.add(name)
     if supported is not None:
-        require(
-            set(names + ["--output"]).issubset(supported),
-            "installed msprof lacks selected options",
-        )
+        require(names.issubset(supported), "installed msprof lacks selected options")
     # Positional argv avoids re-parsing shell quoting in --application.
     return [tool, "--output=" + str(Path(output).resolve()), *options, *runner]
 
@@ -192,6 +184,10 @@ def task_table(source):
     return source.with_name(source.name.replace("op_summary", "task_time", 1))
 
 
+def summary_key(row):
+    return row["device_id"], row["stream_id"], row["task_id"], Decimal(row["start_us"])
+
+
 def timeline_rows(path, required=()):
     keys = ("Device_id", "stream_id", "task_id", "task_start(us)")
     with path.open(newline="", encoding="utf-8-sig") as stream:
@@ -203,7 +199,16 @@ def timeline_rows(path, required=()):
             f"missing or duplicate task_time fields: {path}",
         )
         for line, task in enumerate(reader, 2):
-            yield tuple(task[k].strip() for k in keys), task, line
+            device, stream_id, task_id, start = (task[k] for k in keys)
+            try:
+                key = int(device), int(stream_id), int(task_id), Decimal(start)
+            except (TypeError, ValueError, ArithmeticError) as error:
+                if required:
+                    raise ValueError(
+                        f"invalid task_time identity: {path}:{line}"
+                    ) from error
+                continue
+            yield key, task, line
 
 
 def inventory_task(task, key, op, source, line):
@@ -234,43 +239,32 @@ def inventory_task(task, key, op, source, line):
 
 def launch_inventory(root, device):
     summary = inspect_collection(root)
-    index = {
-        (r["device_id"], r["stream_id"], r["task_id"], Decimal(r["start_us"])): r
-        for r in summary["records"]
-    }
+    index = {summary_key(r): r for r in summary["records"] if r["device_id"] == device}
     files = list(root.rglob("task_time*.csv"))
     require(len(files) == 1, f"expected one runner task_time export, found {files}")
     rows = []
-    for _, task, line in timeline_rows(files[0], ("kernel_type", "task_time(us)")):
-        if int(task["Device_id"]) != device:
+    for key, task, line in timeline_rows(files[0], ("kernel_type", "task_time(us)")):
+        if key[0] != device:
             continue
-        key = (
-            device,
-            int(task["stream_id"]),
-            int(task["task_id"]),
-            Decimal(task["task_start(us)"].strip()),
-        )
-        op = index.pop(key, None)
-        row = inventory_task(task, key, op, files[0], line)
+        row = inventory_task(task, key, index.pop(key, None), files[0], line)
         if row is not None:
             rows.append(row)
     # An unmatched summary row is still evidence and must remain visible to the agent.
     for r in index.values():
-        if r["device_id"] == device:
-            rows.append(
-                dict(
-                    type=r["task_type"] or "unknown",
-                    family=kernel_family(r["task_type"]),
-                    runtime=None,
-                    op=r["op_name"],
-                    task_id=r["task_id"],
-                    stream=r["stream_id"],
-                    start_us=r["start_us"],
-                    reference_us=r["duration_us"],
-                    source=r["source"]["path"],
-                    line=r["line"],
-                )
+        rows.append(
+            dict(
+                type=r["task_type"] or "unknown",
+                family=kernel_family(r["task_type"]),
+                runtime=None,
+                op=r["op_name"],
+                task_id=r["task_id"],
+                stream=r["stream_id"],
+                start_us=r["start_us"],
+                reference_us=r["duration_us"],
+                source=r["source"]["path"],
+                line=r["line"],
             )
+        )
     return sorted(rows, key=lambda row: Decimal(row["start_us"]))
 
 
@@ -280,7 +274,7 @@ def matched_tasks(timeline, wanted):
         for key, task, line in timeline_rows(timeline):
             if key in wanted:
                 hits[key] = (task["kernel_name"], line) if key not in hits else None
-    except (OSError, csv.Error, ValueError):
+    except (OSError, csv.Error, ValueError, ArithmeticError):
         return {}
     return hits
 
@@ -295,13 +289,7 @@ def overview(data, receipts=None):
     }
     by_file = defaultdict(dict)
     for r in data["records"]:
-        key = (
-            str(r["device_id"]),
-            str(r["stream_id"]),
-            str(r["task_id"]),
-            r["start_us"],
-        )
-        by_file[Path(r["source"]["path"])][key] = groups[
+        by_file[Path(r["source"]["path"])][summary_key(r)] = groups[
             r["device_id"], r["pid"], r["op_name"]
         ]
     for source, wanted in by_file.items():

@@ -124,6 +124,23 @@ def launch_environment(plan, inherited=None):
 
 
 def probe(application, environment):
+    import device_lease
+    from copy import deepcopy
+    cache = device_lease.probes()
+    if cache is None:
+        return _probe(application, environment)
+    key = ("device", application, digest(snapshot(environment)))
+    binding = cache.get(key)
+    if binding is not None:
+        for field in ("runtime_library", "resolver", "launcher_python"):
+            check_receipt(binding[field])
+        return deepcopy(binding)
+    binding = _probe(application, environment)
+    cache[key] = deepcopy(binding)
+    return binding
+
+
+def _probe(application, environment):
     index(application, "application_device")
     visible_list(environment.get("ASCEND_RT_VISIBLE_DEVICES"))
     result = subprocess.run(

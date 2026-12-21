@@ -228,7 +228,9 @@ class Simulation:
         assert before == after
         assert run.cli("verify")["status"] == "valid"
         if selected:
-            run.source, run.baseline = candidate, kept
+            run.source = candidate
+            if run.mode == "generalization":
+                run.baseline = kept
         return contract["scheme_id"]
 
 
@@ -280,11 +282,11 @@ def test_installed_proposal_sources_reach_frontier_and_original_checkpoint(
     assert not (plan[1].parent / "plan/prefilter.json").exists()
     simulation.complete(1, plan)
 
-    # Even an unselected source is frozen by the existing analysis checkpoint.
+    # Unselected notes are informational, not implementation evidence.
     model_path = tmp_path / "ops-opmodel-toolkit.json"
     original = model_path.read_bytes()
     model_path.write_bytes(original + b" ")
-    assert run.cli("verify", ok=False)["status"] == "invalid"
+    assert run.cli("verify")["status"] == "valid"
     model_path.write_bytes(original)
     run.cli(
         "mark",
@@ -390,6 +392,7 @@ def test_installed_slow_implementation_can_be_refined_and_promoted(
     run = simulation.run
     first_plan = simulation.plan(1, combo_stage="-1")
     first = simulation.complete(1, first_plan, values=(120, 120), selected=False)
+    first_pending = run.view()["pending_candidates"]
     report = fixtures.search.load(first_plan[0].parent / "observed/attribution.json")
     assert report["counts"] == {"implementation_imperfect": 1}
     assert run.view()["accepted_decisions"] == []
@@ -408,6 +411,10 @@ def test_installed_slow_implementation_can_be_refined_and_promoted(
     acquisition = fixtures.search.load(second_plan[0].parent / "plan/acquisition.json")
     assert acquisition["history"] and acquisition["ranking"]
     second = simulation.complete(2, second_plan, values=(80, 80), selected=True)
+    pending = run.view()["pending_candidates"]
+    assert first_pending and len(pending) == len(first_pending)
+    assert all(item["round"] == "round2" for item in pending)
+    assert any(item.get("factors") for item in pending)
     assert run.view()["accepted_decisions"] == [second]
     assert run.view()["stagnation"] == 0
 
@@ -448,16 +455,12 @@ def test_installed_coverage_uses_completed_measurements_and_existing_ledger(
     assert coverage["axes"]["tile"]["tested"] == ([64] if outcome == "measured" else [])
     assert coverage["is_exhaustion_proof"] is False
     assert bool(coverage["evidence"]) == (outcome == "measured")
-    rejected = run.cli(
-        "search-frontier",
-        "--frontier",
-        frontier,
-        "--contract",
-        contract,
-        "--no-go",
-        ok=False,
+    report_only = run.cli(
+        "search-frontier", "--frontier", frontier, "--contract", contract, "--no-go"
     )
-    assert "unmeasured" in rejected["error"]
+    assert report_only["advisory_only"]
+    assert report_only["axis_coverage"] == coverage
+    assert coverage["untested_directions"]
     # Analysis hands the still-open direction to the existing main-agent ledger.
     run.cli(
         "structural-direction",
@@ -492,7 +495,7 @@ def test_installed_coverage_uses_completed_measurements_and_existing_ledger(
     assert "changed" in rejected["error"] or "restore accepted" in rejected["error"]
 
 
-def test_installed_no_go_requires_measurements_or_frozen_exclusions(
+def test_installed_coverage_is_advisory_and_declared_exclusions_keep_their_receipts(
     installed_search, tmp_path, monkeypatch
 ):
     simulation = Simulation(installed_search, tmp_path, monkeypatch)
@@ -520,11 +523,12 @@ def test_installed_no_go_requires_measurements_or_frozen_exclusions(
         assert run.state.read_bytes() == before
         return json.loads(result.stdout)
 
-    # Generation is not measurement, and omitting the direction ledger cannot bypass finish.
-    assert "unmeasured" in read_only(*audit_args, "--no-go")["error"]
+    # Untried candidates are useful notes, but do not stand in for actual case results.
+    report = read_only(*audit_args, "--no-go", ok=True)
+    assert report["axis_coverage"]["untested_directions"]
     for reason in ("no_material_improvement", "ceiling_bound"):
         assert (
-            "unmeasured"
+            "unresolved cases"
             in read_only(
                 "finish",
                 "--status",
@@ -586,6 +590,19 @@ def test_installed_no_go_requires_measurements_or_frozen_exclusions(
     read_only(*audit_args, "--no-go")
     proof.write_bytes(original)
     assert run.cli("verify")["status"] == "valid"
+    from baseline_fixture import complete_phases
+
+    for case in ("a", "b"):
+        run.cli(
+            "case-converge",
+            "--case-id",
+            case,
+            "--status",
+            "waived",
+            "--reason",
+            "operator exclusion",
+        )
+    complete_phases(run.manifest, run.cli, [100, 100])
     result = run.cli(
         "finish",
         "--status",
@@ -598,7 +615,7 @@ def test_installed_no_go_requires_measurements_or_frozen_exclusions(
     assert result["status"] == "success"
 
 
-def test_installed_no_go_audits_earlier_spaces_but_allows_budget_exit(
+def test_installed_untried_earlier_directions_do_not_block_finish(
     installed_search, tmp_path, monkeypatch
 ):
     simulation = Simulation(installed_search, tmp_path, monkeypatch)
@@ -651,7 +668,7 @@ def test_installed_no_go_audits_earlier_spaces_but_allows_budget_exit(
         "no-go",
         ok=False,
     )
-    assert "unmeasured" in rejected["error"]
+    assert "required phase is incomplete" in rejected["error"]
     assert run.state.read_bytes() == before
     # Exhausting a fixed budget is allowed without claiming the space is exhausted.
     run.cli(
@@ -663,6 +680,25 @@ def test_installed_no_go_audits_earlier_spaces_but_allows_budget_exit(
         "--message",
         "budget used",
     )
+    from baseline_fixture import complete_phases
+
+    complete_phases(run.manifest, run.cli, [80, 80])
+    pending = run.view()["pending_candidates"]
+    assert {item["round"] for item in pending} == {"round1", "round2"}
+    for reason in ("no_material_improvement", "ceiling_bound"):
+        assert (
+            run.cli(
+                "finish",
+                "--status",
+                "success",
+                "--reason-code",
+                reason,
+                "--message",
+                "case evidence complete; notes include untried directions",
+            )["status"]
+            == "success"
+        )
+        assert run.view()["pending_candidates"] == pending
     run.cli(
         "finish",
         "--status",
@@ -674,43 +710,56 @@ def test_installed_no_go_audits_earlier_spaces_but_allows_budget_exit(
     )
 
 
-def test_no_go_without_candidate_space_cannot_silently_pass(tmp_path):
+@pytest.mark.parametrize("reason", ["no_material_improvement", "ceiling_bound"])
+def test_finish_accepts_earlier_round_without_frontier_and_later_audit(
+    tmp_path, reason
+):
+    from baseline_fixture import complete_phases
+
     run = fixtures.Run(tmp_path)
-    run.plan(1)
-    rejected = run.cli(
-        "finish",
-        "--status",
-        "blocked",
-        "--reason-code",
-        "ceiling_bound",
-        "--message",
-        "no-go",
-        ok=False,
+    run.finish_round(1, values=(80, 80), selected=True)
+    audit = fixtures.write(
+        tmp_path / "round2/candidate-frontier-audit.json",
+        {
+            "nodes": [{"scheme_id": "prefetch", "mechanism": "preload next tile"}],
+        },
     )
-    assert "candidate space" in rejected["error"]
+    fixtures.accept_stage(run.cli, "round2.analysis", audit)
+    args, _, _ = run.outcome(2, None, kind="no_candidate")
+    run.cli("mark", *args)
+    complete_phases(run.manifest, run.cli, [80, 80])
+    assert (
+        run.cli(
+            "finish",
+            "--status",
+            "success",
+            "--reason-code",
+            reason,
+            "--message",
+            "reviewed measured version",
+        )["status"]
+        == "success"
+    )
+    assert run.cli("verify")["status"] == "valid"
+    assert run.view()["pending_candidates"][0]["scheme_id"] == "prefetch"
+    assert run.view()["accepted_decisions"] == ["s1"]
 
 
-def test_no_go_legacy_frontier_without_space_receipt_is_unavailable(tmp_path):
+def test_coverage_without_space_is_unavailable_and_read_only(tmp_path):
     from test_search_frontier import attached_frontier, frontier
 
     run = fixtures.Run(tmp_path)
     contract, path = attached_frontier(run, frontier(tmp_path))
     before = run.state.read_bytes()
-    rejected = run.cli(
-        "search-frontier",
-        "--frontier",
-        path,
-        "--contract",
-        contract,
-        "--no-go",
-        ok=False,
+    report = run.cli(
+        "search-frontier", "--frontier", path, "--contract", contract, "--no-go"
     )
-    assert "candidate-space coverage" in rejected["error"]
+    assert report["axis_coverage"]["status"] == "unavailable"
     assert run.state.read_bytes() == before
 
 
 @pytest.mark.parametrize("invalid_axes", [[], [{"name": "radix", "values": []}]])
-def test_installed_no_go_rejects_empty_space_even_with_no_pending_items(
+def test_installed_empty_axes_affect_only_explicit_coverage_calculation(
     installed_search, tmp_path, monkeypatch, invalid_axes
 ):
     run = Simulation(installed_search, tmp_path, monkeypatch).run
@@ -743,6 +792,7 @@ def test_installed_no_go_rejects_empty_space_even_with_no_pending_items(
     )
     expected = "values are required" if invalid_axes else "candidate space needs axes"
     assert expected in rejected["error"]
+    assert run.state.read_bytes() == before
     run.cli(
         "mark",
         "--stage",
@@ -751,9 +801,9 @@ def test_installed_no_go_rejects_empty_space_even_with_no_pending_items(
         "complete",
         "--artifact",
         frontier,
-        ok=False,
     )
-    assert run.state.read_bytes() == before
+    assert run.view()["pending_candidates"] == []
+    assert run.cli("verify")["status"] == "valid"
 
 
 def test_installed_no_go_audits_all_pruned_nodes_without_relaxing_selection(
@@ -774,9 +824,9 @@ def test_installed_no_go_audits_all_pruned_nodes_without_relaxing_selection(
         "--contract",
         contract,
         "--no-go",
-        ok=False,
     )
-    assert report["status"] == "blocked" and "unmeasured" in report["error"]
+    assert report["status"] == "valid"
+    assert report["axis_coverage"]["untested_directions"]
     assert run.state.read_bytes() == before
     for item in report["axis_coverage"]["untested_directions"]:
         run.cli(
@@ -841,20 +891,11 @@ def test_installed_analysis_only_no_go_uses_existing_checkpoint(
     )
     assert (
         "escapes frozen inventory"
-        in run.cli(
-            "mark",
-            "--stage",
-            run.round(1) + ".analysis",
-            "--status",
-            "complete",
-            "--artifact",
-            invalid,
-            ok=False,
-        )["error"]
+        in run.cli("search-frontier", "--frontier", invalid, "--no-go", ok=False)[
+            "error"
+        ]
     )
-    report = run.cli(
-        "search-frontier", "--frontier", path, "--no-go", "--out", output, ok=False
-    )
+    report = run.cli("search-frontier", "--frontier", path, "--no-go", "--out", output)
     assert report == fixtures.search.load(output)
     assert report["axis_coverage"]["axes"]["radix"] == {
         "tested": [],
@@ -862,7 +903,7 @@ def test_installed_analysis_only_no_go_uses_existing_checkpoint(
     }
     assert run.state.read_bytes() == before
     assert (
-        "registered candidate space"
+        "unresolved cases"
         in run.cli(
             "finish",
             "--status",
@@ -888,7 +929,7 @@ def test_installed_analysis_only_no_go_uses_existing_checkpoint(
     assert not any(e["kind"] == "search_plan" for e in state["events"])
     assert run.view()["frontier"]["selected"] is None
     assert (
-        "unmeasured"
+        "unresolved cases"
         in run.cli(
             "finish",
             "--status",
@@ -937,6 +978,19 @@ def test_installed_analysis_only_no_go_uses_existing_checkpoint(
     assert sum(e["kind"] == "search_frontier" for e in state["events"]) == 1
     assert run.view()["stagnation"] == 0
     assert run.cli("verify")["status"] == "valid"
+    from baseline_fixture import complete_phases
+
+    for case in ("a", "b"):
+        run.cli(
+            "case-converge",
+            "--case-id",
+            case,
+            "--status",
+            "waived",
+            "--reason",
+            "operator exclusion",
+        )
+    complete_phases(run.manifest, run.cli, [100, 100])
     run.cli(
         "finish",
         "--status",

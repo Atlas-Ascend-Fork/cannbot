@@ -61,7 +61,7 @@ def _slot_type(array, declared):
     raise ValueError(f"output dtype {actual} conflicts with declaration {declared}")
 
 
-def _device_rows(rows, timed, full, selected, targets, family):
+def _device_rows(rows, timed, full, selected, targets, family, collection):
     parents = []
     if full is not None:
         _, all_rows = read_csv(inventory_csv(Path(full["path"])))
@@ -69,7 +69,7 @@ def _device_rows(rows, timed, full, selected, targets, family):
             (idx, row) for idx, row in enumerate(all_rows) if case_level(row) == "L0"
         ]
     for i, row in enumerate(rows):
-        label = case_id(row, i)
+        label = case_id(row, i, collection)
         if label not in timed:
             continue
         # On an inventory without explicit IDs a subset's row offsets differ
@@ -80,7 +80,7 @@ def _device_rows(rows, timed, full, selected, targets, family):
                 raise ValueError(
                     "functional acceptance selection differs from frozen full inventory"
                 )
-            label = case_id(original_row, original_index)
+            label = case_id(original_row, original_index, full)
         for target in targets:
             yield (target, family, label), row
 
@@ -116,7 +116,9 @@ def _cases(manifest, scope, soc):
             if name == "functional_acceptance" and selected
             else None
         )
-        for key, row in _device_rows(rows, timed, full, selected, targets, family):
+        for key, row in _device_rows(
+            rows, timed, full, selected, targets, family, collection
+        ):
             if key in cases:
                 raise ValueError(f"duplicate case in frozen inventory: {key}")
             cases[key] = row

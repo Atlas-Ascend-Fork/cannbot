@@ -2,10 +2,12 @@
 
 在独立后处理专家收到 `ROLE=integration` 时读取（两个后端同构适用）。交付 = 工作分支（final 标签）合并回原工程目标分支；未接纳最终优化时交付有证据的 no-op。DSL 的编译/加载复验细节按 [dsl-integration.md](dsl-integration.md) 执行。本协议的步骤不授予其他阶段修改原工程的权限。
 
+若工作区为专用副本（`isolated`）或非 Git 工程副本（`copy`），直接在副本中检出 final 提交，按相同标准复验并交付副本和差异补丁。用户原目录保持不变。下文分支合并适用于普通 Git 工程。
+
 ## 输入与前置条件
 
 1. `FINAL_COMMIT`：最终保留 commit（final 标签 `perf-opt/<run-id>/final` 所指），及其功能/性能全集验收报告（`final-functional-regression.md`、`final-performance-comparison.md`）。
-2. `WORKSPACE_MANIFEST`：`workspace-manifest.json`（仓库、基线 commit、worktree、构建入口与 harness 身份）。
+2. `WORKSPACE_MANIFEST`：`workspace-manifest.json`（仓库、基线提交、工作区、构建入口与 harness 身份）。
 3. `SOURCE_COMPATIBILITY`：`source-compatibility.md`（支持 SoC/共享文件/模板分支盘点）。
 4. `RUN_MANIFEST`：锁定 `TARGET_SOCS` 与集合身份。
 5. `VALIDATE_INTEGRATION_SAFETY` / `GIT_WORKSPACE`：`$WORKFLOW_SCRIPTS/validate_integration_safety.py` 与 `$WORKFLOW_SCRIPTS/git_workspace.py` 的绝对路径。
@@ -21,7 +23,7 @@
 
 - 把 demo 性能当作原工程交付性能；身份完全相同的已有证据按复用规则处理；
 - 生成/修改功能用例，或在规定范围外重新抽样；
-- 重新选择性能算法方案；性能退化时按工作流生成可验证的原始代码回路由；
+- 重新选择性能算法方案；若调整分派，验证实际路由；
 - 人工"移植/重写"已验收代码——忠实性由 blob 一致性机器校验保证。
 
 机械接线经验（模板轴、TilingKey、host 路由、命名四位一致、内置同名早检、vendor 打包）见 [`integration-mechanics.md`](integration-mechanics.md)；该参考描述的是"在注册工程里挂新模板"的坑，与合并方式无关，仍然适用。
@@ -39,19 +41,19 @@
 
 ## 快速路径（条件①：fast-forward 等价）
 
-1. **树哈希与 blob 等价证明**：`merge-check --baseline-rev <workspace 基线 commit>` 输出 `tree_identity.equal == true` 且 `blob_identity.mismatches == []`（基线 commit 与最终 commit 之间的全部变更文件，在合并结果与最终 commit 中逐文件 blob 一致——这是对旧"人工逐行移植"纪律的机器化替代）。注意：fast-forward 合并后必须显式传 `--baseline-rev`，缺省的 merge-base 会退化为候选自身、得到空证明（工具会拒绝）。
+1. `merge-check --baseline-rev <基线提交>` 核对目标 HEAD 与最终提交及源码树是否相同。相同树覆盖全部文件内容，`files_checked` 记录相对基线变更的文件数。
 2. **原工程重建比对**：在原工程环境（原仓库工作目录、原构建入口）重构建一次，比对安装产物 SHA 与最终验收实际加载的产物 SHA 一致（构建确定性证明）；经 `--rebuild-artifact/--accepted-artifact` 传入 merge-check。
-3. **回归验证**：通过原入口重跑冻结的回归验收子集（规模与等级由基线评估冻结的功能验收子集契约决定，不在此写死）全部 PASS；回归报告为 JSON 对象且 `result`（或 `status`）字段为 `PASS`（如 `{"result": "PASS"}`），经 `--smoke-report` 传入 merge-check，未 PASS 时 `evidence_reuse_eligible` 为 false。
-4. 生成 `merge-equivalence.json`（`git_workspace.py merge-check --repo <repo> --candidate-rev <final> --target-branch <branch> --baseline-rev <基线 commit> --smoke-report <回归报告> --reuse-json <复用清单> --out <json>`），登记证据复用清单：两套全集证据按最终验收身份（final 标签 commit）复用，显式注明 SoC、来源保存点与身份，复核目标 SoC 的两套全集并生成门禁报告。
+3. **回归验证**。原入口重跑冻结验收子集，按[精度策略](../../ops-perf-acceptance-criteria/references/precision-policy.md)逐例对照。`--smoke-report` 的 `result=PASS` 表示回归检查通过。已证实的原始失败仍单列，功能结论保留 `conditional_pass`。
+4. 生成 `merge-equivalence.json`（`git_workspace.py merge-check --repo <repo> --candidate-rev <final> --target-branch <branch> --baseline-rev <基线 commit> --accepted-artifact <验收产物> --rebuild-artifact <重建产物> --smoke-report <回归报告> --reuse-json <复用清单> --out <json>`），登记证据复用清单：两套全集证据按最终验收身份（final 标签 commit）复用，清单非空，每项注明 kind、soc、source、identity（候选 commit），复核目标 SoC 的两套全集并生成门禁报告。
 5. 任一步不成立（含 smoke FAIL、产物 SHA 不一致）→ 视为条件②，走全量复验路径。
 
 ## 全量复验路径（条件②）
 
-1. **重新冻结集成 scope**：并发变更构成新身份，按 `$WORKFLOW_ROOT/workflows/references/source-isolation.md` 对合并前目标分支 HEAD 到最终 commit 的完整 diff 重新生成并冻结 `source-isolation-integration.json`（记录旧 scope 与变更原因）；fast-forward 场景不生成此文件（交付 diff 即候选 diff，复用分析期 scope）。
+1. **重新冻结集成 scope**：并发变更构成新身份，按 `$WORKFLOW_ROOT/workflows/references/source-isolation.md` 对合并前目标分支 HEAD 到最终 commit 的完整 diff 重新生成并冻结 `source-isolation-integration.json`（记录旧 scope 与变更原因）；fast-forward 场景不生成此文件（核验基线至最终提交的完整差异均在各轮授权范围内）。
 2. **合并执行**：merge 冲突逐项报告用户决策；不自动解决语义冲突。
-3. **三门禁**：`validate_integration_safety.py --git-repo <repo> --baseline-rev <merge 前目标 HEAD> --candidate-rev <merge 后 HEAD> --scope <integration-safety-scope.json> --isolation-scope <source-isolation-integration.json>`，`decision != pass` 时禁止部署与进入复验；`integration-safety-scope.json`（schema v2）的编写规则与 `supported_socs` 精确一致要求不变（见 postprocessing.md 与 integration-mechanics.md）。
-4. **两套全集全量复测**：每个目标 SoC 用 `$WORKFLOW_SCRIPTS/validate_postprocess_performance.py` 检查功能全集与性能全集的完整覆盖与逐 case 回退；预期报错行按参考文档检查前后错误语义。退化回路由规则照旧（`route_required` → 谓词分区 → `regression-routing.md` → 新身份完整复验）。
-5. **执行身份重验的等价归档**：集成改写原工程目录后，重验执行身份时旧 `preparation/original_snapshot` 字节归档已不存在（v13 准备阶段不再产出）；用 `git archive <基线 commit> | tar -x -C <归档目录>` 导出作为等价字节归档，与冻结的 source-tree-v1 哈希逐字节一致，供 `validate_execution_identity.py` 的 fallback 路径使用。
+3. **三门禁**：`validate_integration_safety.py --git-repo <repo> --baseline-rev <merge 前目标 HEAD> --candidate-rev <merge 后 HEAD> --scope <integration-safety-scope.json> --isolation-scope <source-isolation-integration.json> --manifest <run-manifest.json> --out <integration-safety-gate.json>`，`decision != pass` 时禁止部署与进入复验；`integration-safety-scope.json`（schema v2）的编写规则与 `supported_socs` 精确一致要求不变（见 postprocessing.md 与 integration-mechanics.md）。
+4. **合并后的新实现验证两套全集**：每个目标 SoC 用 `$WORKFLOW_SCRIPTS/validate_postprocess_performance.py` 检查功能全集与性能全集的完整覆盖与逐 case 回退；预期报错行按参考文档检查前后错误语义。仅当分派改变时补充对应路由证据。
+5. 重验基线时使用冻结的 Git 提交、树哈希及已归档的构建和加载证据。
 6. 硬件参数写死检查、泛化涉及/不涉及路由核验照旧（见 postprocessing.md）。
 
 ## 验证范围不是支持范围

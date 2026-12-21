@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import statistics
 from pathlib import Path
 
 from . import policy as search
@@ -37,6 +36,26 @@ def _pareto(items):
 def build(measurements_path, frontier_path, holdout_path=None, neutral_control=None):
     frontier = search.load(frontier_path)
     measurements = evidence.read(measurements_path, frontier)
+    return from_measurements(
+        measurements,
+        frontier,
+        measurements_path,
+        frontier_path,
+        holdout_path,
+        neutral_control,
+    )
+
+
+def from_measurements(
+    measurements,
+    frontier,
+    measurements_path,
+    frontier_path,
+    holdout_path=None,
+    neutral_control=None,
+    *,
+    state=None,
+):
     nodes = {node["scheme_id"]: node for node in frontier["nodes"]}
     controls = next(
         (c for c in measurements["candidates"] if c["scheme_id"] == neutral_control),
@@ -50,11 +69,10 @@ def build(measurements_path, frontier_path, holdout_path=None, neutral_control=N
         scheme = candidate["scheme_id"]
         if scheme == neutral_control:
             continue
-        ratios = [case["ratio"] for case in candidate["cases"]]
         items.append(
             {
                 **candidate,
-                "score": statistics.geometric_mean(ratios),
+                "score": 1 / candidate["aggregate_speedup"],
                 "cost": float(nodes[scheme].get("cost", 0)),
                 "risk": float(nodes[scheme].get("risk", 0)),
             }
@@ -70,16 +88,12 @@ def build(measurements_path, frontier_path, holdout_path=None, neutral_control=N
                 "effect_summary": item["effect_summary"],
                 "score_distribution": {
                     "metric": "candidate_over_reference",
-                    "unit": "case_median_ratio",
+                    "unit": "case_ratio",
+                    "statistic": item["statistic"],
                     "effect_summary": item["effect_summary"],
                     "case_ids": [c["case_id"] for c in cases],
                     "samples": [c["ratio"] for c in cases],
                 },
-                "statistical_evidence": [
-                    {"case_id": c["case_id"], "statistics": c["statistical_evidence"]}
-                    for c in cases
-                    if "statistical_evidence" in c
-                ],
                 "pareto_rank": item["pareto_rank"],
                 "mechanism": {"status": "unknown"},
                 "retry_condition": "complete evidence under the frozen performance policy",
@@ -100,10 +114,14 @@ def build(measurements_path, frontier_path, holdout_path=None, neutral_control=N
                 or None,
             }
         )
-    best = min(items, key=lambda item: item["score"]) if items else None
+    best = (
+        min(items, key=lambda item: (not item["improved"], item["score"]))
+        if items
+        else None
+    )
     holdout = None
     if holdout_path:
-        payload = evidence.read(holdout_path, frontier)
+        payload = evidence.read(holdout_path, frontier, state=state)
         search.require(
             payload["manifest"] == measurements["manifest"], "holdout manifest differs"
         )
@@ -120,31 +138,33 @@ def build(measurements_path, frontier_path, holdout_path=None, neutral_control=N
                 ),
                 None,
             )
-    eligible = bool(best and best["score"] < 1 and not best["requires_routing"])
+    eligible = bool(best and best["improved"])
+    direct = measurements["original_baseline"]
     blocker = None
     if not best:
         blocker = "no_measured_candidate"
+    elif best["decision"] == "confirmation_required" or (
+        holdout and holdout["decision"] == "confirmation_required"
+    ):
+        blocker = "evidence_pending"
     elif not eligible:
         blocker = "tuning_set_not_eligible"
-    elif holdout is None:
+    elif holdout is None and (holdout_path or not direct):
         blocker = "holdout_measurements_required"
-    elif holdout["requires_routing"]:
+    elif holdout and holdout["decision"] == "fail":
         blocker = "holdout_regression"
-    elif best["inconclusive_case_count"] or holdout["inconclusive_case_count"]:
-        blocker = "evidence_pending"
     return {
         "schema_version": 1,
         "evidence_role": "screening",
         "neutral_control": neutral_control,
         "source_measurements": search.ref(measurements_path),
         "frontier": search.ref(frontier_path),
-        "policy_id": measurements["policy_id"],
         "confirmation_required": True,
         "eligible_for_confirmation": eligible,
         "recommended": best["scheme_id"] if best else None,
         "holdout": holdout,
-        "exploration_eligible": eligible,
-        "exploration_blocker": None if eligible else blocker,
+        "exploration_eligible": bool(best) if direct else eligible,
+        "exploration_blocker": None if eligible or (direct and best) else blocker,
         "ready_for_confirmation": blocker is None,
         "confirmation_blocker": blocker,
         "no_go": [],

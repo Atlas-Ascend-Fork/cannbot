@@ -61,10 +61,43 @@ normalize_repository() {
   printf '%s' "${url%.git}"
 }
 
-if [[ -L "$DESTINATION" ]]; then
-  # Shared revision checkouts are updated by the installer; only the consumer
-  # side (index, resources, project links) runs here.
-  echo "  knowledge consumer: shared revision checkout; repository updates are owned by the installer"
+PROFILE=consumer
+CONFIG="$TARGET/.cannbot/knowledge.env"
+SELECTED=""
+if [[ -f "$CONFIG" ]]; then
+  # Treat user configuration as data, never executable shell input.
+  SETTINGS="$("${CANNBOT_PYTHON:-python3}" - "$CONFIG" <<'PYCONFIG'
+import shlex, sys
+from pathlib import Path
+
+values = {}
+for line in Path(sys.argv[1]).read_text().splitlines():
+    for token in shlex.split(line, comments=True):
+        key, sep, value = token.partition("=")
+        if sep:
+            values[key] = value
+root = Path(values.get("CANNBOT_KNOWLEDGE_ROOT", ""))
+profile = values.get("CANNBOT_KNOWLEDGE_PROFILE") or "consumer"
+if not root.is_absolute() or not (root / "install.sh").is_file() or profile not in {"consumer", "contributor"}:
+    sys.exit("cannbot: repair existing knowledge config before reinstalling")
+print(profile)
+print(root.resolve())
+PYCONFIG
+)"
+  PROFILE="${SETTINGS%%$'\n'*}"
+  SELECTED="${SETTINGS#*$'\n'}"
+fi
+
+if [[ -n "$SELECTED" && "$SELECTED" != */.shared/* ]]; then
+  DESTINATION="$SELECTED"
+elif [[ -L "$DESTINATION" || -n "$SELECTED" ]]; then
+  # Only Git objects can be shared. Indexes and runbooks need a private tree.
+  [[ ! -e "$DESTINATION" || -L "$DESTINATION" ]] || exit 1
+  mkdir -p "$DEPENDENCY_ROOT"
+  PRIVATE="$(mktemp -d "${DEPENDENCY_ROOT}/.knowledge.XXXXXX")"
+  git clone --local --quiet -- "${SELECTED:-$DESTINATION}" "$PRIVATE"
+  if [[ -L "$DESTINATION" ]]; then unlink "$DESTINATION"; fi
+  mv "$PRIVATE" "$DESTINATION"
 elif [[ -e "$DESTINATION" ]]; then
   if [[ ! -d "${DESTINATION}/.git" ]]; then
     echo "cannbot: ${DESTINATION} exists but is not a Git checkout; knowledge setup skipped" >&2
@@ -101,7 +134,7 @@ CONSUMER_TOOL="$TOOL"
 case "$TOOL" in
   dsh|pi|hermes) CONSUMER_TOOL=codex ;;
 esac
-ARGS=(bash "$INSTALLER" "$CONSUMER_TOOL" "$TARGET" consumer --skip-repository-update)
+ARGS=(bash "$INSTALLER" "$CONSUMER_TOOL" "$TARGET" "$PROFILE" --knowledge-root "$DESTINATION" --skip-repository-update)
 [[ "${CANNBOT_SKIP_KNOWLEDGE_RESOURCES:-0}" == "1" ]] && ARGS+=(--skip-resources)
 echo "  knowledge consumer: preparing runtime, resources and search index ..."
 if ! (cd "$DESTINATION" && "${ARGS[@]}"); then

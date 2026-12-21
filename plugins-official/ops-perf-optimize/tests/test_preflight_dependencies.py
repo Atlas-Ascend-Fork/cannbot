@@ -73,7 +73,6 @@ def test_general_preflight_defers_measurement_backend_and_warmup() -> None:
         (home / "compiler" / "version.info").write_text(
             "Version=9.1.0\ntimestamp=20260610\n", encoding="utf-8"
         )
-        (lib64 / "libopapi_oam.so").write_bytes(b"\x7fELF-fake")
 
         def fake_run_shell(command, timeout=120):
             if "ASCEND_HOME_PATH" in command:
@@ -95,20 +94,12 @@ def test_general_preflight_defers_measurement_backend_and_warmup() -> None:
     assert report.status == "pass"
 
 
-def test_check_device_busy_is_warn_not_fail() -> None:
+def test_python_check_does_not_require_torch_or_device() -> None:
     report = MODULE.Report()
-    with (
-        mock.patch.object(MODULE.glob, "glob", return_value=["/dev/davinci0"]),
-        mock.patch.object(
-            MODULE,
-            "run_shell",
-            return_value=(1, "aclError 507033 device occupied"),
-        ),
-    ):
-        MODULE.check_device(report, sys.executable, "true", 0)
-    statuses = {check["name"]: check["status"] for check in report.checks}
-    assert statuses["device-init"] == "warn"
-    assert report.status == "warn"
+    with mock.patch.object(MODULE, "run_shell", return_value=(0, "ok")) as shell:
+        MODULE.check_python_env(report, sys.executable, "true")
+    assert report.status == "pass"
+    assert all("torch" not in call.args[0] for call in shell.call_args_list)
 
 
 def test_report_status_and_exit_semantics() -> None:
@@ -140,39 +131,39 @@ def test_baseline_owns_preflight_and_orchestrator_enforces_gate() -> None:
     )
 
 
-def test_operator_subdirectory_keeps_scope_and_discovers_repository_build(
-    tmp_path,
-) -> None:
-    (tmp_path / ".git").write_text("gitdir: /a/worktree\n")
-    (tmp_path / "build.sh").write_text("#!/bin/sh\n")
-    operator = tmp_path / "ops" / "example"
-    operator.mkdir(parents=True)
-    report = MODULE.Report()
-    with mock.patch.object(MODULE, "run_shell", return_value=(0, "/bin/tool")):
-        MODULE.check_build(report, operator)
-    assert report.status == "warn"
-    entry = next(check for check in report.checks if check["name"] == "build-entry")
-    assert str(tmp_path / "build.sh") in entry["detail"]
-    assert next(check for check in report.checks if check["name"] == "code-dir")[
-        "detail"
-    ] == str(operator)
-
-
-def test_standalone_cmake_project_does_not_require_build_sh(tmp_path) -> None:
-    (tmp_path / "CMakeLists.txt").write_text("project(example)\n")
+def test_build_entry_can_have_a_custom_name(tmp_path):
+    (tmp_path / "custom_build.sh").touch()
     report = MODULE.Report()
     with mock.patch.object(MODULE, "run_shell", return_value=(0, "/bin/tool")):
         MODULE.check_build(report, tmp_path)
-    assert report.status == "warn"
+    assert report.status == "pass"
 
 
-def test_build_discovery_does_not_escape_nearest_repository(tmp_path) -> None:
-    (tmp_path / "build.sh").write_text("#!/bin/sh\n")
-    repo = tmp_path / "repo"
-    (repo / ".git").mkdir(parents=True)
-    operator = repo / "op"
-    operator.mkdir()
-    report = MODULE.Report()
-    with mock.patch.object(MODULE, "run_shell", return_value=(0, "/bin/tool")):
-        MODULE.check_build(report, operator)
-    assert report.status == "fail"
+def test_ttk_skills_stay_local_and_preserve_client_entries(tmp_path, monkeypatch):
+    project, home, ttk = (tmp_path / n for n in ("project", "home", "ttk"))
+    local, shared = (p / ".agents/skills" for p in (project, home))
+    for folder in (local, shared):
+        folder.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.chdir(project)
+    (project / ".claude").symlink_to(home / ".agents")
+    for name in MODULE.TTK_STANDARD_SKILLS:
+        path = ttk / ".claude/skills" / name
+        path.mkdir(parents=True)
+        (path / "SKILL.md").touch()
+    a, b, c, d = MODULE.TTK_STANDARD_SKILLS
+    (shared / a).symlink_to(home / "prior")
+    (local / b).write_text("user file")
+    (local / c).symlink_to(project / "unavailable")
+    clients = [project / client / "skills" for client in (".dsh", ".pi", ".hermes")]
+    for client in clients:
+        client.mkdir(parents=True)
+    MODULE.link_ttk_skills(MODULE.Report(), ttk)
+    for client in clients:
+        assert (client / a).samefile(ttk / ".claude/skills" / a)
+    assert not (project / ".opencode").exists()
+    assert list(shared.iterdir()) == [shared / a]
+    assert (shared / a).readlink() == home / "prior"
+    assert (local / b).read_text() == "user file"
+    assert (local / c).readlink() == project / "unavailable"
+    assert (local / d).samefile(ttk / ".claude/skills" / d)

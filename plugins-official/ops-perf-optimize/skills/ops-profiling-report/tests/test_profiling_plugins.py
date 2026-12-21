@@ -59,7 +59,12 @@ def test_one_or_multiple_guided_tools_need_no_measurement_adapter(
 
 
 def test_default_registry_has_only_active_children(monkeypatch):
-    assert set(report_contract.registrations()) == {"msopprof", "msprof"}
+    assert set(report_contract.registrations()) == {
+        "msopprof",
+        "msprof",
+        "npu-compute",
+        "npusim",
+    }
     assert set(report_contract._BACKENDS) == {"msopprof", "msprof"}
     monkeypatch.setattr(
         "shutil.which",
@@ -67,6 +72,27 @@ def test_default_registry_has_only_active_children(monkeypatch):
     )
     with pytest.raises(ValueError, match="inactive"):
         report_contract.backend({"provider": "npu-compute"})
+
+
+def test_default_preparation_skips_optional_diagnostics(monkeypatch):
+    prepared = []
+
+    def adapter(name):
+        prepared.append(name)
+        return SimpleNamespace(prepare=lambda context: {})
+
+    monkeypatch.setattr(report_contract, "report_adapter", adapter)
+    result = report_contract.prepare()
+    assert prepared == ["msopprof", "msprof"]
+    assert [binding["provider"] for binding in result["bindings"]] == prepared
+
+
+@pytest.mark.parametrize(
+    "plan", [{"provider": "npu-compute"}, {"protocol": {"profiler": "npu-compute"}}]
+)
+def test_diagnostic_provider_rejected_by_formal_plan_validation(plan):
+    with pytest.raises(ValueError, match="diagnostic reports only"):
+        report_contract.validate_measurement(plan)
 
 
 def check_static_only_binding(monkeypatch, paths):
@@ -158,8 +184,26 @@ def test_consolidation_preserves_timing_and_diagnostic_evidence(tmp_path, monkey
         "evidence": [receipt(raw)],
         "identity": {"build": "candidate"},
         "coverage": {"function": "target"},
-        "observations": [{"fact": "4 static spill loads", "path": str(raw), "line": 1}],
-        "recommendations": ["check whether the measured case executes this function"],
+        "schema_version": 3,
+        "citations": {
+            "log": {
+                "kind": "text",
+                "path": str(raw),
+                "line": 1,
+                "text": "4 static spill loads",
+            }
+        },
+        "observations": [{"statement": "4 static spill loads", "citations": ["log"]}],
+        "recommendations": [
+            {
+                "case_ids": ["c1"],
+                "route": "compiled_only",
+                "location": "target",
+                "action": "check path",
+                "verify": "trace",
+                "citations": ["log"],
+            }
+        ],
     }
     child = tmp_path / "diagnosis.json"
     child.write_text(json.dumps(diagnosis))
@@ -255,9 +299,11 @@ def test_mother_keeps_distinct_protocols_and_carries_optimization_analysis(
     monkeypatch.setattr(
         report_contract,
         "report_adapter",
-        lambda provider, tools: SimpleNamespace(validate_report=lambda report: None)
-        if provider == "second"
-        else adapter(provider, tools),
+        lambda provider, tools: (
+            SimpleNamespace(validate_report=lambda report: None)
+            if provider == "second"
+            else adapter(provider, tools)
+        ),
     )
     raw = tmp_path / "raw.csv"
     raw.write_text("fixture")
@@ -286,6 +332,67 @@ def test_mother_keeps_distinct_protocols_and_carries_optimization_analysis(
     raw.write_text("tampered")
     with pytest.raises(ValueError, match="changed"):
         profile_report.consolidate(reports, tmp_path / "bad")
+
+
+def test_pure_and_mixed_diagnostics_preserve_timing_and_raw_evidence(
+    tmp_path, monkeypatch
+):
+    configure_guided_tools(tmp_path, monkeypatch)
+    monkeypatch.setitem(
+        report_contract._TOOLS,
+        "counter",
+        {"kind": "diagnostic", "report_adapter": "counter.py"},
+    )
+    monkeypatch.setattr(
+        report_contract,
+        "report_adapter",
+        lambda name, tools=None: (
+            SimpleNamespace(validate_report=lambda report: None)
+            if name == "counter"
+            else None
+        ),
+    )
+    meter = tmp_path / "meter.csv"
+    meter.write_text("time")
+    timing = write_timing_children(tmp_path, meter)[0]
+    raw = tmp_path / "counter.csv"
+    raw.write_text("counter data")
+    report = tmp_path / "counter.json"
+    child = {
+        "provider": "counter",
+        "case_id": "gather",
+        "status": "diagnostic_valid",
+        "evidence": [receipt(raw)],
+        "performance_eligible": False,
+        "measurements": [],
+        "observations": ["Active threads per warp: 8"],
+    }
+    report.write_text(json.dumps(child))
+    diagnostics = profile_report.consolidate([report], tmp_path / "diagnostics")
+    assert diagnostics["status"] == "valid" and not diagnostics["performance_eligible"]
+    assert not diagnostics["measurements"] and not diagnostics["limitations"]
+    assert (
+        "Active threads per warp: 8"
+        in (tmp_path / "diagnostics/性能分析报告.md").read_text()
+    )
+    before = profile_report.consolidate([timing], tmp_path / "timing")
+    mixed = profile_report.consolidate([timing, report], tmp_path / "mixed")
+    assert (
+        mixed["status"] == "valid" and mixed["measurements"] == before["measurements"]
+    )
+    assert mixed["invocations"] == before["invocations"]
+    report.write_text(json.dumps({**child, "status": "incomplete"}))
+    assert (
+        profile_report.consolidate([report], tmp_path / "partial")["status"]
+        == "incomplete"
+    )
+    report.write_text(json.dumps({**child, "measurements": [{"duration_us": 10}]}))
+    with pytest.raises(ValueError, match="cannot supply timing"):
+        profile_report.consolidate([report], tmp_path / "forged")
+    report.write_text(json.dumps(child))
+    raw.write_text("changed")
+    with pytest.raises(ValueError, match="changed"):
+        profile_report.consolidate([report], tmp_path / "tampered")
 
 
 @pytest.mark.parametrize("filename", ["profile-report.json", "性能分析报告.md"])
@@ -453,3 +560,89 @@ def test_prepare_routes_measurement_without_tool_context(
         report_contract.prepare({"measurement": measurement, "tools": [provider]})
     with pytest.raises(ValueError, match="configured tool"):
         report_contract.prepare({"measurement": "unsupported"})
+
+
+@pytest.mark.parametrize(
+    "target,expected",
+    [
+        ("Ascend950PR_9579", "Ascend950"),
+        ("Ascend950DT_9571", "Ascend950DT"),
+        ("Ascend960DT", "Ascend960DT"),
+    ],
+)
+def test_simulation_routes_to_diagnostic_without_probing_a_card(target, expected):
+    request = {"purpose": "simulation", "target_soc": target}
+    result = report_contract.prepare(request)
+    assert result["provider"] == "npusim"
+    assert result["report_context"]["sim_soc"] == expected
+    assert Path(result["report_context"]["pipeline_script"]).is_file()
+    with pytest.raises(ValueError, match="diagnostic"):
+        report_contract.backend(result)
+    with pytest.raises(ValueError, match="npusim"):
+        report_contract.prepare({**request, "tools": ["msopprof"]})
+
+
+@pytest.mark.parametrize(
+    "target", ["Ascend910B2", "Ascend910_9391", "Ascend910C", "Ascend310P1"]
+)
+def test_legacy_simulator_uses_its_own_command(monkeypatch, target):
+    msop = report_contract.report_adapter("msopprof")
+    monkeypatch.setattr(msop.tools, "find_tool", lambda _: ["msprof", "op"])
+    out = report_contract.prepare({"purpose": "simulation", "target_soc": target})
+    assert out["provider"] == "msopprof"
+    assert out["report_context"]["command_prefix"] == ["msprof", "op", "simulator"]
+    assert "device_binding" not in out
+
+
+def test_simulation_needs_soc_and_cannot_select_measurement():
+    with pytest.raises(ValueError, match="target_soc"):
+        report_contract.prepare({"purpose": "simulation"})
+    with pytest.raises(ValueError, match="separately"):
+        report_contract.prepare(
+            {"purpose": "simulation", "measurement": "kernel_timing"}
+        )
+
+
+@pytest.mark.parametrize(
+    "settings", [{"purpose": "simulation"}, {"aic_metrics": "Default,TimelineDetail"}]
+)
+def test_board_specialist_cannot_start_implicit_950_simulation(settings):
+    with pytest.raises(ValueError, match="npusim"):
+        report_contract.prepare(
+            {
+                "tools": ["msopprof"],
+                "per_tool": {
+                    "msopprof": {"target_soc": "Ascend950PR_9579", **settings}
+                },
+            }
+        )
+
+
+def test_static_prepare_needs_no_meter_protocol(tmp_path):
+    context = tmp_path / "context.json"
+    context.write_text(
+        json.dumps(
+            {
+                **COMPILER_REQUEST,
+                "tools": ["compiler-report"],
+                "performance_standard": {"cache": "clear_l2", "warmup": 1},
+            }
+        )
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            report_contract.__file__,
+            "--prepare",
+            "--context",
+            context,
+            "--out",
+            tmp_path / "binding.json",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert json.loads(result.stdout)["status"] == "ready"
+    binding = json.loads((tmp_path / "binding.json").read_text())
+    assert binding["provider"] == "compiler-report" and "protocol" not in binding

@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import json
 import sqlite3
+from tempfile import NamedTemporaryFile
 from contextlib import closing
 from pathlib import Path
 
@@ -85,7 +86,7 @@ def receipt_hits(receipts, platforms):
     return hits
 
 
-def adopted_card(card, hits, platforms, dependencies):
+def adopted_card(card, hits, platforms, dependencies, archive):
     key = (card.get("path"), card.get("local_path"), card.get("card_sha256"))
     require(
         key in hits,
@@ -113,8 +114,25 @@ def adopted_card(card, hits, platforms, dependencies):
         card.get("file_sha256", digest) == digest,
         "stale evidence: card byte hash differs from index",
     )
-    verify_ref({"path": local_path, "sha256": digest}, dependencies)
-    return {**card, "file_sha256": digest}
+    original = {"path": local_path, "sha256": digest}
+    verify_ref(original, [])
+    archive.mkdir(parents=True, exist_ok=True)
+    target = archive / f"{digest}.md"
+    # Publish only verified bytes, even when two rounds adopt the same revision.
+    with NamedTemporaryFile(dir=archive) as tmp:
+        tmp.write(Path(local_path).read_bytes())
+        tmp.flush()
+        verify_ref({"path": tmp.name, "sha256": digest}, [])
+        try:
+            target.hardlink_to(tmp.name)
+        except FileExistsError:
+            pass
+    pinned = {"path": str(target), "sha256": digest}
+    require(not target.is_symlink(), "invalid knowledge archive link")
+    verify_ref(pinned, dependencies)
+    if original in dependencies:
+        dependencies.remove(original)
+    return {**card, "file_sha256": digest, "snapshot": pinned}
 
 
 def knowledge_evidence(knowledge, configuration, manifest_path):
@@ -134,7 +152,10 @@ def knowledge_evidence(knowledge, configuration, manifest_path):
         require(receipts, "adopted cards need query receipt evidence references")
         platforms = query_platforms(configuration, manifest_path)
         hits = receipt_hits(receipts, platforms)
-        cards = [adopted_card(card, hits, platforms, dependencies) for card in cards]
+        archive = Path(manifest_path).resolve().parent / "knowledge-evidence"
+        cards = [
+            adopted_card(card, hits, platforms, dependencies, archive) for card in cards
+        ]
     return cards, dependencies, adopted
 
 

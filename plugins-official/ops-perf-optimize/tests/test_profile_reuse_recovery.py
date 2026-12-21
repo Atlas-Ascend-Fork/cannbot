@@ -13,9 +13,10 @@ from pathlib import Path
 
 import pytest
 
-from test_npu_compute_evidence import evidence, fixture, text, write
+from test_profile_evidence import evidence, fixture, text, write, fake_capture
 import collect_profile as collector
-import npu_compute_backend as backend
+from msopprof_fixture import backend
+import report_common
 
 
 def load(path):
@@ -33,48 +34,11 @@ def register(path, plan):
 
 @pytest.fixture
 def measurement(tmp_path, monkeypatch):
-    paths = fixture(tmp_path)
+    paths = fixture(tmp_path, samples=False, count=1)
     plan = load(paths[0])
-    manifest_path = Path(plan["manifest"]["path"])
-    manifest = load(manifest_path)
-    manifest["configuration"]["performance_effect_policy"]["id"] = "median_v1"
-    plan.update(
-        kind=evidence.MEDIAN_KIND,
-        samples_per_variant=1,
-        manifest=write(manifest_path, manifest),
-    )
-    plan["order"] = plan["order"][:2]
     register(paths[0], plan)
     monkeypatch.setenv("ASCEND_HOME_PATH", "/example/cann")
-    calls = []
-
-    def run(command, cwd, log):
-        calls.append(command)
-        export = Path(command[command.index("--export") + 1])
-        if "--import" in command:
-            archive = Path(command[command.index("--import") + 1])
-            name = archive.read_text()
-            root = export / "result"
-            write(
-                root / "summary.jsonl",
-                {
-                    "category": "OpInfoSummary",
-                    "Op Name": name,
-                    "Block Dim": 32,
-                    "Device Id": 0,
-                    "Pid": 10000 + len(calls),
-                    "Task Duration(us)": 100 if name == "baseline" else 90,
-                    "Current Freq": 1650,
-                    "Rated Freq": 1650,
-                },
-            )
-            log.write_text("npu-compute: unpacked= " + str(root))
-        else:
-            export.write_text(Path(cwd).name)
-            log.write_text("npu-compute: report= " + str(export))
-        return 0
-
-    monkeypatch.setattr(backend, "run", run)
+    calls = fake_capture(monkeypatch, plan)
     return paths[0], paths[0].with_name("plan-registration.json"), plan, calls
 
 
@@ -103,38 +67,31 @@ def test_plain_build_log_and_frozen_interpreter_preserve_artifact_checks(tmp_pat
         evidence.validate_plan(paths[0])
 
 
-def test_import_recovery_uses_same_archive_and_preserves_failed_import(
-    measurement, tmp_path, monkeypatch
-):
+def test_extraction_recovery_uses_same_raw_capture(measurement, tmp_path, monkeypatch):
     plan_path, registration, _, calls = measurement
-    run = backend.run
-    failed = False
+    extract = backend.extract_attempt
 
-    def fail_once(command, cwd, log):
-        nonlocal failed
-        if "--import" in command and not failed:
-            failed = True
-            calls.append(command)
-            log.write_text("temporary parser failure")
-            return 1
-        return run(command, cwd, log)
+    def fail_once(plan, identity, attempt, directory):
+        report_common.capture_manifest(attempt, directory / "output", directory)
+        monkeypatch.setattr(backend, "extract_attempt", extract)
+        raise ValueError("temporary parser failure")
 
-    monkeypatch.setattr(backend, "run", fail_once)
+    monkeypatch.setattr(backend, "extract_attempt", fail_once)
     out = tmp_path / "collection"
     with pytest.raises(ValueError, match="retained needs_review"):
         collector.collect(plan_path, registration, out)
     path = out / "sample-00/attempt-00/attempt.json"
     before = load(path)
-    collector.collect(plan_path, registration, out)
+    assert "temporary parser failure" in before["error"]
+    recovery = collector.collect(plan_path, registration, out)
+    assert recovery["capture_count"] == recovery["reused_count"] == 1
+    assert recovery["retry_count"] == 0
     after = load(path)
     assert after["status"] == "valid"
     assert after["archive"] == before["archive"]
     assert load(after["recovery_history"][0]["path"]) == before
-    assert Path(before["import_log"]["path"]).read_text() == "temporary parser failure"
-    assert sum("--import" not in command for command in calls) == 2
-    assert sum("--import" in command for command in calls) == 3
     collector.collect(plan_path, registration, out)
-    assert len(calls) == 5
+    assert len(calls) == 2
 
 
 @pytest.mark.parametrize("bad_target", [False, True])
@@ -148,9 +105,8 @@ def test_old_report_failure_recovers_only_verified_timing(
     attempt = load(path)
     attempt.update(status="needs_review", error="optional report parser failed")
     if bad_target:
-        raw = load(attempt["summary"]["path"])
-        raw["Op Name"] = "unrelated"
-        attempt["summary"] = write(Path(attempt["summary"]["path"]), raw)
+        raw = path.parent / "output/OpBasicInfo.csv"
+        raw.write_text(raw.read_text().replace("baseline", "unrelated"))
     write(path, attempt)
     if bad_target:
         with pytest.raises(ValueError, match="needs review"):
@@ -159,7 +115,7 @@ def test_old_report_failure_recovers_only_verified_timing(
     else:
         collector.collect(plan_path, registration, out)
         assert load(path)["status"] == "valid"
-    assert len(calls) == 4
+    assert len(calls) == 2
 
 
 def next_plan(plan, old, destination):
@@ -183,15 +139,22 @@ def test_new_candidate_reuses_baseline_and_keeps_original_receipts(
     old_row = load(old / "collection.json")["samples"][0]
     destination = tmp_path / "next.json"
     _, registered = next_plan(plan, old, destination)
-    collector.collect(destination, registered, new)
+    totals = collector.collect(destination, registered, new)
+    assert totals["capture_count"] == totals["reused_count"] == 1
+    assert totals["wall_seconds"] >= totals["tool_elapsed_seconds"] > 0
+    before = (new / "collection.json").read_bytes()
+    assert load(new / "collection.json")["timing"]["capture_count"] == 1
     rows = load(new / "collection.json")["samples"]
     assert rows[0]["attempts"] == old_row["attempts"]
     assert rows[0]["reused_from"]["collection"] == evidence.receipt(
         old / "collection.json"
     )
-    assert len(calls) == 6  # two original captures, then only the new candidate
-    collector.collect(destination, registered, new)
-    assert len(calls) == 6
+    assert len(calls) == 3  # two original captures, then only the new candidate
+    hot = collector.collect(destination, registered, new)
+    assert hot["reused_count"] == 2
+    assert hot["tool_elapsed_seconds"] == hot["capture_count"] == 0
+    assert before == (new / "collection.json").read_bytes()
+    assert len(calls) == 3
 
 
 @pytest.mark.parametrize(
@@ -215,7 +178,7 @@ def test_reuse_rejects_changed_conditions_or_evidence_before_capture(
     elif change == "environment":
         plan["environment"]["ASCEND_HOME_PATH"] = "/different/cann"
     elif change == "archive":
-        (old / "sample-00/attempt-00/capture.npu-rep").write_text("tampered")
+        (old / "sample-00/attempt-00/capture-manifest.json").write_text("tampered")
     else:
         collection = load(old / "collection.json")
         collection["samples"] = collection["samples"][1:]
@@ -225,37 +188,60 @@ def test_reuse_rejects_changed_conditions_or_evidence_before_capture(
     registered = register(destination, plan)
     with pytest.raises(ValueError, match="differ|changed|complete"):
         collector.collect(destination, registered, tmp_path / "second")
-    assert len(calls) == 4
+    assert len(calls) == 2
 
 
-def test_confidence_plan_rejects_cross_plan_sample_reuse(tmp_path):
-    paths = fixture(tmp_path)
-    plan = load(paths[0])
-    plan["reuse"] = {
-        "baseline": {"collection": evidence.receipt(paths[2]), "variant": "baseline"}
-    }
-    write(paths[0], plan)
-    with pytest.raises(ValueError, match="reuse requires the median"):
-        evidence.validate_plan(paths[0])
-
-
-def test_proof_rechecks_execution_artifacts_after_sample_validation(
-    tmp_path, monkeypatch
-):
-    paths = fixture(tmp_path)
-    sample = evidence.raw_sample
-    changed = False
-
-    def change_binary_after_validation(*args):
-        nonlocal changed
-        result = sample(*args)
-        if not changed:
-            (tmp_path / "candidate/runner").write_text(
-                "changed during proof verification"
-            )
-            changed = True
-        return result
-
-    monkeypatch.setattr(evidence, "raw_sample", change_binary_after_validation)
+def test_resume_rechecks_execution_artifacts(measurement, tmp_path):
+    plan_path, registration, _, calls = measurement
+    out = tmp_path / "captures"
+    collector.collect(plan_path, registration, out)
+    (tmp_path / "candidate/runner").write_text("changed after collection")
     with pytest.raises(ValueError, match="changed"):
-        evidence.build_profile_proof(*paths, "case", "baseline", "candidate")
+        collector.collect(plan_path, registration, out)
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("side", ["candidate", "baseline"])
+def test_baseline_only_then_extend_one_side(measurement, tmp_path, side, monkeypatch):
+    _, _, plan, calls = measurement
+
+    def collect(name, data):
+        path = tmp_path / f"{name}.json"
+        out = tmp_path / name
+        collector.collect(path, register(path, data), out)
+        return evidence.receipt(out / "collection.json")
+
+    single = json.loads(json.dumps(plan))
+    del single["candidate_variant"], single["identities"]["candidate"]
+    single["order"] = single["order"][:1]
+    original = collect("initial-captures", single)
+    assert len(calls) == 1
+    assert not (tmp_path / "initial-captures/candidate.csv").exists()
+
+    plan["reuse"] = {"baseline": {"collection": original, "variant": "baseline"}}
+    comparison = collect("comparison", plan)
+    assert len(calls) == 2
+    plan["reuse"] = {
+        v: {"collection": comparison, "variant": v} for v in plan["identities"]
+    }
+    for i in (1, 2):
+        plan["order"].append(dict(slot=i + 1, variant=side, sample_index=i))
+
+    samples = []
+    reduce_samples = collector.report_contract.reduce_samples
+
+    def record(values, statistic):
+        samples.append(len(values))
+        return reduce_samples(values, statistic)
+
+    monkeypatch.setattr(collector.report_contract, "reduce_samples", record)
+    extended = collect("extended", plan)
+    assert len(calls) == 4
+    assert samples == ([1, 3] if side == "candidate" else [3, 1])
+    assert load(extended["path"])["timing"]["reused_count"] == 2
+    plan["reuse"][side]["collection"] = extended
+    collect("again", plan)
+    assert len(calls) == 4
+    plan["order"] = plan["order"][:2]
+    with pytest.raises(ValueError, match="complete side"):
+        collect("subset", plan)

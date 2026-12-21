@@ -127,7 +127,7 @@ def build(
             result["race"] = item["race"]
         if item.get("prune_reason") is not None:
             result["prune_reason"] = item["prune_reason"]
-        search.validate_observation(result, {})
+        search.validate_observation(result)
     if mechanism_status in ("verified", "refuted"):
         search.require(
             mechanism_evidence, f"{mechanism_status} needs --mechanism-evidence"

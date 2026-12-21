@@ -7,8 +7,6 @@ description: 用于将验收后的性能优化 demo 回集成原工程，保护�
 
 从派发信封读取 `WORKFLOW_ROOT`、`WORKFLOW_SCRIPTS`、`REQUEST`、`RUN_MANIFEST`、`WORKFLOW_STATE`、`CODE_DIR`、`TARGET_SOCS` 和输入/输出路径；manifest/state 必须已初始化并通过身份核验。只执行当前阶段，返回状态、产物绝对路径、源码/二进制 SHA、门禁与未决项，不以对话替代产物。输入缺失、证据身份不一致、阶段前置未满足或缺少写入范围时返回主 Agent，不猜测环境或权限。
 
-信封中的路径均为解析后的绝对路径；调用工作流脚本（`scripts/` 目录下）必须直接使用这些绝对路径，不要把 `$WORKFLOW_ROOT`/`$WORKFLOW_SCRIPTS` 当作环境变量。工作目录内对普通文件的常规相对路径操作不受此限制。
-
 ## 语言路由
 
 从已确认的 request（freeze 前）或 manifest.configuration 读取 `backend`，缺省为 `ascendc`。先加载本阶段 Skill 和 `ops-perf-acceptance-criteria` 的共享验证契约，其余技能按本阶段任务调用，使用前完整读取。
@@ -22,7 +20,7 @@ description: 用于将验收后的性能优化 demo 回集成原工程，保护�
 
 ## 知识回流（按启动时的用户选择）
 
-读取冻结的 `manifest.configuration.experience_policy`。`id=disabled` 时跳过本节，在现有 `VERIFY_REPORT.md` 记录用户选择不回流；开启时按下述逐轮追溯整理经验。旧请求缺字段时沿用已有授权，不自动补新策略。
+读取冻结的 `manifest.configuration.experience_policy`。`id=disabled` 时跳过本节，在现有 `VERIFY_REPORT.md` 记录用户选择不回流；开启时按下述逐轮追溯整理经验。
 
 **先核对来源与轮次。** 根据用户指定范围及 request/manifest/state 确认任务和 run 根目录；回顾多个任务时分别列出，不以一个现成蒸馏文件代表全部来源。逐轮读取 `analysis.md`、实施契约、`selection.json`、本轮/累计 effect 及其原始证据，沿最终保留实现追溯早期晋升轮次；诊断轮、未完成轮和缺失材料分别注明。精确移植或复用已有实现时，沿契约引用补读其来源改法与已有实验，不把“移植”当作没有优化方法。
 
@@ -50,7 +48,7 @@ description: 用于将验收后的性能优化 demo 回集成原工程，保护�
 
 在现有 `VERIFY_REPORT.md` 记录“来源任务/轮次—实际方法—受影响 case 与效果证据—采用状态—知识卡或未入库原因”的对应关系，以及语料目录、知识卡路径、来源提交、已执行验证、缺项及交付状态；逐 case 明细引用原 effect，不另复制采样。投稿、合并和默认检索可见按实际情况分别说明。遇到路径、链接或导出异常，修复生成入口或原始映射后重用现有流程。
 
-## 知识卡使用评分（运行收尾）
+### 知识卡使用评分
 
 本次优化、验收与回集成结果明确后，交付后处理终稿前，汇总各轮 `knowledge-decision.json` 的实际 `adopted` 卡片及其他阶段有明确采用记录的引用，按 `(path, card_sha256)` 合并同一版本的多次使用，在现有 `integration/VERIFY_REPORT.md` 写入使用评分表：卡片 Concept path、`card_sha256`、使用轮次/阶段与用途、1–5 整数分、评分理由及对应分析/实施/验证证据。仅命中、阅读或未采用的候选不计入使用评分；原始决策文件和 Query receipt 保持原样。
 
@@ -62,7 +60,7 @@ description: 用于将验收后的性能优化 demo 回集成原工程，保护�
 | 2 | 帮助较小，实际贡献有限 |
 | 1 | 实际用过，但对本次任务基本没有作用 |
 
-依据实际贡献说明分数，不按加速比或任务是否达标机械换算；失败候选中的有效诊断和避错也属于贡献。未使用知识卡时写明“本次未使用知识卡”；采用记录或结果不足时列明无法评价的卡片与缺项，不补造分数。评分独立于 `experience_policy`，关闭知识回流仍评价实际用过的卡片；反馈保存在本地报告，不回写知识卡正文、状态或 Query 索引，不增加验收门禁。
+依据实际贡献说明分数，不按加速比或任务是否达标机械换算；失败候选中的有效诊断和避错也属于贡献。未使用知识卡时写明“本次未使用知识卡”；采用记录或结果不足时列明无法评价的卡片与缺项，不补造分数。反馈保存在本地报告，不回写知识卡正文、状态或 Query 索引，不增加验收门禁。
 
 评分随 `VERIFY_REPORT.md` 在原后处理保存点归档，主 Agent 在最终交付中给出评分表位置。已登记的报告如需补评分，按原状态/证据更新流程重新登记其 SHA，保留历史记录。
 
@@ -73,17 +71,17 @@ description: 用于将验收后的性能优化 demo 回集成原工程，保护�
 ## AscendC 执行与交付
 
 1. 读取 [postprocessing.md](references/postprocessing.md)，核对最终保留 commit（final 标签）的全集证据、workspace-manifest、兼容矩阵和冻结集合。
-2. 按 [merge-protocol.md](references/merge-protocol.md) 执行合并交付：先用 `git_workspace.py merge-check` 判定条件①（fast-forward 等价）/条件②（并发变更）；条件①免两套全集重测（树哈希等价 + 原工程重建产物 SHA 比对 + 按冻结回归验收子集的回归验证 + 证据复用清单），条件②全量复验。发现原工程并发改动先返回冲突证据。计划提交主 Agent 冻结后实施，注册/直调均保持原入口。
+2. 按[合并协议](references/merge-protocol.md)核对目标分支，保留注册或直调原入口。计划由主 Agent 冻结后实施，有并发改动先返回冲突证据。合并后用 `git_workspace.py merge-check` 判断能否复用两套全集的证据。
 3. 加载 共享源码隔离路由（`$WORKFLOW_ROOT/workflows/references/source-isolation.md`）与 `ops-perf-acceptance-criteria` 的精度、性能采集与抖动路由；按基线 `source-compatibility.md` 中的 NpuArch 归族，在目标设备上验证并记录实际型号；审阅同族泛化，不得新增具体型号专属门禁，回写 diff 中不得写死核数/UB/L2 等硬件参数（同族资源差异以实际平台查询处理）。
-4. 执行原工程前后功能全集、性能全集精度与逐 case 性能检查；冻结的预期报错行按参考文档检查前后错误语义，不编造 kernel 耗时。冻结策略要求回路由时按真实输入谓词回原代码，新身份完整复验。无优化时仍交付有覆盖证据的 no-op。
-5. 目标算子工程存在冻结 GEIR 用例时执行 GEIR 回归门禁：先失效 `$HOME/atc_data/kernel_cache/` 下该算子的旧缓存（GE atc kernel cache 不按 kernel 源码哈希，重建后可能静默复用旧 kernel），再用冻结用例与原 golden 重跑 `src-static`/`src-dyn`/`bin-static`/`bin-dyn` 四组合并全部通过；ACLNN 功能回归通过不能替代 GEIR 回归。命令与证据要求见 [postprocessing.md](references/postprocessing.md)。
+4. 执行原工程前后功能全集、性能全集精度与逐 case 性能检查；冻结的预期报错行按参考文档检查前后错误语义，不编造 kernel 耗时。选择回路由时按真实输入谓词回原代码，新身份完整复验。无优化时仍交付有覆盖证据的 no-op。
+5. 存在冻结 GEIR 用例时，按[四组合验收要求](references/postprocessing.md)核对新鲜证据。
 6. 仅用户要求 CANN-Bench 时读取 `$WORKFLOW_ROOT/workflows/cannbench-a5-baseline-collection.md`。
-7. 交付安全/精度 gates、目标 SoC 的 `postprocess-performance-<soc>.json`、回路由证据和 `VERIFY_REPORT.md`。两个全集均须通过后处理门禁。快进合并时，复用已有全集结果须提交 `merge-equivalence.json`，证明合入版本与已验收版本等价。最终报告引用集成后的真实身份。阶段产物写入 `$OUTPUT_DIR/integration/`。
+7. 交付安全/精度 gates、目标 SoC 的 `postprocess-performance-<soc>.json`、回路由证据（如有）和 `VERIFY_REPORT.md`。两个全集均须通过后处理门禁。快进合并时，复用已有全集结果须提交 `merge-equivalence.json`，证明合入版本与已验收版本等价。最终报告引用集成后的真实身份。阶段产物写入 `$OUTPUT_DIR/integration/`。
 
 ## DSL 执行与交付
 
 1. 合并前核对与合并交付：核对最终全集证据与 workspace-manifest；按 merge-protocol 把工作分支（final 标签）合并回原工程目标分支，fast-forward 等价/并发变更分路与 AscendC 同构（树哈希 + blob 一致性机器证明替代逐文件移植）；发现原工程并发改动先返回冲突证据，用户工作树脏改动归用户。计划提交主 Agent 冻结后实施，保持原 Python 入口与公开契约。
 2. 回到原 Python 调用链一次验收：功能用例就是性能用例，同一冻结集合先按原 pytest/checker/golden 判精度，再按统一采集协议做 before/after 性能对比，不另造额外验证集，整体越快越好。
-3. 交付目标 SoC 的 `postprocess-performance-<soc>.json`、回路由证据、stage=integration 的 `dsl-compile-evidence.json` 与 `VERIFY_REPORT.md`。冻结集合的功能和性能检查均须通过后处理门禁。快进合并时，复用已有全集结果须提交 `merge-equivalence.json`，证明合入版本与已验收版本等价。最终报告引用集成后的真实身份。启用 schedule_policy 时按调度契约提交带 integration 链的 runtime conformance gate。细则见 [DSL 回集成](references/dsl-integration.md)。阶段产物写入 `$OUTPUT_DIR/integration/`。
+3. 交付目标 SoC 的 `postprocess-performance-<soc>.json`、回路由证据（如有）、stage=integration 的 `dsl-compile-evidence.json` 与 `VERIFY_REPORT.md`。冻结集合的功能和性能检查均须通过后处理门禁。快进合并时，复用已有全集结果须提交 `merge-equivalence.json`，证明合入版本与已验收版本等价。最终报告引用集成后的真实身份。启用 schedule_policy 时按调度契约提交带 integration 链的 runtime conformance gate。细则见 [DSL 回集成](references/dsl-integration.md)。阶段产物写入 `$OUTPUT_DIR/integration/`。
 
 需要调用工具时使用 `$WORKFLOW_SCRIPTS/`；写进度或提交保存点时按需读取 `$WORKFLOW_ROOT/workflows/references/state-reporting.md`。保持现有 phase/round/gen 键，代码与证据身份不变时复用已有结果。阶段内不加载主编排 Skill `ops-perf-optimize-workflow` 或其他阶段 Skill；工程机械能力与共享验证能力按上述路由调用。

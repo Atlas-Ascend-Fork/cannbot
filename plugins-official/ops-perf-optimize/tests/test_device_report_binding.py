@@ -31,11 +31,12 @@ import collect_profile
 
 def previous_collection(tmp_path, plan, variant, name):
     plan.update(
-        kind="profile_median_v1",
+        kind="profile_comparison",
         soc="Ascend950",
         snapshot={},
         precision_policy={},
         samples_per_variant=1,
+        order=[{"slot": 0, "variant": variant, "sample_index": 0}],
     )
     previous_path = tmp_path / "previous.json"
     previous_path.write_text(json.dumps(plan))
@@ -70,6 +71,7 @@ def test_candidate_sample_reuse_is_validated_against_its_original_plan(
         "baseline": identity,
         "candidate": dict(identity, runner=["/new/candidate"]),
     }
+    current["order"] = [{"slot": 0, "variant": "baseline", "sample_index": 0}]
     current["reuse"] = {
         "baseline": {
             "variant": "candidate",
@@ -164,8 +166,10 @@ def test_preflight_failure_removes_only_an_empty_attempt_directory(
         "identities": {"baseline": {}},
         "order": [{"variant": "baseline", "slot": 0, "sample_index": 0}],
     }
-    monkeypatch.setattr(collect_profile, "validate_plan", lambda *a: (plan, {}))
-    monkeypatch.setattr(collect_profile, "reused_samples", lambda *a: {})
+    monkeypatch.setattr(collect_profile, "validate_plan", lambda *a: plan)
+    monkeypatch.setattr(
+        collect_profile, "measurement_standard", lambda p: {"statistic": "median"}
+    )
 
     def fail(plan, identity, slot, directory, context):
         if partial:

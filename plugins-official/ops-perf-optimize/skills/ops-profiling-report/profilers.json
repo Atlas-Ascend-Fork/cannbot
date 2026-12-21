@@ -11,6 +11,18 @@
       "guide": "tools/tool-msprof/TOOL.md",
       "adapter": "tools/tool-msprof/scripts/adapter.py",
       "measurement": "invocation_timing"
+    },
+    {
+      "id": "npu-compute",
+      "guide": "tools/tool-npu-compute/TOOL.md",
+      "kind": "diagnostic",
+      "report_adapter": "tools/tool-npu-compute/scripts/adapter.py"
+    },
+    {
+      "id": "npusim",
+      "guide": "tools/tool-npusim/TOOL.md",
+      "kind": "diagnostic",
+      "report_adapter": "tools/tool-npusim/scripts/adapter.py"
     }
   ],
   "on_user_request": [

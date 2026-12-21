@@ -75,6 +75,7 @@ def fixture(tmp_path, *, directory=False):
             "request": identity(request),
             "inputs": {},
             "configuration": {
+                "experience_policy": {"id": "disabled", "version": 1},
                 "target_socs": ["Ascend950"],
                 "performance_reference": {"kind": "theoretical", "target_ratio": 0.8},
                 "precision_diagnosis_policy": "persistent",
@@ -127,29 +128,29 @@ def profiles(tmp_path, *, functional=(100, 100), performance=(100, 100)):
 
 @pytest.mark.parametrize("kind", ["functional", "performance"])
 @pytest.mark.parametrize(
-    "values,decision", [((104, 50), "route_required"), ((103, 103), "pass")]
+    "values,decision", [((106, 50), "confirmation_required"), ((103, 103), "pass")]
 )
-def test_integration_alone_routes_regression_above_jitter(tmp_path, kind, values, decision):
+def test_integration_applies_per_case_limits(tmp_path, kind, values, decision):
     manifest, _ = fixture(tmp_path)
     value = json.loads(manifest.read_text())
-    value["configuration"]["performance_effect_policy"] = {"id": "median_v1", "version": 1}
+    value["configuration"]["performance_standard"] = {"mode": "tolerant"}
     dump(manifest, value)
     paths = profiles(tmp_path, **{kind: values})
     gate = validate(manifest, "Ascend950", paths)
     assert gate["decision"] == decision
-    assert gate["policy_id"] == "median_v1"
     collection = gate["collections"][kind]
-    assert collection["regressed_case_ids"] == ([f"{kind[0]}1"] if decision == "route_required" else [])
+    assert collection["summary"]["decision"] == decision
     from workflow_state import _validate_checkpoint_summaries
+
     summary = dump(tmp_path / "median-summary.json", collection["summary"])
     refs = {"round_summary": str(summary), "cumulative_summary": str(summary)}
     _validate_checkpoint_summaries("round1.complete", refs, value)
-    _validate_checkpoint_summaries("final.performance", refs, value)
-    if decision == "pass":
-        _validate_checkpoint_summaries("integration.performance.Ascend950", refs, value)
-    else:
-        with pytest.raises(ValueError, match="regressions"):
-            _validate_checkpoint_summaries("integration.performance.Ascend950", refs, value)
+    for stage in ("final.performance", "integration.performance.Ascend950"):
+        if decision == "pass":
+            _validate_checkpoint_summaries(stage, refs, value)
+        else:
+            with pytest.raises(ValueError, match="confirmation_required"):
+                _validate_checkpoint_summaries(stage, refs, value)
 
 
 def mixed_expected_error_fixture(tmp_path):
@@ -260,8 +261,11 @@ def test_functional_only_regression_cannot_hide_behind_perf_improvements(tmp_pat
     manifest, _ = fixture(tmp_path, directory=True)
     paths = profiles(tmp_path, functional=(104, 50), performance=(50, 50))
     result = validate(manifest, "Ascend950", paths)
-    assert result["decision"] == "route_required"
-    assert result["collections"]["functional"]["regressed_case_ids"] == ["f1"]
+    assert result["decision"] == "confirmation_required"
+    assert (
+        result["collections"]["functional"]["summary"]["cases"][0]["classification"]
+        == "pending"
+    )
     # Simulate a measured final binary routing f1 to legacy, preserving other gains.
     table(
         paths["functional"][1],
@@ -331,21 +335,26 @@ def test_expected_error_gate_rejects_wrong_message_and_fake_timing(tmp_path):
         validate(manifest, "Ascend950", paths, functional_errors=outcomes)
 
 
-def test_gate_honors_existing_jitter_policy_and_soc_scope(tmp_path):
+def test_gate_honors_strict_policy_and_soc_scope(tmp_path):
     manifest, _ = fixture(tmp_path)
     paths = profiles(tmp_path, functional=(103, 100))
-    assert validate(manifest, "Ascend950", paths)["decision"] == "pass"
+    assert validate(manifest, "Ascend950", paths)["decision"] == "confirmation_required"
     with pytest.raises(ValueError, match="TARGET_SOCS"):
         validate(manifest, "Ascend910B", paths)
 
 
-def test_regression_gate_cli_fails_and_records_routes_required(tmp_path):
+def test_regression_gate_cli_fails_and_records_pending_cases(tmp_path):
     manifest, _ = fixture(tmp_path)
     paths = profiles(tmp_path, performance=(150, 50))
     out = tmp_path / "gate.json"
     args = [
         sys.executable,
-        str(ROOT / "skills" / "ops-perf-optimize-workflow" / "scripts/validate_postprocess_performance.py"),
+        str(
+            ROOT
+            / "skills"
+            / "ops-perf-optimize-workflow"
+            / "scripts/validate_postprocess_performance.py"
+        ),
         "--manifest",
         str(manifest),
         "--target-soc",
@@ -359,8 +368,10 @@ def test_regression_gate_cli_fails_and_records_routes_required(tmp_path):
         )
     result = subprocess.run(args, capture_output=True, text=True)
     assert result.returncode == 2
-    assert json.loads(out.read_text())["collections"]["performance"][
-        "regressed_case_ids"
+    summary = json.loads(out.read_text())["collections"]["performance"]["summary"]
+    assert summary["decision"] == "confirmation_required"
+    assert [
+        r["case_id"] for r in summary["cases"] if r["classification"] == "pending"
     ] == ["p1"]
 
 
@@ -380,14 +391,19 @@ def test_phase_gate_recomputes_csv_instead_of_trusting_pass_label(tmp_path):
         paths["functional"][1],
         [{"case_id": "f1", "total_us": 150}, {"case_id": "f2", "total_us": 100}],
     )
-    with pytest.raises(ValueError, match="stale or has regressions"):
+    with pytest.raises(ValueError, match="stale or has unresolved performance issues"):
         check_phase_artifacts("integration", [str(gate), str(report)], manifest)
 
 
 def test_workflow_cannot_skip_baseline_or_finish_early(tmp_path):
     manifest, _ = fixture(tmp_path)
     state = tmp_path / "state.json"
-    cli = [sys.executable, str(ROOT / "skills" / "ops-perf-optimize-workflow" / "scripts/workflow_state.py")]
+    cli = [
+        sys.executable,
+        str(
+            ROOT / "skills" / "ops-perf-optimize-workflow" / "scripts/workflow_state.py"
+        ),
+    ]
     subprocess.run(
         cli + ["start", "--state", str(state), "--manifest", str(manifest)],
         check=True,
@@ -442,9 +458,10 @@ def test_four_roles_dispatch_to_generic_subagent_without_named_experts():
         "ops-perf-postprocess",
     ):
         assert (ROOT / "skills" / skill / "SKILL.md").is_file(), skill
-    assert "ops/ops-theoretical-performance-estimation" in (
-        ROOT / "plugin-sources.json"
-    ).read_text()
+    assert (
+        "ops/ops-theoretical-performance-estimation"
+        in (ROOT / "plugin-sources.json").read_text()
+    )
     assert (ROOT / "skills/ops-opmodel-toolkit/SKILL.md").is_file()
     analysis = (ROOT / "skills/ops-perf-analysis/SKILL.md").read_text()
     assert "`ops-opmodel-toolkit`" in analysis
@@ -484,7 +501,12 @@ def phase_files(tmp_path, preflight, targets, gate):
 def test_complete_phase_lifecycle_freezes_source_evidence(tmp_path):
     manifest, evidence = fixture(tmp_path)
     state = tmp_path / "state.json"
-    cli = [sys.executable, str(ROOT / "skills" / "ops-perf-optimize-workflow" / "scripts/workflow_state.py")]
+    cli = [
+        sys.executable,
+        str(
+            ROOT / "skills" / "ops-perf-optimize-workflow" / "scripts/workflow_state.py"
+        ),
+    ]
 
     def run(*args):
         result = subprocess.run(cli + list(args), capture_output=True, text=True)
@@ -601,7 +623,9 @@ def test_baseline_reference_requires_valid_execution_identity(tmp_path):
     with pytest.raises(ValueError, match="execution-identity.json"):
         check_phase_artifacts("baseline", artifacts, manifest)
 
-    execution_identity, build_log, loader_log, runtime = record_baseline_identity(tmp_path, manifest)
+    execution_identity, build_log, loader_log, runtime = record_baseline_identity(
+        tmp_path, manifest
+    )
     frozen = check_phase_artifacts(
         "baseline", artifacts + [str(execution_identity)], manifest
     )
@@ -616,7 +640,12 @@ def test_target_cli_writes_reviewable_markdown_and_machine_evidence(tmp_path):
     result = subprocess.run(
         [
             sys.executable,
-            str(ROOT / "skills" / "ops-perf-optimize-workflow" / "scripts/build_performance_targets.py"),
+            str(
+                ROOT
+                / "skills"
+                / "ops-perf-optimize-workflow"
+                / "scripts/build_performance_targets.py"
+            ),
             "--manifest",
             str(manifest),
             "--evidence",

@@ -12,7 +12,7 @@ import { spawnSync } from "node:child_process";
 
 const MIN_NODE_MAJOR = 20;
 const REV_NAME_RE = /^rev-.+/;
-const REV_SHA_RE = /^rev-([0-9a-f]{7,40})(?:-\d+)?$/i;
+const REV_SHA_RE = /^rev-([0-9a-f]{7,64})(?:-\d+)?$/i;
 const SHARED_REV_LINK_RE = /\.shared[/\\].*rev-/i;
 const INTERPRETERS = new Set([
   "node", "python", "python3", "bash", "sh", "zsh", "dash", "pwsh", "powershell", "ruby", "perl", "bun", "deno",
@@ -315,6 +315,18 @@ function checkSharedRevisionsAndDrift(ctx, installInfo, gitAvailable, rep) {
         if (!safeStat(depShared)?.isDirectory()) continue;
         if (REV_NAME_RE.test(depEntry.name)) { sharedContainers.push(pluginShared); break; }
         sharedContainers.push(depShared);
+        // Source-keyed revisions belong to the project. Other tasks may use
+        // them even when this target has no visible link to the revision.
+        for (const key of safeReaddir(depShared) ?? []) {
+          if (!key.isDirectory() || !/^[0-9a-f]{16}$/.test(key.name)) continue;
+          const cache = join(depShared, key.name);
+          for (const item of safeReaddir(cache) ?? []) {
+            if (item.name.startsWith(".tmp-")) {
+              const path = relPath(baseDir, join(cache, item.name));
+              rep.warn("STALE_SHARED_TMP_DIR", `temporary directory in project cache: ${path}`, { path });
+            }
+          }
+        }
       }
     }
   }

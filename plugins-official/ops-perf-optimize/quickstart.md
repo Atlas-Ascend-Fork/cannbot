@@ -27,6 +27,10 @@ bash /path/to/cannbot/plugins-official/ops-perf-optimize/init.sh project opencod
 
 客户端参数可选 `opencode`、`claude`、`codex`、`dsh`、`pi` 或 `hermes`。
 
+### 同一项目的多个测试目录
+
+安装前可在项目根执行 `export CANNBOT_PROJECT_ROOT="$PWD"`，将各测试目录作为独立 target。安装器按仓库和实际提交版本复用项目 `.cannbot/dependencies/ops-perf-optimize/.shared/` 下的只读依赖。知识库启用索引时仅复用 Git 对象，索引、资源和工作文件留在各 target 内。已有自定义知识库按原配置使用。不设置该变量时沿用每个 target 独立安装。
+
 ### 验证安装
 
 在安装目标目录启动客户端，说“用 `ops-perf-install-check` 检查工作流安装”。
@@ -35,7 +39,7 @@ Skill 的输出参考如下。
 
 > **OpenCode 工作流安装完整**
 >
-> - 找到了全部 31 个 Skills。
+> - 找到了安装清单中的全部 Skills。
 > - `AGENTS.md` 和 `perf-optimize` Agent 入口都已就位。
 > - 知识库可用，索引中有 12,233 张卡片。
 > - OpModel 可用，版本为 `0.3.4.dev2`。
@@ -53,7 +57,7 @@ Skill 的输出参考如下。
 
 启动时可选择是否知识回流：保存本轮经验供后续调优使用，预计额外耗时约半小时；选择不需要则跳过，其他优化与验收照常。
 
-开启后按后处理的[知识回流步骤](skills/ops-perf-postprocess/SKILL.md#知识回流按启动时的用户选择)整理：语料放在独立任务目录，本地优先用软链接复用原件；经验卡写到本地知识仓对应语言的 `runbooks/performance/`，经知识仓维护流程更新索引并验证召回。分析阶段同时查询 Runbook 经验和已有 Optimization 知识。外部投稿沿用用户已有授权。
+开启后按后处理的[知识回流步骤](skills/ops-perf-postprocess/SKILL.md#知识回流按启动时的用户选择)整理：语料放在独立任务目录，本地优先用软链接复用原件；经验卡写到本地知识仓对应语言的 `runbooks/performance/`，经知识仓维护流程更新索引并验证召回。外部投稿沿用用户已有授权。
 
 #### 提示词范例
 

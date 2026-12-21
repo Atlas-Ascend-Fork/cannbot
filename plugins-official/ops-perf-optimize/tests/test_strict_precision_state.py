@@ -42,9 +42,32 @@ def revisions(root):
 
 def stub_performance(root, monkeypatch):
     summary = root / "summary.json"
-    write_json(summary, {"baseline_path": "original", "candidate_path": "optimized"})
+    write_json(
+        summary,
+        {
+            "baseline_path": "original",
+            "candidate_path": "optimized",
+            "cases": [{"case_id": "shared"}, {"case_id": "expected-error"}],
+        },
+    )
     # The performance summary protocol has its own tests. Isolate precision
     # transitions from measurements while retaining the real command state writes.
+    monkeypatch.setattr(
+        state_tool, "_phase_artifact_check", lambda args, *a, **kw: args.artifact or []
+    )
+
+    def record_selection(args, state, record, manifest):
+        if args.stage == "round1.complete":
+            state["events"].append(
+                dict(
+                    kind="search_result",
+                    round="round1",
+                    anchor={"commit": None},
+                    result={"scheme_id": args.selected_candidate},
+                )
+            )
+
+    monkeypatch.setattr(state_tool, "_complete_search_checkpoint", record_selection)
     monkeypatch.setattr(state_tool, "_recompute_case_ledger", lambda *args: None)
     monkeypatch.setattr(
         state_tool, "_validate_checkpoint_summaries", lambda *args: None
@@ -55,6 +78,8 @@ def stub_performance(root, monkeypatch):
         lambda args: (
             {
                 "round_summary": str(summary),
+                "cumulative_summary": str(summary),
+                "scope": "full",
                 "selected_candidate": args.selected_candidate,
             },
             [str(summary)],
@@ -75,8 +100,23 @@ def run(tmp_path, monkeypatch):
         candidate_path.with_name("strict-candidate.json")
     )
     manifest["configuration"]["precision_diagnosis_policy"] = "persistent"
+    manifest["configuration"]["experience_policy"] = {"id": "disabled", "version": 1}
     manifest["configuration"]["target_socs"].append("Ascend950Sibling")
     manifest["inputs"]["code"] = {"path": str(repo), "git": {"head_commit": original}}
+    workspace = root / "baseline/baseline.json"
+    tag = "perf-opt/custom-run-id/final"
+    git(repo, "tag", tag, accepted)
+    write_json(
+        workspace,
+        {
+            "path": str(root / "worktree"),
+            "repo": str(repo),
+            "final_tag": tag,
+            "baseline_commit": original,
+            "baseline_tree_sha": git(repo, "rev-parse", original + "^{tree}").strip(),
+        },
+    )
+    manifest["inputs"]["workspace"] = state_tool.artifact_identity(workspace)
     write_json(manifest_path, manifest)
     for path, commit in (
         (baseline_path, original),
@@ -195,13 +235,13 @@ def test_resume_custom_policy_requires_same_three_limits(run):
     state["strict_precision"]["strict_precision_limits"] = config[
         "strict_precision_limits"
     ].copy()
-    state_tool.validate_frozen_effect_policy(state, manifest)
+    state_tool.validate_frozen_settings(state, manifest)
     config["strict_precision_limits"]["rmse_ratio"] = 1.2
     with pytest.raises(ValueError, match="settings changed"):
-        state_tool.validate_frozen_effect_policy(state, manifest)
+        state_tool.validate_frozen_settings(state, manifest)
 
 
-def test_disabled_legacy_and_manifest_sync(run):
+def test_disabled_precision_and_manifest_sync(run):
     (manifest_path, state_path), _, _, mark = run
     manifest = state_tool.read_json(manifest_path)
     config = manifest["configuration"]
@@ -231,7 +271,7 @@ def test_search_promotion_binds_conformance_commit(run):
     event = {
         "kind": "search_result",
         "round": "round1",
-        "promoted": {"commit": original},
+        "anchor": {"commit": original},
         "result": {"scheme_id": "scheme"},
     }
     state["events"].append(event)
@@ -240,7 +280,7 @@ def test_search_promotion_binds_conformance_commit(run):
 
     with pytest.raises(ValueError, match="accepted candidate"):
         _strict_round_selection(state, "round1.complete", record, manifest_path)
-    event["promoted"]["commit"] = accepted
+    event["anchor"]["commit"] = accepted
     _strict_round_selection(state, "round1.complete", record, manifest_path)
     assert record.get("strict_precision") == trial["strict_precision"]
     assert record["artifacts"]
@@ -254,7 +294,6 @@ def test_final_tag_binds_delivery_even_if_worktree_moves(run):
     )
     root = manifest_path.parent
     git(root / "worktree", "switch", "-c", "perf-opt/custom-run-id/work")
-    git(root / "original", "tag", "perf-opt/custom-run-id/final", accepted)
     git(root / "worktree", "commit", "--allow-empty", "-m", "later unrelated checkout")
     checkpoint = mark("final.performance", candidate, selected=accepted)
     assert checkpoint["strict_precision"]["implementation"] == accepted

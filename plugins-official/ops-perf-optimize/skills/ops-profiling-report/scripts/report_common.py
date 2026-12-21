@@ -12,11 +12,14 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from decimal import Decimal
 import errno
 import json
 import subprocess
+import sys
 import time
 
 import hashlib
@@ -24,6 +27,52 @@ import math
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+
+
+def emit_json(value, **options):
+    """Write a single machine-readable CLI response to stdout."""
+    sys.stdout.write(json.dumps(value, **options) + "\n")
+
+
+# Per-call accounting, deliberately kept out of frozen measurement bindings.
+_cost = ContextVar("profiling_cost", default=None)
+
+
+@contextmanager
+def operation():
+    start = time.monotonic()
+    totals = dict(
+        prepare_seconds=0.0,
+        device_wait_seconds=0.0,
+        capture_seconds=0.0,
+        parse_seconds=0.0,
+        tool_elapsed_seconds=0.0,
+        capture_count=0,
+        reused_count=0,
+        retry_count=0,
+    )
+    token = _cost.set(totals)
+    try:
+        yield totals
+    finally:
+        _cost.reset(token)
+        totals["wall_seconds"] = time.monotonic() - start
+
+
+def account(**amounts):
+    totals = _cost.get()
+    if totals is not None:
+        for key, value in amounts.items():
+            totals[key] += value
+
+
+@contextmanager
+def timed(field):
+    start = time.monotonic()
+    try:
+        yield
+    finally:
+        account(**{field: time.monotonic() - start})
 
 
 # Type columns only. Operator and runtime symbol names are not engine identifiers.
@@ -184,6 +233,11 @@ def kernel_overview(data):
     }
     if data.get("missing_op_names"):
         result["missing_op_names"] = data["missing_op_names"]
+    if not groups and data.get("csv_files"):
+        result["csv_files"] = [
+            {"path": f["path"], "row_count": f.get("row_count")}
+            for f in data["csv_files"]
+        ]
     if data.get("invocation"):
         value = data["invocation"]
         result["invocation"] = {
@@ -761,6 +815,7 @@ def collect_attempt(plan, identity, slot, attempt_dir, context=None):
     import device_context
     import report_contract
 
+    begin = time.monotonic()
     adapter = report_contract.backend(plan)
     adapter.validate_measurement(plan)
     comparison_identity(plan, {**slot, "comparison_identity": identity})
@@ -774,7 +829,12 @@ def collect_attempt(plan, identity, slot, attempt_dir, context=None):
     log_path = attempt_dir / "run.log"
     started = now()
     timer = time.monotonic()
-    code = run_capture(argv, identity["cwd"], environment, log_path)
+    account(prepare_seconds=timer - begin, capture_count=1)
+    try:
+        code = run_capture(argv, identity["cwd"], environment, log_path)
+    finally:
+        returned = time.monotonic()
+        account(capture_seconds=returned - timer)
     attempt = {
         "schema_version": 1,
         **slot,
@@ -805,7 +865,15 @@ def collect_attempt(plan, identity, slot, attempt_dir, context=None):
     except (OSError, ValueError, KeyError) as error:
         attempt["error"] = str(error)
     attempt["ended_at"] = now()
-    attempt["tool_elapsed_seconds"] = time.monotonic() - timer
+    end = time.monotonic()
+    attempt.update(
+        prepare_seconds=timer - begin,
+        capture_seconds=returned - timer,
+        parse_seconds=end - returned,
+        tool_elapsed_seconds=end - timer,
+        wall_seconds=end - begin,
+    )
+    account(parse_seconds=end - returned, tool_elapsed_seconds=end - timer)
     return attempt
 
 
@@ -815,7 +883,15 @@ def recover_attempt(plan, identity, attempt, directory):
     adapter = report_contract.backend(plan)
     attempt = dict(attempt)
     if attempt.get("status") != "valid":
-        attempt.pop("tool_elapsed_seconds", None)
+        # Original elapsed values stay in the retained recovery history.
+        for field in (
+            "prepare_seconds",
+            "capture_seconds",
+            "parse_seconds",
+            "tool_elapsed_seconds",
+            "wall_seconds",
+        ):
+            attempt.pop(field, None)
     attempt["status"] = "needs_review"
     try:
         require(

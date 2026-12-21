@@ -13,7 +13,7 @@ export async function initialize({ options, pluginDir, install }) {
     useResolvedRoot: true,
     linkSkills: tool === "dsh" ? (root) => linkDshKnowledgeSkills(target, root) : undefined,
   };
-  const record = await install(standalone ? { ...options, knowledgeConsumer } : options);
+  const record = await install({ ...options, knowledgeConsumer });
   if (options.tool === "codex") {
     execFileSync(process.env.CANNBOT_PYTHON || "python3", [
       join(pluginDir, "installer", "enable_codex_form.py"),

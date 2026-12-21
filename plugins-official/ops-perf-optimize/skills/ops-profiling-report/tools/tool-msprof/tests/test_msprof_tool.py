@@ -106,6 +106,24 @@ def test_explicit_l2_metric_option_is_supported(tmp_path):
     assert "--l2=on" in argv
 
 
+def test_env_lists_switches_without_help_placeholders(tmp_path, monkeypatch):
+    help_text = (
+        "Usage: msprof [--options]\n"
+        "  --output      <Optional> path\n"
+        "  --aic-metrics <Optional> group\n"
+        "                  example --custom=value\n"
+    )
+    monkeypatch.setattr(
+        tools.subprocess,
+        "run",
+        lambda *a, **kw: subprocess.CompletedProcess(a, 0, help_text, ""),
+    )
+    assert tools.capabilities(str(fake_tool(tmp_path)))["options"] == [
+        "--aic-metrics",
+        "--output",
+    ]
+
+
 @pytest.mark.parametrize("physical", [0, 1, 4, 7])
 def test_capture_recovery_and_mother_report(tmp_path, monkeypatch, physical):
     plan, identity, attempt, report = capture(tmp_path, monkeypatch, physical)
@@ -232,7 +250,9 @@ def test_brief_runtime_names_and_all_launches(tmp_path):
     timeline = source.with_name("task_time.csv")
     timeline.write_text(
         "Device_id,stream_id,task_id,task_start(us),kernel_name\n"
-        "1,61,6,1794904812628183.913,AddKernel\n"
+        "1,61,6,1794904812628183.9130,AddKernel\n"
+        "1,61,6,1794904812628183.9131,WrongStart\n"
+        "1,N/A,N/A,1794904812628183.913,NotATask\n"
         "1,61,9,1794904812642000.000,AddKernel\n"
         "1,61,7,1794904812640900.103,WrongStart\n"
         "1,62,8,1794904812641613.635,WrongStream\n"

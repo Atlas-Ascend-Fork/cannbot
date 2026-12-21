@@ -16,9 +16,19 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import time
 
 import device_context
-from report_common import kernel_family, check_receipt, positive, receipt, require
+import device_lease
+from report_common import (
+    account,
+    timed,
+    kernel_family,
+    check_receipt,
+    positive,
+    receipt,
+    require,
+)
 
 
 def save(path, value):
@@ -27,7 +37,7 @@ def save(path, value):
     tmp.replace(path)
 
 
-def capture(folder, argv, cwd, runner):
+def capture(folder, argv, cwd, runner, device=None):
     recovered = folder / "recovered"
     manual = recovered / "command.json"
     if manual.is_file():
@@ -52,6 +62,7 @@ def capture(folder, argv, cwd, runner):
             and (recovered / "raw").is_dir(),
             f"invalid recovered stage: {manual}",
         )
+        account(reused_count=1)
         return recovered
     folder.mkdir(exist_ok=True)
     state = folder / "command.json"
@@ -59,6 +70,7 @@ def capture(folder, argv, cwd, runner):
         old = json.loads(state.read_text())
         require(old["argv"] == argv, f"command changed: {state}")
         if old.get("returncode") == 0:
+            account(reused_count=1)
             return folder
         require(
             "returncode" in old,
@@ -70,15 +82,29 @@ def capture(folder, argv, cwd, runner):
         while archived.exists():
             n += 1
             archived = folder.with_name(f"{folder.name}-failed-{n}")
+        account(retry_count=1)
         folder.rename(archived)
         folder.mkdir()
-    save(state, {"argv": argv, "cwd": str(cwd)})
-    log = folder / "run.log"
-    with log.open("w") as stream:
-        code = subprocess.run(
-            argv, cwd=cwd, stdout=stream, stderr=subprocess.STDOUT
-        ).returncode
-    save(state, {"argv": argv, "cwd": str(cwd), "returncode": code})
+    with device_lease.lease(device, folder.parent / "device.jsonl"):
+        save(state, {"argv": argv, "cwd": str(cwd)})
+        log = folder / "run.log"
+        start = time.monotonic()
+        account(capture_count=1)
+        with log.open("w") as stream:
+            code = subprocess.run(
+                argv, cwd=cwd, stdout=stream, stderr=subprocess.STDOUT
+            ).returncode
+        elapsed = time.monotonic() - start
+        account(capture_seconds=elapsed, tool_elapsed_seconds=elapsed)
+        save(
+            state,
+            {
+                "argv": argv,
+                "cwd": str(cwd),
+                "returncode": code,
+                "capture_seconds": elapsed,
+            },
+        )
     require(code == 0, f"{folder.name} failed ({code}); see {log} and {state}")
     return folder
 
@@ -133,6 +159,20 @@ def align(tasks, records, blocks):
         candidates = (
             by_symbol.get(symbol, []) if symbol not in ("N/A", "NA", "") else []
         )
+        # Some MIX AIV exports put the engine suffix in msopprof only.
+        # Never strip arbitrary suffixes or associate repeated/competing symbols.
+        suffix = f"{symbol}_mix_aiv"
+        alias = (
+            task["type"] == "KERNEL_MIX_AIV"
+            and symbol not in (None, "", "N/A", "NA")
+            and counts[symbol] == 1
+            and not counts[suffix]
+            and not candidates
+            and len(by_symbol[suffix]) == 1
+            and detail[by_symbol[suffix][0]]["type"] == "vector"
+        )
+        if alias:
+            candidates = by_symbol[suffix]
         occurrence = seen[symbol]
         seen[symbol] += 1
         if (
@@ -153,7 +193,9 @@ def align(tasks, records, blocks):
                 msprof=task,
                 msopprof=detail[hit] if hit is not None else None,
                 scope="unassigned",
-                basis="runtime symbol and occurrence"
+                basis="unique KERNEL_MIX_AIV and _mix_aiv vector symbol"
+                if alias
+                else "runtime symbol and occurrence"
                 if hit is not None
                 else "unresolved",
             )
@@ -205,11 +247,11 @@ def apply_review(rows, path):
     return reviewed
 
 
-def initialize(context, root, backend, analysis=None):
+def initialize(context, root, backend, analysis=None, *, inventory_only=False):
     root.mkdir(parents=True, exist_ok=True)
     with (root / ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        return run(context, root, backend, analysis)
+        return run(context, root, backend, analysis, inventory_only=inventory_only)
 
 
 def freeze_identity(ctx, root):
@@ -247,7 +289,7 @@ def freeze_identity(ctx, root):
 
 
 def capture_details(op, tasks, ctx, root, device, runner, cwd):
-    window = min(len(tasks), 5000)
+    window = min(len(tasks), 5000) if tasks else 2
     expected = Counter()
     for task in tasks:
         symbol = task["runtime"]
@@ -270,8 +312,9 @@ def capture_details(op, tasks, ctx, root, device, runner, cwd):
             replay_mode="kernel",
             launch_count=window,
         )
-        second = capture(second, argv, cwd, runner)
-        data = op.inspect_collection(second / "raw")
+        second = capture(second, argv, cwd, runner, device)
+        with timed("parse_seconds"):
+            data = op.inspect_collection(second / "raw")
         records = data["records"]
         require(
             len({r["pid"] for r in records}) <= 1,
@@ -320,43 +363,101 @@ def write_alignment_table(root, rows):
     markdown.replace(root / "性能分析报告.md")
 
 
-def run(ctx, root, backend, analysis):
-    runner, cwd, device, frozen = freeze_identity(ctx, root)
-    previous = root / "profile-report.json"
-    published = json.loads(previous.read_text()) if previous.exists() else {}
-    for item in published.get("evidence", []):
+def review_inventory(root, report, analysis):
+    rows = report["kernel_alignment"]
+    if analysis:
+        reviewed = apply_review(rows, analysis)
+        require(
+            all(row.get("msprof") and row.get("msopprof") is None for row in reviewed),
+            "expected one role per msprof launch",
+        )
+        # Retain execution order even if the review lists roles in a different order.
+        roles = {(r["msprof"]["source"], r["msprof"]["line"]): r for r in reviewed}
+        for item in rows:
+            task = item["msprof"]
+            role = roles[task["source"], task["line"]]
+            item.update(scope=role["scope"], basis=role["basis"])
+    count = sum(row["scope"] == "target" for row in rows)
+    resolved = bool(count) and all(r["scope"] != "unassigned" for r in rows)
+    layout = None
+    if resolved:
+        layout = (
+            "single"
+            if len(rows) == 1
+            else ("one_of_many" if count == 1 else "multi_kernel")
+        )
+    report.update(
+        status="ready",
+        target_layout=layout,
+        performance_eligible=False,
+        reviewed=resolved,
+        target_count=count,
+        launch_count=len(rows),
+        measurement=("kernel_timing" if count == 1 else "invocation_timing")
+        if resolved
+        else None,
+        next_action={
+            None: "identify target, setup and excluded launches",
+            "single": "prepare single-kernel timing",
+            "one_of_many": "select the exact target symbol and occurrence, excluding non-target tasks",
+            "multi_kernel": "time the complete invocation with the recorded target sequence",
+        }[layout],
+    )
+    path = root / "kernel-inventory.json"
+    if analysis or not path.exists():
+        save(path, report)
+    return report
+
+
+def _review_saved_inventory(ctx, root, backend, analysis):
+    # Review the recorded invocation without probing the current machine.
+    saved = json.loads((root / "kernel-inventory.json").read_text())
+    check_receipt(saved["identity"])
+    original = json.loads(Path(saved["identity"]["path"]).read_text())
+    require(
+        {
+            k: v
+            for k, v in original.items()
+            if k not in ("device", "environment", "runner_files")
+        }
+        == ctx,
+        "inventory context changed",
+    )
+    for item in saved["evidence"]:
         check_receipt(item)
+    with timed("parse_seconds"):
+        tasks = backend({"provider": "msprof"}).tools.launch_inventory(
+            Path(saved["collection_root"]), original["device"]
+        )
+        require(
+            tasks == [r["msprof"] for r in saved["kernel_alignment"]],
+            "launch inventory changed",
+        )
+    account(reused_count=1)
+    return review_inventory(root, saved, analysis)
+
+
+def _capture_inventory(backend, root, runner, cwd, device, evidence):
     prof = backend({"provider": "msprof"}).tools
-    op = backend({"provider": "msopprof"}).tools
     first = root / "msprof"
     first = capture(
-        first, prof.build_command(prof.find_tool(), runner, first / "raw"), cwd, runner
+        first,
+        prof.build_command(prof.find_tool(), runner, first / "raw"),
+        cwd,
+        runner,
+        device,
     )
-    tasks = prof.launch_inventory(first / "raw", device)
+    with timed("parse_seconds"):
+        tasks = prof.launch_inventory(first / "raw", device)
     require(tasks, f"msprof found no kernel launches: {first}")
-    second, window, records, rows, log = capture_details(
-        op, tasks, ctx, root, device, runner, cwd
-    )
-    evidence = {
-        first / "run.log",
-        second / "run.log",
-        first / "command.json",
-        second / "command.json",
-    }
+    evidence.update([first / "run.log", first / "command.json"])
     evidence.update(Path(t["source"]) for t in tasks)
     evidence.update((first / "raw").rglob("op_summary*.csv"))
-    evidence.update(Path(r["source"]["path"]) for r in records)
-    evidence = [receipt(p) for p in sorted(evidence)]
-    if published:
-        if (
-            not analysis
-            and published.get("reviewed")
-            and published.get("evidence") == evidence
-        ):
-            return {"status": published["status"], "report": str(previous)}
-    if analysis:
-        rows = apply_review(rows, analysis)
-    review = any(
+    return tasks, first
+
+
+def _review_warnings(known, rows, log):
+    review = known is None and any(
         (not r["msprof"] or not r["msopprof"])
         and not (r["msprof"] and kernel_family(r["msprof"]["type"]) == "AI_CPU")
         and r["scope"] not in ("setup", "excluded")
@@ -373,17 +474,91 @@ def run(ctx, root, backend, analysis):
         ):
             cache_warnings.append(line)
     review = review or bool(cache_warnings)
+    return review, cache_warnings
+
+
+def run(ctx, root, backend, analysis, *, inventory_only=False):
+    if inventory_only and (root / "kernel-inventory.json").is_file():
+        return _review_saved_inventory(ctx, root, backend, analysis)
+    with timed("prepare_seconds"):
+        runner, cwd, device, frozen = freeze_identity(ctx, root)
+    previous = root / "profile-report.json"
+    published = json.loads(previous.read_text()) if previous.exists() else {}
+    for item in published.get("evidence", []):
+        check_receipt(item)
+    known = ctx.get("known_target")
+    require(
+        not (inventory_only and known is not None),
+        "inventory discovery cannot assume a known target",
+    )
+    inventory = root / "kernel-inventory.json"
+    if inventory.exists():
+        for item in json.loads(inventory.read_text())["evidence"]:
+            check_receipt(item)
+    tasks, evidence = [], set()
+    if known is None:
+        tasks, first = _capture_inventory(backend, root, runner, cwd, device, evidence)
+        if inventory_only:
+            return review_inventory(
+                root,
+                dict(
+                    case_id=ctx["case_id"],
+                    identity=receipt(frozen),
+                    collection_root=str(first / "raw"),
+                    kernel_alignment=align(tasks, [], []),
+                    evidence=[receipt(f) for f in sorted(evidence)],
+                ),
+                analysis,
+            )
+    else:
+        require(
+            ctx.get("measurement") == "kernel_timing"
+            and isinstance(known, dict)
+            and known.get("report_op_name")
+            and known.get("basis"),
+            "known_target requires a single kernel, exact report_op_name and basis",
+        )
+    op = backend({"provider": "msopprof"}).tools
+    second, window, records, rows, log = capture_details(
+        op, tasks, ctx, root, device, runner, cwd
+    )
+    if known is not None:
+        require(
+            len(records) == 1
+            and records[0]["op_name"] == known["report_op_name"]
+            and all(
+                records[0][k] == known[k]
+                for k in ("block_dim", "mix_block_dim")
+                if k in known
+            ),
+            "known target mismatch; inspect the launch inventory in a new directory",
+        )
+        rows[0].update(scope="target", basis=known["basis"])
+    evidence.update([second / "run.log", second / "command.json"])
+    evidence.update(Path(r["source"]["path"]) for r in records)
+    evidence = [receipt(p) for p in sorted(evidence)]
+    if published:
+        if (
+            not analysis
+            and published.get("reviewed")
+            and published.get("evidence") == evidence
+        ):
+            return {"status": published["status"], "report": str(previous)}
+    if analysis:
+        require(known is None, "use full discovery to change target attribution")
+        rows = apply_review(rows, analysis)
+    review, cache_warnings = _review_warnings(known, rows, log)
     report = dict(
         cache_warnings=cache_warnings,
         identity=receipt(frozen),
         status="needs_review" if review else "ready",
         case_id=ctx["case_id"],
-        x=len(tasks),
+        x=len(tasks) if known is None else len(records),
         launch_count=window,
         kernel_alignment=rows,
         detail_log=str(second / "run.log"),
         performance_eligible=False,
-        reviewed=bool(analysis),
+        reviewed=bool(analysis or known),
         evidence=evidence,
     )
     write_alignment_table(root, rows)

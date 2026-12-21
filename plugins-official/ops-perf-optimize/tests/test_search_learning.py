@@ -34,11 +34,12 @@ import search_round
 def record(
     scheme, factors, ratio, *, mechanism="tiling", soc="Ascend950", classification=None
 ):
-    classification = classification or (
-        "effective_improvement" if ratio < 1 else "effective_regression"
-    )
+    classification = classification or ("improvement" if ratio < 1 else "regression")
     return {
         "scheme_id": scheme,
+        "decision": "pass" if ratio <= 1 else "fail",
+        "improved": ratio < 1,
+        "aggregate_speedup": 1 / ratio,
         "factors": factors,
         "mechanism": mechanism,
         "target_socs": [soc],
@@ -112,9 +113,8 @@ def test_history_ranking_is_connected_to_candidate_planning(tmp_path):
     with open(result["acquisition"]) as fp:
         acquisition = json.load(fp)
     assert acquisition["ranking"] and acquisition["history"]
-    # A tiny prior budget cannot delete the mandatory open/type coverage.
-    assert acquisition["pruned"] == []
-    assert "prune_skipped_reason" in acquisition
+    assert acquisition["pruned"]
+    assert "prune_skipped_reason" not in acquisition
     assert not list(tmp_path.rglob("*.sqlite"))
 
 
@@ -159,7 +159,7 @@ def test_slow_implementation_is_not_a_mechanism_refutation():
     report = attribution.build({"candidates": [item]}, {"nodes": []}, {"x": 0})
     assert report["candidates"][0]["reason"] == "implementation_imperfect"
     assert "mechanism_wrong" not in report["counts"]
-    item["cases"][0]["classification"] = "inconclusive"
+    item.update(decision="confirmation_required", improved=False)
     assert attribution.build({"candidates": [item]}, {"nodes": []}, {"x": 0})[
         "counts"
     ] == {"noise": 1}
@@ -186,3 +186,31 @@ def test_small_real_gain_stays_eligible_when_prediction_is_missed(tmp_path):
         observation = json.load(fp)
     assert observation["eligible_for_confirmation"] is True
     assert observation["no_go"] == []
+
+
+@pytest.mark.parametrize(
+    "standard,decision,ratio",
+    [
+        ({"mode": "strict"}, "confirmation_required", (1.02 * 0.5) ** 0.5),
+        ({"mode": "tolerant", "aggregation": "minimum"}, "pass", 1.02),
+    ],
+)
+def test_attribution_uses_live_rule(tmp_path, standard, decision, ratio):
+    from search import evidence
+
+    index = make_index(tmp_path, {"s": [102, 50]})
+    frontier = {"nodes": [{"scheme_id": "s"}]}
+    saved = write(tmp_path / "measurements.json", evidence.build(index, frontier))
+    write(
+        tmp_path / "workflow-state.json",
+        {
+            "manifest": evidence.receipt(tmp_path / "manifest.json"),
+            "operator": {"performance_overrides": standard},
+        },
+    )
+    result = attribution.build(evidence.read(saved, frontier), frontier, {})[
+        "candidates"
+    ][0]
+    assert result["decision"] == decision and not result["improved"]
+    assert result["ratio"] == pytest.approx(ratio)
+    assert result["reason"] != "improved"

@@ -36,10 +36,9 @@ YAML 与 hooks 接口，解释结果以用户模型和本次运行产物为依�
 
 通过 `ops-opmodel-toolkit` 按任务选择工作流，调用示例见[工作流索引](references/workflows.md)。
 
-## 首次运行与参考路由
+## 参考资料
 
-先按[快速入门](references/quickstart.md)复制矩阵乘示例，运行完整 case，检查
-`result.json`，再搜索分核并复评。该教程无需设备；模型成本不代表实测性能。
+[快速入门](references/quickstart.md)提供无需设备的矩阵乘示例。模型成本不代表实测性能。
 
 - 查模型输入、调用接口或支持域：按需读[框架参考](references/framework/index.md)。
 - 编写定义或 hooks：读[建模指南](references/modeling.md)与[字段参考](references/model-reference.md)。

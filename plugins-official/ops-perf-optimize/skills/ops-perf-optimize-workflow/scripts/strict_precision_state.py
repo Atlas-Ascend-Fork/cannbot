@@ -70,12 +70,12 @@ def _strict_git_commit(repo, revision):
 
 
 def _strict_stage_identity(stage, paths, manifest, manifest_path):
-    from git_tree import GitError, is_git_repo, rev_resolve, run_git
+    from git_tree import registered_workspace
     from workflow_state import file_sha, read_json
 
-    run = manifest_path.parent
-    original = Path(manifest["inputs"]["code"]["path"])
-    worktree = run / "worktree"
+    workspace = registered_workspace(manifest)
+    original = Path(workspace["repo"])
+    worktree = Path(workspace["path"])
     if stage.startswith(("phase.integration", "integration.performance.")):
         return _strict_git_commit(original, "HEAD"), str(original)
     scheme = re.fullmatch(ROUND_TRIAL, stage)
@@ -101,19 +101,11 @@ def _strict_stage_identity(stage, paths, manifest, manifest_path):
                 raise ValueError("strict precision conformance belongs to another run")
             commit = identity["candidate"].get("commit")
             if commit:
-                repo = worktree if is_git_repo(worktree) else original
                 root = identity.get("git", {}).get("candidate_root")
-                return _strict_git_commit(repo, commit), root
+                return _strict_git_commit(original, commit), root
         return _strict_git_commit(worktree, "HEAD"), str(worktree)
-    tag = f"perf-opt/{run.name}/final"
-    if is_git_repo(worktree):
-        branch = run_git(worktree, "branch", "--show-current").strip()
-        if branch.startswith("perf-opt/") and branch.endswith("/work"):
-            tag = branch.removesuffix("/work") + "/final"
-    try:
-        return rev_resolve(original, f"refs/tags/{tag}"), str(worktree)
-    except GitError:
-        return _strict_git_commit(worktree, "HEAD"), str(worktree)
+    tag = workspace["final_tag"]
+    return _strict_git_commit(original, f"refs/tags/{tag}"), str(worktree)
 
 
 def _strict_reused_gate(state, stage, commit, scope, soc, candidates):
@@ -295,34 +287,15 @@ def _check_candidate_stage(args, state, manifest, manifest_path, user_artifacts,
     }
 
 
-def _promoted_choice(state, round_name, record):
-    from workflow_state import read_json
-
-    selected = record["performance"]["selected_candidate"]
-    expected_commit = None
-    if "search_policy" in state:
-        event = next(
-            item
-            for item in reversed(state["events"])
-            if item["kind"] == "search_result" and item["round"] == round_name
-        )
-        if event["promoted"] is None:
-            return None
-        expected_commit = event["promoted"].get("commit")
-        selected = event["result"]["scheme_id"]
-        if not expected_commit:
-            raise ValueError("strict precision promotion requires a git commit")
-    else:
-        # Legacy requests have no search ledger. Retention must use an
-        # unchanged comparison, and all other selections need an accepted gate.
-        summary = read_json(Path(record["performance"]["round_summary"]))
-        if (
-            selected == "baseline"
-            and summary["baseline_path"] == summary["candidate_path"]
-        ):
-            return None
-
-    return selected, expected_commit
+def _promoted_choice(state, round_name):
+    event = next(
+        item
+        for item in reversed(state["events"])
+        if item["kind"] == "search_result" and item["round"] == round_name
+    )
+    if event["anchor"] is None:
+        return None
+    return event["result"]["scheme_id"], event["anchor"]["commit"]
 
 
 def _strict_round_selection(state, stage, record, manifest_path):
@@ -330,7 +303,7 @@ def _strict_round_selection(state, stage, record, manifest_path):
         return
     checked_strict_baseline(state, manifest_path)
     round_name = stage.removesuffix(".complete")
-    choice = _promoted_choice(state, round_name, record)
+    choice = _promoted_choice(state, round_name)
     if choice is None:
         return
     selected, expected_commit = choice
@@ -353,7 +326,10 @@ def _strict_round_selection(state, stage, record, manifest_path):
         if selected not in aliases:
             continue
         if expected_commit is None:
-            worktree = manifest_path.parent / "worktree"
+            from git_tree import registered_workspace
+            from workflow_state import read_manifest
+
+            worktree = Path(registered_workspace(read_manifest(manifest_path))["path"])
             if _strict_git_commit(worktree, "HEAD") != commit:
                 continue
         _checked_strict_artifacts(trial["artifacts"])

@@ -207,6 +207,8 @@ def child_entry(child, bound, provider, validation, diagnostic, diagnostic_detai
         **(
             {
                 "kind": "diagnostic",
+                "case_id": child.get("case_id"),
+                "source": child.get("source", "Unknown"),
                 "identity": child.get("identity", {}),
                 "coverage": child.get("coverage", {}),
                 "recommendations": child.get("recommendations", []),
@@ -235,10 +237,10 @@ def child_limitations(child, provider, diagnostic):
 
 def verify_audits(context, tools, children):
     for provider, per_tool in context.get("per_tool", {}).items():
-        if (
-            provider in tools
-            and report_contract.is_diagnostic(provider, tools)
-            and per_tool
+        if not per_tool or provider not in tools:
+            continue
+        if not report_contract.is_builtin(provider) and report_contract.is_diagnostic(
+            provider, tools
         ):
             adapter = report_contract.report_adapter(provider, tools)
             check = getattr(adapter, "verify_declared_audits", None)
@@ -286,6 +288,8 @@ def consolidated_result(
 
 def measurement_lines(invocations, measurements):
     lines = ["# 性能分析报告", ""]
+    if not measurements and not invocations:
+        return lines
     if invocations:
         lines += [
             "| 工具 | case | 目标 launch 数 | Σkernel (us) |",
@@ -371,6 +375,10 @@ def footer_lines(result, children, diagnostic_actions):
             if child.get("readable_report"):
                 entry += f" · [可读专项](<{child['readable_report']['path']}>)"
             entry += f"（{child['validation']}）"
+            lines.append(
+                f"### {child.get('case_id')} · {child['provider']} · {child['source']}"
+            )
+            lines.extend(str(value) for value in child["observations"])
         lines.append(entry)
     for child in children:
         if child["conditions"]:
@@ -400,13 +408,21 @@ def consolidate(reports, out, analysis=None, *, context=None):
             )
         provider = child.get("provider")
         adapter = report_contract.report_adapter(provider, tools)
-        diagnostic = report_contract.is_diagnostic(provider, tools)
+        diagnostic = (
+            report_contract.is_diagnostic(provider, tools)
+            or child.get("diagnostic_only") is True
+        )
+        if diagnostic and report_contract.is_builtin(provider):
+            require(
+                child.get("evidence"),
+                f"{provider}: diagnostic report needs raw evidence",
+            )
         rows = verify_measurements(child, diagnostic)
         validation, details, actions = verify_adapter(
             adapter, child, bound, out, diagnostic
         )
         diagnostic_actions.extend(actions)
-        if is_alignment_child(alignment, child, provider):
+        if not diagnostic and is_alignment_child(alignment, child, provider):
             inventory = read_inventory(child, provider, inventory)
         common = {
             "provider": provider,

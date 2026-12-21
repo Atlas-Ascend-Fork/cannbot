@@ -13,6 +13,7 @@
 import csv
 import json
 from pathlib import Path
+import struct
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -119,9 +120,7 @@ def test_old_tool_set_does_not_silently_expand(tmp_path):
 
 
 def test_command_only_never_probes_or_runs_target(tmp_path):
-    script = (
-        TOOL / "scripts/msopprof_tools.py"
-    )
+    script = TOOL / "scripts/msopprof_tools.py"
     result = subprocess.run(
         [
             sys.executable,
@@ -180,7 +179,9 @@ def _bound_capture_plan(binding, identity, monkeypatch, physical=0):
 
 
 @pytest.mark.parametrize("physical", [0, 4, 5])
-def test_native_capture_extract_recovery_and_tamper_detection(tmp_path, monkeypatch, physical):
+def test_native_capture_extract_recovery_and_tamper_detection(
+    tmp_path, monkeypatch, physical
+):
     monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", str(physical))
     executable = fake_tool(tmp_path)
     binding = backend.prepare(
@@ -189,7 +190,7 @@ def test_native_capture_extract_recovery_and_tamper_detection(tmp_path, monkeypa
     identity = {
         "runner": ["/unused/app", "a b"],
         "cwd": str(tmp_path),
-        "kernel_name": "B",
+        "report_op_name": "B",
         "block_dim": 8,
     }
     plan = _bound_capture_plan(binding, identity, monkeypatch, physical=physical)
@@ -226,18 +227,24 @@ def test_native_capture_extract_recovery_and_tamper_detection(tmp_path, monkeypa
     plan_path, attempt_path = tmp_path / "plan.json", tmp_path / "attempt.json"
     plan_path.write_text(json.dumps(plan))
     attempt_path.write_text(json.dumps(attempt))
-    report = backend.build_bound_report(plan_path, attempt_path, tmp_path / "bound-report")
+    report = backend.build_bound_report(
+        plan_path, attempt_path, tmp_path / "bound-report"
+    )
     backend.validate_report(report)
     assert report["measurements"][0]["application_device"] == 0
     assert report["measurements"][0]["physical_device"] == physical
     screened = backend.validate_screening(report)
     assert attempt["target_process"] in screened["dependencies"]
     assert attempt["device_binding_file"] in screened["dependencies"]
-    combined = profile_report.consolidate([tmp_path / "bound-report/profile-report.json"], tmp_path / "combined")
+    combined = profile_report.consolidate(
+        [tmp_path / "bound-report/profile-report.json"], tmp_path / "combined"
+    )
     assert combined["status"] == "valid"
     assert combined["measurements"][0]["device"] == physical
     source = Path(extracted["records"][0]["source"]["path"])
-    source.write_text(source.read_text().replace(f",10,{physical},", f",999,{physical},"))
+    source.write_text(
+        source.read_text().replace(f",10,{physical},", f",999,{physical},")
+    )
     with pytest.raises(ValueError, match="changed"):
         backend.validate_publication(
             attempt,
@@ -250,8 +257,12 @@ def test_native_capture_extract_recovery_and_tamper_detection(tmp_path, monkeypa
 
 
 def test_unbound_report_is_diagnostic_only(tmp_path):
-    basic(tmp_path / "capture/OpBasicInfo.csv", [["A", "mix", 12, 4, 123, 4, 1650, 1650]])
-    report = tools.build_report(tmp_path / "capture", "case", ["A"], tmp_path / "report")
+    basic(
+        tmp_path / "capture/OpBasicInfo.csv", [["A", "mix", 12, 4, 123, 4, 1650, 1650]]
+    )
+    report = tools.build_report(
+        tmp_path / "capture", "case", ["A"], tmp_path / "report"
+    )
     backend.validate_report(report)
     with pytest.raises(ValueError, match="unbound diagnostic"):
         backend.validate_screening(report)
@@ -260,7 +271,12 @@ def test_unbound_report_is_diagnostic_only(tmp_path):
 def test_selected_prepare_preserves_metric_preset(tmp_path):
     executable = fake_tool(tmp_path)
     binding = report_contract.prepare(
-        {"tools": ["msopprof"], "tool": str(executable), "set": "detailed", "launch_count": 6}
+        {
+            "tools": ["msopprof"],
+            "tool": str(executable),
+            "set": "detailed",
+            "launch_count": 6,
+        }
     )
     assert (
         binding["provider"] == "msopprof" and binding["protocol"]["set"] == "detailed"
@@ -295,6 +311,84 @@ def test_optional_metric_rows_and_na_are_not_coerced(tmp_path):
     ]
 
 
+def test_simulator_csv_needs_no_timing_record(tmp_path):
+    metric = tmp_path / "core0.veccore0_instr_exe.csv"
+    metric.write_text("instr,addr,cycles\nMOV,0x40,1\n")
+    data = tools.inspect_collection(tmp_path)
+    assert data["status"] == "parsed" and data["records"] == []
+    assert data["csv_files"][0]["row_count"] == 1
+    assert "rows" not in data["csv_files"][0]
+    assert tools.inspect_collection(tmp_path, ["A"])["status"] == "incomplete"
+    report = tools.build_report(metric, "case", None, tmp_path / "child")
+    assert report["status"] == "diagnostic_valid" and report["measurements"] == []
+    assert report["source"] == "Simulation" and not report["performance_eligible"]
+    merged = profile_report.consolidate([report["report"]], tmp_path / "merged")
+    assert merged["status"] == "valid" and not merged["measurements"]
+    assert merged["children"][0]["validation"] == "raw_verified"
+    report["observations"][0] = "modified"
+    with pytest.raises(ValueError, match="metric report differs"):
+        backend.validate_report(report)
+
+
+@pytest.mark.parametrize("escaped", [False, True])
+def test_simulator_instruction_details_are_single_json_fields(tmp_path, escaped):
+    path = tmp_path / "core0.veccore0_instr_exe_20261214000000000.csv"
+    detail = '{"exec_mask":65535,"sch_id":0,"register_list":["R0","R1"]}'
+    field = detail.replace('"', '""') if escaped else detail
+    path.write_text(
+        "instr,addr,pipe,call_count,cycles,running_time(us),detail\n"
+        f'SIMT_STG,123,RVECLP,13,20,0.2,"{field}"\n'
+    )
+    data = tools.inspect_collection(path, include_data=True)
+    assert data["csv_files"][0]["rows"][0]["detail"] == detail
+    assert report_common.kernel_overview(data)["csv_files"][0]["row_count"] == 1
+    path.write_text('instr,addr,detail\nSIMT_STG,123,"{"bad":}"\n')
+    with pytest.raises(ValueError):
+        tools.inspect_collection(path)
+
+
+def test_visualize_blocks_omit_unselected_data_and_padding(tmp_path):
+    path = tmp_path / "visualize_data.bin"
+    payload = json.dumps({"Instructions": ["V" * 70000]}).encode()
+    with path.open("wb") as stream:
+        # Synthetic large CodeWriter block with PATH_MAX before its payload.
+        stream.write(struct.pack("<QBBBB", 1 << 28, 1, 0, 90, 90))
+        stream.seek(4096 + (1 << 28), 1)
+        for version in (90, 0):
+            pad = -len(payload) % 4
+            stream.write(struct.pack("<QBBBB", len(payload) + pad, 4, pad, version, 90))
+            stream.write(payload + bytes(pad))
+
+    def read(*args):
+        return subprocess.run(
+            [sys.executable, tools.__file__, "blocks", path, *args], capture_output=True
+        )
+
+    index = [json.loads(line) for line in read().stdout.splitlines()]
+    assert [block["type"] for block in index] == [1, 4, 4]
+    assert index[1]["offset"] == (1 << 28) + 4096 + 24
+    assert index[2]["bytes"] == len(payload) and index[2]["version"] == 0
+    assert read("--type", "4").stdout == (payload + b"\n") * 2
+    missing = read("--type", "12")
+    assert missing.returncode == 2 and missing.stdout == b""
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"short",
+        struct.pack("<QBBBB", 4, 4, 0, 0, 90) + b"{}",
+        struct.pack("<QBBBB", 4, 1, 0, 90, 90) + b"text",
+        struct.pack("<QBBBB", 4, 4, 4, 0, 90) + bytes(4),
+    ],
+)
+def test_bad_visualize_blocks(tmp_path, raw):
+    path = tmp_path / "visualize_data.bin"
+    path.write_bytes(raw)
+    with pytest.raises(ValueError, match="visualize_data.bin"):
+        tools.visualize_blocks(path)
+
+
 def test_report_cli_accepts_private_tool_binding_and_multikernel_selection(tmp_path):
     root = tmp_path / "capture"
     selected = basic(
@@ -309,9 +403,7 @@ def test_report_cli_accepts_private_tool_binding_and_multikernel_selection(tmp_p
         [
             sys.executable,
             "-B",
-            str(
-                TOOL / "scripts/msopprof_tools.py"
-            ),
+            str(TOOL / "scripts/msopprof_tools.py"),
             "report",
             str(root),
             "--case-id",
@@ -335,7 +427,9 @@ def test_report_cli_accepts_private_tool_binding_and_multikernel_selection(tmp_p
     assert data["provider"] == "msopprof" and len(data["records"]) == 2
 
 
-def test_frozen_occurrence_cannot_be_replaced_with_a_faster_launch(tmp_path, monkeypatch):
+def test_frozen_occurrence_cannot_be_replaced_with_a_faster_launch(
+    tmp_path, monkeypatch
+):
     executable = fake_tool(tmp_path)
     executable.write_text(
         executable.read_text().replace("['B','vector',5,", "['A','mix',1,")
@@ -344,7 +438,7 @@ def test_frozen_occurrence_cannot_be_replaced_with_a_faster_launch(tmp_path, mon
     identity = {
         "runner": ["/unused/app"],
         "cwd": str(tmp_path),
-        "kernel_name": "A",
+        "report_op_name": "A",
         "occurrence": 0,
     }
     plan = _bound_capture_plan(binding, identity, monkeypatch)
@@ -372,15 +466,16 @@ def test_frozen_occurrence_cannot_be_replaced_with_a_faster_launch(tmp_path, mon
         )
 
 
-def test_native_selected_target_survives_an_unselected_corrupt_basicinfo(tmp_path, monkeypatch):
+def test_native_selected_target_survives_an_unselected_corrupt_basicinfo(
+    tmp_path, monkeypatch
+):
     executable = fake_tool(tmp_path)
     executable.write_text(
-        executable.read_text()
-        + "\nbad=root/'other';bad.mkdir();"
+        executable.read_text() + "\nbad=root/'other';bad.mkdir();"
         "(bad/'OpBasicInfo.csv').write_text('Op Name,Task Duration(us)\\nother,2,3\\n')\n"
     )
     binding = backend.prepare({"tool": str(executable), "launch_count": 2})
-    identity = {"runner": ["/unused/app"], "cwd": str(tmp_path), "kernel_name": "A"}
+    identity = {"runner": ["/unused/app"], "cwd": str(tmp_path), "report_op_name": "A"}
     plan = _bound_capture_plan(binding, identity, monkeypatch)
     folder = tmp_path / "attempt"
     folder.mkdir()
@@ -440,9 +535,7 @@ def test_msopprof_preparation_only_probes_selected_frontend(
 def test_broken_msopprof_is_reported(tmp_path, monkeypatch):
     executable = tmp_path / "msopprof"
     executable.write_text("fixture")
-    monkeypatch.setattr(
-        backend.tools.shutil, "which", lambda name: str(executable)
-    )
+    monkeypatch.setattr(backend.tools.shutil, "which", lambda name: str(executable))
     monkeypatch.setattr(
         backend.tools.subprocess,
         "run",
@@ -462,13 +555,18 @@ def test_missing_msopprof_is_reported(monkeypatch):
 
 def test_brief_and_explicit_line_selection(tmp_path):
     root = tmp_path / "raw"
-    source = basic(root / "A/OpBasicInfo.csv", [
-        ["A", "mix", 12, 0, 123, 4, 1650, 1650],
-        ["A", "mix", 13, 0, 123, 4, 1650, 1650],
-    ])
+    source = basic(
+        root / "A/OpBasicInfo.csv",
+        [
+            ["A", "mix", 12, 0, 123, 4, 1650, 1650],
+            ["A", "mix", 13, 0, 123, 4, 1650, 1650],
+        ],
+    )
 
     def run(*args):
-        return subprocess.run([sys.executable, tools.__file__, *args], capture_output=True, text=True)
+        return subprocess.run(
+            [sys.executable, tools.__file__, *args], capture_output=True, text=True
+        )
 
     full = json.loads(run("inspect", root).stdout)
     saved = tmp_path / "inspect.json"
@@ -478,7 +576,16 @@ def test_brief_and_explicit_line_selection(tmp_path):
     args = ["report", root, "--case-id", "case"]
     full_report = json.loads(run(*args, "--out", tmp_path / "full").stdout)
     assert full_report["records"] == full["records"]
-    selected = run(*args, "--basic-info", source, "--line", "3", "--out", tmp_path / "selected", "--brief")
+    selected = run(
+        *args,
+        "--basic-info",
+        source,
+        "--line",
+        "3",
+        "--out",
+        tmp_path / "selected",
+        "--brief",
+    )
     assert selected.returncode == 0, selected.stdout
     brief_report = json.loads(selected.stdout)
     stored = json.loads(Path(brief_report["report"]).read_text())
@@ -489,7 +596,9 @@ def test_brief_and_explicit_line_selection(tmp_path):
 
 
 def test_isolated_sampling_requires_one_launch_before_occurrence(tmp_path):
-    source = basic(tmp_path / "OpBasicInfo.csv", [["A", "mix", 12, 0, 123, 4, 1650, 1650]])
+    source = basic(
+        tmp_path / "OpBasicInfo.csv", [["A", "mix", 12, 0, 123, 4, 1650, 1650]]
+    )
     plan = {"protocol": dict(backend.PROTOCOL)}
     bind_plan(plan, physical=0)
     data = tools.inspect_collection(source)

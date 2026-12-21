@@ -2,6 +2,8 @@
 
 探索后暂不采用的版本，在 `selection.json` 记录源码、实际结果和原因；启用 search_policy 时使用 `search.outcome=screened`，当前基线保持不变。
 
+交付前回顾本任务的[流水证据与缺口](../../ops-profiling-report/references/pipeline.md)。
+
 ## 拟保留候选
 
 用原 golden 和阈值完成冻结 `functional_acceptance`，按[共享精度规则](../../ops-perf-acceptance-criteria/references/precision-policy.md)记录 strict/conditional 结论。准备 `scheme-conformance.json`，包含 scheme、required features 的实现状态、源码位置及实际验证结果引用。引擎迁移结合源码、编译产物和适用的运行证据核对实际执行引擎、操作数分解/缩放、累加及 Cast 边界；不能以接口名或局部精度结果代替完整路径验证。按分析中的风险补充小系数、大值、抵消及尾块诊断，原冻结集合和比较器保持不变；不得静默删去补偿项或换精度路径使 exact/forbidden 契约失真。
@@ -18,19 +20,14 @@ python3 "$WORKFLOW_SCRIPTS/validate_implementation_conformance.py" \
 
 `GATE` 为 `scheme-conformance-gate.json`，包含符合性、源码隔离与候选安全结果。恢复时可用相同输入和 `--verify-existing` 核验已有 gate。
 
-按 [采集协议](../../ops-perf-acceptance-criteria/references/performance-collection.md) 与 [效果策略](../../ops-perf-acceptance-criteria/references/performance-jitter-policy.md) 比较当前基线与候选。按整体净收益选择，保留逐例变化；局部回路由使用真实输入属性，并对组合后的代码身份验收。
+新标准调优按[采集协议](../../ops-perf-acceptance-criteria/references/performance-collection.md)和[效果策略](../../ops-perf-acceptance-criteria/references/performance-jitter-policy.md)比较原版与候选。正确但暂时无净收益或有单例超限的实现可继续探索。最佳合格版本单独保留。
 
-`selection.json` 记录候选与保留实现的 commit、parent、contract、scope、gate、effect_summary 和选择原因。启用 search_policy 时按 [搜索决策](../../ops-perf-acceptance-criteria/references/architecture-search.md) 填写 `search`，正式实测使用 `outcome=measured`，引用已完成的 `roundN.impl.<scheme_id>` 与候选真实 effect。
-
+在 `selection.json` 记录候选、探索起点、所用证据和选择依据。按[搜索决策](../../ops-perf-acceptance-criteria/references/architecture-search.md)填写 `search`，由主 Agent 登记本轮真实成绩。预筛淘汰无需正式测量。
 在同一记录中说明本轮实际使用的方法及源码位置，关联契约 feature、受影响的 case/分派和实际 effect，形成“方法—case—轮初/候选/保留效果—证据”的对应关系；未受影响的 case 说明沿用路径。复用 effect 中的耗时、差值、加速比和统计口径，不复制原始采样。候选回退时仍保留其局部提升及退化记录；本轮与原始基线累计收益分开，未做消融的耦合方法按组合记录，不推定单项收益。此记录供后续分析和知识回流复用，不新增验收门禁。
-
-显式置信策略需要暂定参考时，按搜索决策中的 `provisional:true` 分支提交诊断报告与完整候选门禁；最终效果仍须确认。median 按冻结样本的中位数直接比较，不额外要求置信 proof。
-
-交付本轮与累计 effect 摘要；累计直接比较原始基线与同一保留实现，相同比较复用已有摘要。主 Agent 按 `$WORKFLOW_ROOT/workflows/references/state-reporting.md` 登记 `roundN.complete`。
 
 ## 搜索观测交接
 
-收到 frontier 时，仅实施本轮已冻结契约对应的方案，在契约和 scope 内迭代。其余节点留给后续 analysis；需要改变方案、候选空间或 scope 时交回主 Agent。完成上文构建、功能、符合性和性能验证后，将当前方案的实际 effect summary 关联到 frontier。
+仅实施本轮已冻结契约对应的方案，在契约和 scope 内迭代。其余节点留给后续 analysis；需要改变方案、候选空间或 scope 时交回主 Agent。实际结果写入 `selection.json`。仅登记清单无需额外统计。使用生成器并需要归因时，可按下文将当前方案的实际 effect summary 关联到结构化 frontier。
 
 `search-evidence.json` 使用已有 SHA 收据，`candidates` 只列本轮实际评估的契约方案，不为未实施节点补造结果：
 
@@ -81,6 +78,6 @@ python3 "$WORKFLOW_SCRIPTS/search_selection.py" \
 
 ## 最终交付
 
-退出实施循环时，对保留实现完成功能与性能全集验收；同身份、同集合、同环境和协议的完整结果可复用。输出 `final-functional-regression.md`、`final-performance-comparison.md`、effect 摘要，登记 final 标签 `perf-opt/<run-id>/final` 与 `final.performance`。DSL 同时交付 stage=implementation、collection=performance_full 的 `dsl-compile-evidence.json`。
+退出实施循环时，对最佳交付候选完成功能与性能全集验收；同身份、同集合、同环境和协议的完整结果可复用。输出 `final-functional-regression.md`、`final-performance-comparison.md`、effect 摘要，登记 final 标签 `perf-opt/<run-id>/final` 与 `final.performance`。DSL 同时交付 stage=implementation、collection=performance_full 的 `dsl-compile-evidence.json`。
 
 泛化模式按共享 [ratio 规则](../../ops-perf-acceptance-criteria/references/ratio.md) 选择：先满足 geomean ratio ≥1 且 min ratio ≥0.6，再比较整体、最差 ratio 和实现复杂度；内层最多3轮，外层全集最多2次。最终据实标记 ACHIEVED 或 NOT_FULLY_ACHIEVED。

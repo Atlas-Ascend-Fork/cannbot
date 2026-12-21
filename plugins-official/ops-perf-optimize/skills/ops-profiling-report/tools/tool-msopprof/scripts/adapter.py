@@ -10,11 +10,9 @@
 
 """msopprof acquisition and raw CSV adapter for the report boundary."""
 
-from collections import Counter
 import importlib.util
 import json
 import os
-from operator import itemgetter
 from pathlib import Path
 
 from report_common import (
@@ -69,12 +67,8 @@ def prefix(plan):
     return tool_prefix
 
 
-def command(plan, identity, output):
-    p = plan["protocol"]
-    return tools.build_command(
-        prefix(plan),
-        device_context.wrapped_runner(plan, identity["runner"], output),
-        output,
+def command_options(p):
+    return dict(
         metrics=p.get("aic_metrics"),
         preset=p.get("set"),
         warmup=p["warmup"],
@@ -82,6 +76,15 @@ def command(plan, identity, output):
         launch_count=p["launch_count"],
         kernel_name=p.get("kernel_filter"),
         extra_options=p.get("extra_options"),
+    )
+
+
+def command(plan, identity, output):
+    return tools.build_command(
+        prefix(plan),
+        device_context.wrapped_runner(plan, identity["runner"], output),
+        output,
+        **command_options(plan["protocol"]),
     )
 
 
@@ -104,14 +107,8 @@ def measurement_protocol(data, found):
         found["command_prefix"],
         ["application-not-executed"],
         Path.cwd(),
-        metrics=protocol.get("aic_metrics"),
-        preset=protocol.get("set"),
-        warmup=protocol["warmup"],
-        replay_mode=protocol["replay_mode"],
-        launch_count=protocol["launch_count"],
-        kernel_name=protocol.get("kernel_filter"),
         supported=found["options"],
-        extra_options=protocol.get("extra_options"),
+        **command_options(protocol),
     )
     return protocol
 
@@ -126,7 +123,26 @@ def prepare(context=None):
         not data.get("multi_process"),
         "multi-process collection needs a caller-specific measurement adapter",
     )
-    found = tools.capabilities(tools.find_tool(data.get("tool")))
+    if "timelinedetail" in str(data.get("aic_metrics", "")).lower():
+        from report_contract import simulation_provider
+
+        require(
+            simulation_provider(data.get("target_soc")) == "msopprof",
+            "TimelineDetail runs a simulation; use npusim on Ascend 950 or later",
+        )
+    if data.get("purpose") == "simulation":
+        return {
+            "execution_mode": "skill",
+            "protocol": {"profiler": "msopprof", "purpose": "simulation"},
+            "report_context": {
+                "tool_script": str(TOOL_SCRIPT),
+                "target_soc": data["target_soc"],
+                "command_prefix": [*tools.find_tool(data.get("tool")), "simulator"],
+            },
+        }
+    from report_contract import capabilities
+
+    found = capabilities(tools, data.get("tool"))
     protocol = measurement_protocol(data, found)
     result = {
         "provider": "msopprof",
@@ -180,112 +196,30 @@ def report_op_name(identity):
     """CSV selector; protocol.kernel_filter belongs to the runtime CLI instead."""
     if identity.get("kernels") == "all":
         require(
-            not {"report_op_name", "kernel_name"}.intersection(identity),
+            "report_op_name" not in identity,
             "select either the isolated launch or an exact report name",
         )
         return None
-    name = identity.get("report_op_name", identity.get("kernel_name"))
+    name = identity.get("report_op_name")
     require(
         isinstance(name, str) and name.strip() and not any(c in name for c in "*?"),
-        "exact CSV Op Name required in report_op_name (legacy: kernel_name); "
+        "exact CSV Op Name required in report_op_name; "
         "put runtime symbol/glob in protocol.kernel_filter",
     )
     return name
 
 
-def uses_legacy_symbol(identity):
-    return "report_op_name" not in identity and identity.get(
-        "kernel_name", ""
-    ).startswith("_Z")
-
-
-def launch_from_block(actual_symbol, device, pairs):
-    fields = dict(pairs)
-    require(
-        len(fields) == len(pairs),
-        "KERNEL_NAME_MAPPING_AMBIGUOUS: repeated target fields",
-    )
-    row = {
-        "runtime_symbol": actual_symbol,
-        "op_name": fields.get("Op Name"),
-        "device_id": tools.number(fields.get("Device Id"), True),
-        "pid": tools.number(fields.get("Pid"), True),
-        "duration_us": tools.number(fields.get("Task Duration(us)")),
-        "block_dim": tools.number(fields.get("Block Dim"), True),
-    }
-    require(
-        row["device_id"] == device
-        and positive(row["pid"])
-        and positive(row["duration_us"])
-        and row["block_dim"] is not None,
-        "KERNEL_NAME_MAPPING_MISSING: incomplete profiler analysis block",
-    )
-    return row
-
-
-def runtime_name_binding(run_log, identity):
-    """Recover legacy symbol selectors only from the original profiler's log."""
-    symbol = identity.get("kernel_name", "")
-    require(
-        uses_legacy_symbol(identity),
-        "runtime-name recovery only applies to legacy mangled kernel_name",
-    )
-    check_receipt(run_log)
-    log = Path(run_log["path"]).read_text(errors="replace")
-    launches, other_names = [], set()
-    for actual_symbol, device, pairs in tools.analysis_blocks(log):
-        names = [value for key, value in pairs if key == "Op Name"]
-        require(
-            len(names) == 1 and names[0],
-            "KERNEL_NAME_MAPPING_AMBIGUOUS: missing or repeated Op Name",
-        )
-        if actual_symbol != symbol:
-            other_names.add(names[0])
-            continue
-        launches.append(launch_from_block(actual_symbol, device, pairs))
-    names = {row["op_name"] for row in launches}
-    require(
-        len(names) == 1,
-        "KERNEL_NAME_MAPPING_MISSING: expected an exact symbol and a unique CSV Op Name",
-    )
-    name = names.pop()
-    require(
-        name not in other_names,
-        "KERNEL_NAME_MAPPING_AMBIGUOUS: different symbols share this Op Name",
-    )
-    return {
-        "runtime_symbol": symbol,
-        "report_op_name": name,
-        "run_log": run_log,
-        "launches": launches,
-    }
-
-
-def read_bound_records(root, identity, plan, run_log=None):
+def read_bound_records(root, identity, plan):
     """The sole report/device boundary; keep the raw parser's fields untouched."""
     name = report_op_name(identity)
     data = tools.inspect_collection(root, [name] if name is not None else None)
-    if not data["records"] and run_log is not None and uses_legacy_symbol(identity):
-        binding = runtime_name_binding(run_log, identity)
-        data = tools.inspect_collection(root, [binding["report_op_name"]])
-        launch_key = itemgetter(
-            "op_name", "device_id", "pid", "duration_us", "block_dim"
-        )
-        require(
-            Counter(map(launch_key, data["records"]))
-            == Counter(map(launch_key, binding["launches"])),
-            "KERNEL_NAME_MAPPING_MISMATCH: CSV launches differ from original run.log",
-        )
-        data["kernel_name_binding"] = binding
     bound_targets(data, identity, plan)
     return data
 
 
 def bound_targets(data, identity, plan):
     expected = report_device_id(plan)
-    name = data.get("kernel_name_binding", {}).get(
-        "report_op_name", report_op_name(identity)
-    )
+    name = report_op_name(identity)
     targets = [r for r in data["records"] if name is None or r["op_name"] == name]
     if name is None:
         require(
@@ -370,9 +304,7 @@ def raw_sample(path, identity, plan):
     process = device_context.target_process(
         document["target_process"], plan, root, identity["runner"]
     )
-    binding = extracted.get("kernel_name_binding")
-    run_log = receipt(Path(root).parent / "run.log") if binding else None
-    data = read_bound_records(root, identity, plan, run_log)
+    data = read_bound_records(root, identity, plan)
     require(data == extracted, "extraction differs from captured raw records")
     require(
         all(row["pid"] == process["pid"] for row in data["records"]),
@@ -392,7 +324,11 @@ def raw_sample(path, identity, plan):
     return info["duration_us"], info["pid"]
 
 
-def validate_publication(attempt, archive, summary, log, import_log, plan):
+def validate_publication(*args, **kwargs):
+    return validated_sample(*args, **kwargs)[0]
+
+
+def validated_sample(attempt, archive, summary, log, import_log, plan):
     identity, _, manifest = publication_evidence(
         attempt, archive, summary, import_log, plan
     )
@@ -408,20 +344,14 @@ def validate_publication(attempt, archive, summary, log, import_log, plan):
         all(csv["path"] in archived for csv in extracted["csv_files"]),
         "CSV absent from capture manifest",
     )
-    if "kernel_name_binding" in extracted:
-        require(
-            extracted["kernel_name_binding"]["run_log"] == attempt["run_log"],
-            "mapping log receipt changed",
-        )
-    raw_sample(summary, identity, plan)
-    return extracted
+    return extracted, raw_sample(summary, identity, plan)
 
 
 def extract_attempt(plan, identity, attempt, directory):
     root = output_path(attempt)
     capture_manifest(attempt, root, directory)
     log_path = directory / "extract.log"
-    data = read_bound_records(root, identity, plan, attempt["run_log"])
+    data = read_bound_records(root, identity, plan)
     log_path.write_text(json.dumps(data, indent=2))
     attempt.update(
         import_returncode=0,
@@ -510,6 +440,22 @@ def verify_unbound_records(records):
 
 
 def validate_report(report):
+    if report.get("protocol", {}).get("purpose") == "pipeline":
+        from pipeline_metrics import verify_ms_pipeline
+
+        verify_ms_pipeline(report, "msopprof")
+        return
+    if report.get("diagnostic_only"):
+        data = tools.inspect_collection(report["collection_root"])
+        expected = tools.report_from_data(
+            data, report["case_id"], report["identity"], None, report["conditions"]
+        )
+        require(
+            expected.get("diagnostic_only")
+            and expected == {k: v for k, v in report.items() if k != "report"},
+            "metric report differs from captured CSVs",
+        )
+        return
     binding = None
     if report.get("device_evidence"):
         plan, attempt, data = bound_capture(
@@ -525,10 +471,6 @@ def validate_report(report):
             report["records"] == data["records"]
             and report["protocol"] == plan["protocol"],
             "report differs from the bound capture",
-        )
-        require(
-            report.get("kernel_name_binding") == data.get("kernel_name_binding"),
-            "report runtime/report name binding changed",
         )
         require(
             report.get("device_binding") == binding, "report device binding changed"

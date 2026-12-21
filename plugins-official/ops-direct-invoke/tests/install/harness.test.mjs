@@ -133,6 +133,11 @@ function assertSkillResources(visible, expected) {
     const contents = readFileSync(path, 'utf8');
     assert.equal(contents, readFileSync(original, 'utf8'), path);
     const prose = contents.replace(/^```[^\n]*\n[\s\S]*?^```\s*$/gm, '');
+    for (const [, ref] of prose.matchAll(/`(references\/[^`\n]+\.md)`/g)) {
+      const local = relative(visible, resolve(dirname(path), ref));
+      assert.ok(!isAbsolute(local) && local !== '..' && !local.startsWith('../'));
+      pending.push(local);
+    }
     for (const match of prose.matchAll(/\[[^\]]*\]\(([^)]+)\)/g)) {
       const target = match[1].replace(/^<|>$/g, '').split('#')[0];
       if (!target || /^[a-z][a-z0-9+.-]*:/i.test(target) || target.includes('$')) continue;
@@ -175,8 +180,19 @@ for (const source of ['repository', 'package']) {
         symlinkSync(leaf, visible, 'dir');
         assertSkillResources(visible, join(repository, sourceDirectory, 'skills/custom-skills/doc-templates', relative(templates, leaf)));
       }
-      const envSkill = join(config.asset_root, 'skills/custom-skills/env-check/ascend/ascendc');
-      assert.ok(readFileSync(resolve(envSkill, 'references/environment-policy.md'), 'utf8').length);
+      for (const language of ['ascendc', 'dsl']) {
+        const envSkill = join(config.asset_root, 'skills/custom-skills/env-check/ascend', language);
+        const flat = join(box.root, '.agents/skills', language);
+        mkdirSync(dirname(flat), { recursive: true });
+        symlinkSync(envSkill, flat, 'dir');
+        const body = readFileSync(join(flat, 'SKILL.md'), 'utf8');
+        for (const doc of ['environment-policy.md', '环境信息.md']) {
+          const resource = `references/${doc}`;
+          assert.ok(body.includes("`" + resource + "`"));
+          const original = join(repository, sourceDirectory, 'skills/custom-skills/env-check', resource);
+          assert.deepEqual(readFileSync(resolve(flat, resource)), readFileSync(original));
+        }
+      }
       for (const path of ['README.md', 'QUICKSTART.md', 'tests/test_all.py']) assert.ok(existsSync(join(config.asset_root, path)), path);
       assert.ok(existsSync(join(config.external_skills_root, 'workflow-orchestrator/scripts/orchestrator.py')));
       const guide = workflowGuide(config.asset_root, box.root);

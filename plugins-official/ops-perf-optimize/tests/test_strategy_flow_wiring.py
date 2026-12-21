@@ -41,9 +41,9 @@ def test_reference_skills_are_available_to_analysis() -> None:
 
 
 def test_dsl_implementation_skill_is_installed_and_dispatched() -> None:
-    sources = json.loads(
-        (ROOT / "plugin-sources.json").read_text(encoding="utf-8")
-    )["skills"]
+    sources = json.loads((ROOT / "plugin-sources.json").read_text(encoding="utf-8"))[
+        "skills"
+    ]
     assert "ops/cannbot-dsl-best-practice" in sources
 
     prompt = read(
@@ -73,7 +73,8 @@ def test_selected_strategy_flow_preserves_its_four_steps() -> None:
 
 def test_mc2_step2_evidence_is_collected_upstream_and_consumed_read_only() -> None:
     contract = read(
-        ROOT / "skills/ops-perf-acceptance-criteria/references/performance-collection.md"
+        ROOT
+        / "skills/ops-perf-acceptance-criteria/references/performance-collection.md"
     )
     analysis = read(ANALYSIS)
     # Collection stage owns the source-touching MC2 evidence.
@@ -94,7 +95,8 @@ def test_analysis_probes_use_a_copy_of_the_frozen_baseline() -> None:
     # source of truth for stages, routing and acceptance.
     assert "角色文件只补充领域执行方法" in contract or "唯一工作流真源" in contract
     assert "](references/analysis-execution.md)" in skill
-    assert "准备性能基线" in skill and "复用或采集当前基线" in skill
-    assert "补齐流水图" in prompt and "专用副本" in prompt
+    assert "准备性能基线" in skill and "确认当前基线" in skill
+    assert "专用副本" in prompt
+    assert "补齐流水图" not in prompt
     assert "在专用副本上用冻结集合中的代表 case" in analysis
     assert "冻结基线不变" in analysis

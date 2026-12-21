@@ -10,7 +10,8 @@
   "license": "CANN-2.0",
   "dependencies": [
     "ops-perf-optimize-skills",
-    "gitcode-toolkit-skill"
+    "gitcode-toolkit-skill",
+    "tool-npu-compute-skill"
   ],
   "agents": [
     "./AGENTS.md"

@@ -9,10 +9,10 @@
 # -----------------------------------------------------------------------------------------------------------
 
 """Network msprof through the workflow's median collector and reuse path."""
+
 import copy
 import csv
 import json
-from pathlib import Path
 import pytest
 import report_contract
 import report_common
@@ -22,29 +22,36 @@ from msprof_fixture import NAMES, fake_tool
 backend = report_contract.backend({"provider": "msprof"})
 
 
-def test_generic_median_collector_multikernel_to_single_and_reuse(tmp_path, monkeypatch):
-    from test_npu_compute_evidence import fixture, write
+def test_generic_median_collector_multikernel_to_single_and_reuse(
+    tmp_path, monkeypatch
+):
+    from test_profile_evidence import fixture, write
     import collect_profile
-    paths = fixture(tmp_path)
+
+    paths = fixture(tmp_path, samples=False, count=1)
     plan = json.loads(paths[0].read_text())
     executable = fake_tool(tmp_path)
     plan.update(report_contract.prepare({"tools": ["msprof"], "tool": str(executable)}))
-    plan.update(kind="profile_median_v1", samples_per_variant=1)
-    manifest_path = Path(plan["manifest"]["path"])
-    manifest = json.loads(manifest_path.read_text())
-    manifest["configuration"]["performance_effect_policy"] = {"id": "median_v1", "version": 1}
-    plan["manifest"] = write(manifest_path, manifest)
-    plan["order"] = [
-        {"slot": i, "variant": name, "sample_index": 0} for i, name in enumerate(("baseline", "candidate"))
-    ]
+    import device_lease
+
+    monkeypatch.setattr(device_lease, "observe", lambda device: {"device": device})
     monkeypatch.setenv("ASCEND_HOME_PATH", "/example/cann")
     bind_plan(plan)
-    monkeypatch.setattr(backend.device_context, "probe", lambda *a: plan["device_binding"])
+    monkeypatch.setattr(
+        backend.device_context, "probe", lambda *a: plan["device_binding"]
+    )
     for variant, identity in plan["identities"].items():
         identity["runner"].append(variant)
-        identity["kernels"] = ([{"name": NAMES[0], "occurrence": 0}, {"name": NAMES[1]},
-                                {"name": NAMES[2]}, {"name": NAMES[0], "occurrence": 1}]
-                               if variant == "baseline" else [{"name": NAMES[0]}])
+        identity["kernels"] = (
+            [
+                {"name": NAMES[0], "occurrence": 0},
+                {"name": NAMES[1]},
+                {"name": NAMES[2]},
+                {"name": NAMES[0], "occurrence": 1},
+            ]
+            if variant == "baseline"
+            else [{"name": NAMES[0]}]
+        )
     registered = write(paths[0], plan)
     registration = json.loads(paths[1].read_text())
     registration["artifacts"] = [registered]
@@ -56,11 +63,18 @@ def test_generic_median_collector_multikernel_to_single_and_reuse(tmp_path, monk
             rows = list(csv.DictReader(f))
         assert float(rows[0]["total_us"]) == expected
     before = (out / "collection.json").read_bytes()
-    monkeypatch.setattr(report_contract, "collect_attempt", lambda *a, **k: pytest.fail("reuse must not collect"))
+    monkeypatch.setattr(
+        report_contract,
+        "collect_attempt",
+        lambda *a, **k: pytest.fail("reuse must not collect"),
+    )
     collect_profile.collect(paths[0], paths[1], out)
     assert (out / "collection.json").read_bytes() == before
     reused = copy.deepcopy(plan)
     reused["reuse"] = {
-        "baseline": {"collection": report_common.receipt(out / "collection.json"), "variant": "baseline"}
+        "baseline": {
+            "collection": report_common.receipt(out / "collection.json"),
+            "variant": "baseline",
+        }
     }
     assert collect_profile.reused_samples(reused)["baseline", 0][1] == 18.478

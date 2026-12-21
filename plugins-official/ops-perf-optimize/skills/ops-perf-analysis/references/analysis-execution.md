@@ -1,6 +1,6 @@
 # 诊断分析执行参考
 
-按[统一采集协议](../../ops-perf-acceptance-criteria/references/performance-collection.md)复用或采集一次当前基线。逐 case 按 `performance-targets.json` 报告目标时延、差距和达标状态，达到轮数上限时也按同一目标判定。若假设的验证结果会改变选案，可在专用副本上用冻结集合中的代表 case 编译、短测，冻结基线不变。分析只消费已登记的有效证据。
+按[统一采集协议](../../ops-perf-acceptance-criteria/references/performance-collection.md)确认当前基线。逐 case 按 `performance-targets.json` 报告目标时延、差距和达标状态，达到轮数上限时也按同一目标判定。若假设的验证结果会改变选案，可在专用副本上用冻结集合中的代表 case 编译、短测，冻结基线不变。分析只消费已登记的有效证据。
 
 开始前读取派发输入视图、本阶段 Skill 和本角色输入；需要逐 case 选择记录等详细字段时再按路径读取 `RUN_MANIFEST`。按验证类型读取共享参考。输入不完整或身份不匹配时退回主 Agent，不猜测映射。
 
@@ -28,16 +28,11 @@
 3. **知识检索。** 资料不是每轮必读，按当前瓶颈和证据选择：
    - **复用知识仓入口。** 先读取已安装 `knowledge-query` 的 SKILL、`references/cli.md`；收到 `KB_ROOT` 时，把派发的绝对路径作为 `--knowledge-root`，使用同版本完整安装的 Query 脚本，不复制检索器或扫描知识树代替 Query。首次查询运行 `discover --json`，同一知识根与索引指纹未变时复用；各维度计数不证明平台、语言、Profile 的组合覆盖。
    - **明确平台和语言。** 从 `TARGET_SOCS` 确认任务目标产品，按 Query 的平台识别规则映射 Registry ID；例如明确为 Ascend950 时使用 `950`，不能直接把 SocVersion 或架构宏当平台参数。多目标平台分别查；重复 `--platform` 表示 AND，不用于合并各平台的召回。算子知识使用 `--domain ops`；backend=`ascendc` / `cannbot_dsl` 分别使用 `--technology ascendc` / `--technology cannbotdsl`。这些过滤对应知识卡的物理归属，不是主题的同义词；缺乏依据时不叠加 task/tag 或推断 Scope。
-   - **两类知识分别查询。** 围绕“实体 + 一个关键约束”组织短查询，现象或机制用 `--match text`，准确 API 名、错误码或连续原文用 `--match literal`。在相同平台、语言和问题条件下分别执行以下两条 `search`，不能只查其中一类；示例以已安装 Query 的 CLI 契约为准，填写占位符后使用绝对脚本路径：
-
-     ```bash
-     python3 <QUERY_SCRIPT> --knowledge-root <KB_ROOT> search --query "<问题短语>" --domain ops --technology <TECHNOLOGY> --platform <PLATFORM> --type runbooks --status stable --match text -k 5
-     python3 <QUERY_SCRIPT> --knowledge-root <KB_ROOT> search --query "<问题短语>" --domain ops --technology <TECHNOLOGY> --platform <PLATFORM> --type optimizations --status stable --match text -k 5
-     ```
-
+   - 围绕实体和关键约束用 `search` 检索，现象或机制用 `--match text`，准确 API 名或错误码用 `--match literal`。
      `--type` 使用路径 Profile ID `runbooks` / `optimizations`，不是 Frontmatter 的 `Runbook` / `Optimization`，也不是 `runbooks/performance`。前者包含对应语言的回流经验，后者保留既有优化方法；Runbook 的 precision、compilation 等排障经验也可与当前性能问题有关，不通过目录导航替代检索。
-   - **处理状态与召回缺口。** 默认查 stable；需要本地回流经验但 stable 未覆盖当前判断，或交付记录明确指向 draft 时，保留平台、语言和问题条件，对相关 Profile 另查 `--status draft`，标明待验证，不混成 stable 结论。默认平台过滤不召回 `platforms: []`；不能为找卡去掉平台或改卡片状态，交由回流维护补齐有证据的平台范围。返回条数达到 k 且目标仍未出现时，依据真实候选细化问题或扩大 k；跨语言文本可按 Query 原则用 `--alt-query`。零命中不等于能力不存在，单类零命中也不取消另一类查询。
+   - **处理状态与召回缺口。** 默认查 stable；需要本地回流经验但 stable 未覆盖当前判断，或交付记录明确指向 draft 时，保留平台、语言和问题条件，对相关 Profile 另查 `--status draft`，标明待验证，不混成 stable 结论。默认平台过滤不召回 `platforms: []`；不能为找卡去掉平台或改卡片状态，交由回流维护补齐有证据的平台范围。返回条数达到 k 且目标仍未出现时，依据真实候选细化问题或扩大 k；跨语言文本可按 Query 原则用 `--alt-query`。零命中不等于能力不存在。
    - **读卡与交接。** 按 `local_path` 阅读完整正文，核对平台、状态、版本、适用及失效条件，再按需沿知识链接或固定来源补证。复用既有 `knowledge-decision.json` 记录实际采用的 Concept path、`card_sha256`、用途与 Query receipt；搜索命中不能全部算作采用。历史卡的采样次数、阈值和工程路径不覆盖本任务冻结协议。
+   - 首次采用时由 `search_kb_space.py` 核对 Query 收据、索引及正文 SHA，按内容固定到 run 下的 `knowledge-evidence/`。触发证据引用 snapshot，保留 Concept path 和原始 Query 来源，后续回流更新同一卡不影响历史版本。
    - **区分错误与零命中。** 退出码 0 且结果为空才是有效零命中；参数错误、索引缺失/损坏/stale 等退出码 2 记录具体缺口，停止该检索并交主 Agent 转给知识仓维护流程，不能当作“无知识”。不可用记 `kb_unavailable`；分析阶段保持只读，不自行重建索引或用文件扫描绕过。回流完成后的索引更新与召回验证由后处理负责。
 4. **理论建模估算。** 在搜索、比较方案时评估建模价值；粗粒度 roofline 不足以解释差距或需比较融合、驻留、tiling、分核收益时，按本阶段 Skill 的[参考输入](../SKILL.md#agent-的参考输入)选择工具，尽早尝试最小可用模型或复用已有模型。比较覆盖相同完整 case、目标硬件的关键路径与新增成本，核对成本来源、适用范围和已有实测偏差；未知成本不按零值排名，未经核对的预测仅作探索性假设，单点拟合不证明新结构预测准确。模型无法可靠区分方案、现有证据已足够或建模价值有限时，说明依据并结合源码、profiling 和按原协议取得的实测继续，不为校准反复采集。模型运行成功或预测精度不作为实施前置条件，也不凭单一预测淘汰合法方向；最终收益由实测判定。模型下界不得改写性能目标或填补实测缺口，BELOW_FLOOR 先核对口径。
 5. Agent 选用 `ascendc-perf-optimize` 的 4 步流程时，按该方法的适用条件执行：Step 1 Tiling 理论建模必选，产出理想 tiling data 作为后续修正对照，并结合标准 1 的 `compute_efficiency` 输出给出理论最优耗时（roofline 上限：`max(字节/带宽, FLOP/算力)`）与距该上限的可达 headroom，作为"值不值得调、最多能到哪"的定量上界；Step 2 仅命中 MC²/通信类算子时执行，按 `ascendc-mc2-best-practice` 的 `references/shared/profiling_mc2.md` 口径判定主导流水与通信隐藏率，只消费基线采集阶段已登记的 TilingData 与隔离测试证据（T_comm/T_compute/R 值），缺失时退回主 Agent 按协议补采，不得修改源码自行补采；Step 3 仅在跨核同步或共享目标写入时分析核间依赖、同步和负载；Step 4 单核流水 bound 诊断结论并入逐 case bound 证据。各步产出的 tiling 修正建议和优化策略直接映射为方案与实施契约 required features，不因流程推导重选 case 或重采性能。
@@ -63,13 +58,15 @@
 
 逐 case 调用 `ops-profiling-report/scripts/compute_efficiency.py --duration-us ... --bytes ... --flops ... --peak-bw ... --peak-flops ... --json`，保存真实命令、工作量来源、当前 SoC 峰值依据和原始 JSON。带宽单位 bytes/s、算力 FLOP/s；当前实现成本与内在最小成本分别计算并列出双 roofline（可一次传入 `--intrinsic-bytes ... --intrinsic-flops ... [--intrinsic-peak-bw ...] [--intrinsic-peak-flops ...] [--reference-us ...] [--mte2-util ...]` 输出两级门禁判定，两级同时满足时附加 `--emit-verdict <case-verdict.json> --case-id <id> --reference-identity <id> --evidence <path>` 直接生成供 `case-converge --verdict` 登记的凭证）。后者以必要 IO、权重最小搬运和数学 FLOP 为依据，排除当前实现的中间往返与补偿开销；核对可行映射，不混用不同引擎/精度的峰值。没有可靠峰值就省略该参数，不能写默认值或填零。
 
-记录 `MBU/MFU/cost_bound/ceiling_us/headroom_us/verdict`。缺项保持 null；缺 FLOP/算力时只能给访存下限，不能建立完整 ceiling 或宣称收敛。真实零与未知分开。Pipeline 和 PMU 解释委托外部专项 Skill，不对不兼容的 CSV 套旧解析参数。headroom 是模型空间，不等于可直接节省的端到端耗时；冻结目标仍从 `performance-targets.json` 读取。
+建模时区分当前结构上限与算子内在最小成本，分别解释 `execution_MFU` 和 `effective_MFU`。标签读取 `ceiling_verdict`。用 `--intrinsic-*` 和 `--reference-us` 提供有依据的成本及参考时间，未知峰值或成本保持未知。跨引擎用 `--compare-mapping` 比较完整 DAG，计入转换、补偿、同步及重叠。双 Roofline 用于评估结构空间和收敛，无需每轮重建。
+
+记录 `MBU/MFU/cost_bound/ceiling_us/headroom_us/ceiling_verdict`。缺项保持 null；缺 FLOP/算力时只能给访存下限，不能建立完整 ceiling 或宣称收敛。真实零与未知分开。Pipeline 和 PMU 解释委托外部专项 Skill，不对不兼容的 CSV 套旧解析参数。headroom 是模型空间，不等于可直接节省的端到端耗时；冻结目标仍从 `performance-targets.json` 读取。
 
 上限与实际引擎、精度及数据流绑定。更换映射时重算各引擎的工作量、匹配峰值和完整 DAG 成本（可调用 `compute_efficiency.py --compare-mapping <mapping.json> --json` 量化净收益与开销比），不能用当前 Vector 的计算上限排除 Cube。有效数学工作与 padding/补偿等执行开销分别记录；额外 FLOP 进入候选成本，不得用来声称有效工作利用率提高。
 
 ## 方案
 
-每轮选定一个就绪方案，其他方向留在分析报告供后续决策。按用户目标比较各方向的收益、风险和证据，停滞时也考虑已达标用例的剩余瓶颈。逐 case 对照目标差额、可移除的非重叠关键路径耗时和新增的搬运、同步或负载失衡成本。难以量化时，注明证据强弱和影响排序的未知量，先定有界试验的判据。增量收益不足以独自达标的方案仍可保留，但须写明剩余差额。登记 `case-converge` 时，`reference_identity` 取当前参考实现，参考晋升后重新推导。逐 case 根据效率证据约束候选：
+每轮最多选定一个就绪方案，其他方向记入候选清单。按用户目标比较各方向的收益、风险和证据，停滞时也考虑已达标用例的剩余瓶颈。逐 case 对照目标差额、可移除的非重叠关键路径耗时和新增的搬运、同步或负载失衡成本。难以量化时，注明证据强弱和影响排序的未知量，先定有界试验的判据。增量收益不足以独自达标的方案仍可保留，但须写明剩余差额。登记 `case-converge` 时，`reference_identity` 取当前参考实现，参考晋升后重新推导。逐 case 根据效率证据约束候选：
 
 | 到顶结论 | 可实施方向 |
 |---|---|
@@ -93,7 +90,7 @@
 
 同步生成 `implementation-contract-<scheme_id>.json`：
 
-启用 search_policy 时，按 [搜索决策契约](../../ops-perf-acceptance-criteria/references/architecture-search.md) 添加 `search` 元信息：真实父实现、冻结用例与基线性能、触发证据、机制验收条件及已接受依赖。读取前轮结果与重试条件；需要重规划时先完成有证据的架构复盘，由主 Agent 登记，再冻结本轮方案。纯耗时参考不能被解释为已观察到的参考架构。
+启用 search_policy 时，按 [搜索决策契约](../../ops-perf-acceptance-criteria/references/architecture-search.md) 添加 `search` 元信息：真实父实现、冻结用例与基线性能、触发证据、机制验收条件及已接受依赖。结合前轮结果与重试条件，按需复盘架构。纯耗时参考不能被解释为已观察到的参考架构。
 
 ```json
 {
@@ -113,11 +110,11 @@
 }
 ```
 
-正文措施与 `required_features` 必须双向对应；迁移方案把实际引擎、操作数分解/补偿、累加与舍入边界等必要特征写入现有字段，不能只写“使用 Cube”。“需要探针”表示先验证再实施，不表示 optional 或允许换路线。可选键 `expected_effect` 由正文预测派生，`cases` 是 `case_ids` 的子集；它只是事先声明的落盘记录，供下一轮处置 deferred/落选手段时对照，不参与候选选择，不构成候选最低收益门槛，也不改变其余键的要求。不得新增 `abandon_if`；历史契约中的该字段只能按 `prediction_missed` 复盘，不得作为已实施候选的淘汰条件。standard 的整体 target 未达只影响循环控制与最终达标状态，不改变 eligible 候选的终选资格。
+正文措施与 `required_features` 必须双向对应；迁移方案把实际引擎、操作数分解/补偿、累加与舍入边界等必要特征写入现有字段，不能只写“使用 Cube”。“需要探针”表示先验证再实施，不表示 optional 或允许换路线。可选键 `expected_effect` 由正文预测派生，`cases` 是 `case_ids` 的子集；它只是事先声明的落盘记录，供下一轮处置 deferred/落选手段时对照，不参与候选选择，不构成候选最低收益门槛，也不改变其余键的要求。不得新增 `abandon_if`。standard 的整体 target 未达只影响循环控制与最终达标状态，不改变 eligible 候选的终选资格。
 
 ## 搜索候选交接
 
-使用候选前沿时，本阶段负责候选空间、模型预筛和本轮方案选择；字段与验收要求见 [搜索决策](../../ops-perf-acceptance-criteria/references/architecture-search.md#候选前沿与搜索执行frontier)。读取 `inspect.search` 的有效历史、当前参考和重试条件，按上文方案标准选定一个就绪方案。
+每轮先读上轮 `selection.json` 和 `inspect.search.pending_candidates`，复核待尝试方向是否仍适用。按[搜索决策](../../ops-perf-acceptance-criteria/references/architecture-search.md#候选前沿与搜索执行frontier)交付候选清单。只做手工登记时，直接写清单即可。下列工具按需使用。
 
 ### 候选空间与知识适配
 
@@ -191,21 +188,19 @@ python3 "$WORKFLOW_SCRIPTS/search_round.py" \
 
 生成的 `scheme_id` 带轮次前缀，同一参数组合在后续轮次是新的决策；已登记的旧 ID 保持不变。`--state` 从原工作流读取已接受且未被重新打开的依赖，`candidate-space.depends_on` 只引用这些 ID；独立 `search_candidates.py` 入口使用同一参数。
 
-`--dry-run` 展开候选并执行所配置的模型预筛，不构建或实测候选。OpModel 提出的新 DAG、映射或调度方案须在展开前按上述规则进入空间，直接复用已有模型结果，不为登记重复建模。之后的 `search_prefilter.py` / `opmodel_rank.py` 只评估、映射和排序已有节点，不负责发现新方向。按上文理论建模的适用范围使用 L0/L1，`l0_roofline.py` 适配既有理论性能引擎（可附 `--annotate-frontier [path]` 将 `lower_bound_us` 与 `prefilter.l0` 含 `dominant_pipe` 直接写回 frontier，仅标注不剪枝）；组合阶段也在本阶段确定。记录实际命令、生成参数、模型输入与结果，保持 unsupported 或缺证状态。
+`--dry-run` 展开候选并执行所配置的模型预筛，不构建或实测候选。OpModel 提出的新 DAG、映射或调度方案须在展开前按上述规则进入空间，直接复用已有模型结果，不为登记重复建模。之后的 `search_prefilter.py` / `opmodel_rank.py` 只评估、映射和排序已有节点，不负责发现新方向。按上文理论建模的适用范围使用 L0/L1，`l0_roofline.py` 适配既有理论性能引擎（可附 `--annotate-frontier annotated.json` 将 `lower_bound_us` 与 `prefilter.l0` 含 `dominant_pipe` 写入独立输出，模型标注仅供排序与分析，显式硬下界仍可剪枝）；组合阶段也在本阶段确定。记录实际命令、生成参数、模型输入与结果，保持 unsupported 或缺证状态。
 
 L1 模型排序默认只提供建议。启用 `--prefilter-top-k` 前，复用 OpModel 的设备排序验证：同算子与模型在至少两个 shape（含一个 large-K、非方形或 skinny 压力场景）上，Spearman 显著为正且 top-3 重合至少 2/3。analysis 核对报告对应当前模型版本、参数映射、平台和候选适用域，通过后以 `--prefilter-validation <已有校准报告>` 传入。脚本检查报告存在并将 SHA 纳入原 L1 证据链；报告内容和适用性仍由 analysis 复核，原始实测依赖沿已有保存点登记。未附报告时保留全部候选并记录原因；未映射及 open 候选始终保留。
 
-用 `workflow_state.py search-frontier --state <state.json> --frontier <frontier.json>` 消费既有事件并排序。选定方案后，把生成的 `candidate-frontier.json` 以 `candidate-frontier-<scheme_id>.json` 名称交接，并交付唯一实施契约及其冻结 scope；候选空间、父身份、trigger 和实际生成参数作为分析依据保留。implementation 直接消费已登记的 frontier。使用 holdout 时一并交接独立冻结的用例集，集合约束见共享搜索契约。
+用 `workflow_state.py search-frontier --state <state.json> --frontier <frontier.json>` 消费既有事件并排序。选定方案后，把生成的 `candidate-frontier.json` 以 `candidate-frontier-<scheme_id>.json` 名称交接，并交付唯一实施契约及其冻结 scope；候选空间、父身份、trigger 和实际生成参数作为分析依据保留。implementation 按需使用生成的 frontier 做归因。使用 holdout 时一并交接独立冻结的用例集，集合约束见共享搜索契约。
 
 frontier 中其余节点保留为后续分析输入，本轮只派发选定方案。候选的构建、实测及选择记录由 implementation 完成；主 Agent 按原分析保存点登记 frontier 与依赖产物。
 
-下一轮读取上一轮归因与落选方向的原始证据：实现未充分兑现收益时先定位额外开销并给出有界修正；组合退化而单项有效时拆分复测；统计未决时按冻结策略补证；只有机制证据确实反驳假设才放弃相应方向。同机制再试沿用 `search.retry`，记录新证据与条件变化。关闭搜索前，在现有分析报告核对候选轴与组合的实测/排除依据；生成过或被预算剪枝不算测过，未测且未有证据排除的方向保留为未决，不宣称空间耗尽。
+下一轮读取上一轮归因与落选方向的原始证据：实现未充分兑现收益时先定位额外开销并给出有界修正；组合退化而单项有效时拆分复测；统计未决时按冻结策略补证；只有机制证据确实反驳假设才放弃相应方向。同机制再试时分析条件变化。关闭搜索前，在现有分析报告核对候选轴与组合的实测/排除依据；生成过或被预算剪枝不算测过，未测且未有证据排除的方向保留为未决，不宣称空间耗尽。
 
-用已有 `workflow_state.py search-frontier --state <state> --frontier <frontier> --contract <本轮契约> --out <覆盖报告>` 取得 `axis_coverage`。生成器保存剪枝前 `candidate_space` 的 SHA；统计仅采用同父实现、负载、平台、backend、机制和空间定义下，已验收且未重开的 `measured` 结果。候选生成、预算剪枝、编译/精度失败均不计作已测。旧前沿缺少空间引用时返回 unavailable，须在分析报告核对原空间，不能解释成全覆盖。
+用已有 `workflow_state.py search-frontier --state <state> --frontier <frontier> --contract <本轮契约> --out <覆盖报告>` 取得 `axis_coverage`。生成器保存剪枝前 `candidate_space` 的 SHA；统计仅采用同父实现、负载、平台、backend、机制和空间定义下，已验收且未重开的 `measured` 结果。候选生成、预算剪枝、编译/精度失败均不计作已测。
 
-将 `untested` 逐项复核为待尝试方向或有证据的排除项，随覆盖报告交给主 Agent，沿用现有 `structural-direction` 台账登记 `untested_directions` 返回的 ID。ID 绑定父实现、负载、平台、机制、空间定义与轴值；排除说明须解释对应范围内为何不可行，不能仅凭一次慢实现排除整个轴值。宣布该空间 no-go 前，在上述 `search-frontier` 命令加 `--no-go`；未测且缺少有效排除依据时退出码为 2。轴值全测过也不证明组合耗尽，工具不自动关闭方向。预算耗尽按原工作流退出/驻留，不为补齐覆盖增加轮次。
-
-`--no-go` 只审计覆盖，不要求仍有可选候选；缺排除依据时也输出 `axis_coverage`，指定 `--out` 可保存待处理项。分析阶段无就绪方案时，仍声明非空候选轴与明确 `mechanism`，交付 `candidate-frontier-audit.json`：保留 `schema_version: 1`、`round`、`parent`、`candidate_space`，增加冻结负载的 `workload: {path, sha256}`，令 `nodes: []`。平台和 backend 沿用 manifest；不创建实施契约。主 Agent 用原 `roundN.analysis` 保存点登记该前沿与分析证据，之后可省略 `--contract` 执行同一审计，并按原 `no_candidate` 流程保留基线。
+需要只查看覆盖时可加 `--no-go`。把仍值得尝试的方向留给下一轮，记录暂缓或排除的依据。未测项不阻塞登记和收尾，轴值全测过也不证明所有组合都已尝试。
 
 ## 输出与完成
 
@@ -214,10 +209,10 @@ frontier 中其余节点保留为后续分析输入，本轮只派发选定方�
   - 输入身份与逐 case 当前性能数据（含来源 CSV/采集批次的 `total_us` 等实测值）；
   - 逐 case 瓶颈分析、该 case 采用的方案与优化手段、预期收益（收益区间或 unknown、目标差额贡献、证据可信度、处置）及 `MBU/MFU/mte2_util/cost_bound/ceiling_us/headroom_us/headroom_pct/verdict` 与所用峰值口径；
   - 理论建模的使用依据、结论可信度及其对方案与实施契约的影响；未采用时说明替代证据。实际运行或复用时引用 `analysis/roundN/theory/` 中的模型输入、报告、Skill/wheel 版本、硬件/成本来源及搜索/trace 证据，区分理论上限、调度合法性与性能预测；
-  - 逐 case 前后对比：相对本轮开始前基线（round1 为冻结基线，roundN>1 为上一轮终选基线）的前后耗时、变化幅度和所用优化手段；无方案 case 显式标注 no-op 与原因；
   - MC²/特殊算子路由、族/模板选路、计算映射与精度路径的采用/排除/待验证依据、检查点处置、实际采用的知识卡引用、覆盖表和风险；尚未实施的结构方向沿用原台账交接；
-- `analysis/roundN/implementation-contract-<scheme_id>.json`：每方案一份。
-- `analysis/roundN/source-isolation-<scheme_id>.json`：每方案一份，记录基线源码和构建输入的 SHA、最小可修改行范围及新增/复制文件映射。`validate_source_isolation.py validate-git` 两端均取当前基线可预检行号、`kind` 和新增文件声明。主 Agent 审阅范围能否容纳方案，登记 scope SHA 后派发实施。
+- 每轮一份 `analysis/roundN/candidate-frontier-<scheme_id>.json`。没有就绪方案时交 `candidate-frontier-audit.json`，说明后续可尝试方向或无方案原因。
+- 仅为就绪方案交付 `analysis/roundN/implementation-contract-<scheme_id>.json` 和下述 scope。
+- `analysis/roundN/source-isolation-<scheme_id>.json`：每方案一份，记录基线源码和构建输入的 SHA、最小可修改行范围及新增/复制文件映射。声明预检使用 `validate_source_isolation.py check-scope`，实际候选使用 `validate-git`。主 Agent 审阅范围能否容纳方案，登记 scope SHA 后派发实施。
 
 分析报告只有这一份，不拆成三段保存点或重复的方案报告。
 

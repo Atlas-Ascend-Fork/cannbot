@@ -8,10 +8,12 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # -----------------------------------------------------------------------------------------------------------
 
-"""Retain new producer records while the unchanged inspector checks known fields."""
+"""Shared collection inspection accepts both producer generations without leaking duplicate metrics."""
 
 import json
 import shutil
+import sqlite3
+import subprocess
 import sys
 from pathlib import Path
 
@@ -19,7 +21,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "skills/ops-profiling-report/scripts"))
-from npu_compute_report import build_report, receipt
+import report_contract
+from report_common import receipt
 
 SKILL = ROOT.parents[1] / "vendor/cannbot-skills/tools/tool-npu-compute"
 
@@ -45,48 +48,59 @@ def current_producer(tmp_path):
     return root, path, records
 
 
-def test_current_extensions_use_readonly_derived_view_and_preserve_raw(tmp_path):
-    root, path, records = current_producer(tmp_path)
-    before = receipt(path)
-    result = build_report(
-        root, "case", records[-1]["Op Name"], SKILL, tmp_path / "report"
-    )
-    assert (
-        result["status"] == "diagnostic_valid"
-        and result["performance_eligible"] is False
-    )
-    compat = result["summary_compatibility"]
-    assert compat["original_summary"] == before == receipt(path)
-    assert compat["opaque_op_metadata"]["aic_flops"] == "NA"
-    assert compat["advisory_performance_hints"][0]["hints"] == [
-        "observed diagnostic hint"
-    ]
-    assert records[-1] == result["op_info"]
-    assert compat["unavailable_normalizations"]
-    projected = [
-        json.loads(x)
-        for x in Path(compat["derived_view"]["path"]).read_text().splitlines()
-    ]
-    assert all(r["category"] != "PerformanceHints" for r in projected)
-    assert projected[0]["aic_mte1_active_bw(GB/s)"] is None
-
-
-@pytest.mark.parametrize(
-    "problem", ["unknown_category", "unknown_field", "invalid_known_type"]
-)
-def test_compatibility_does_not_hide_unreviewed_schema_or_invalid_metrics(
-    tmp_path, problem
+@pytest.mark.parametrize("extensions", [False, True])
+def test_shared_collection_inventory_only_exports_supplemental_metrics(
+    tmp_path, extensions
 ):
-    root, path, records = current_producer(tmp_path)
-    if problem == "unknown_category":
-        records.insert(0, {"category": "UnknownTimingExtension", "duration": 123})
-    elif problem == "unknown_field":
-        records[-1]["Unexpected Timing Offset(us)"] = 1
+    if extensions:
+        root, _, _ = current_producer(tmp_path)
     else:
-        records[-1]["Current Freq"] = True
-    path.write_text("".join(json.dumps(row) + "\n" for row in records))
-    before = receipt(path)
-    with pytest.raises(ValueError):
-        build_report(root, "case", records[-1]["Op Name"], SKILL, tmp_path / "report")
-    assert receipt(path) == before
-    assert not (tmp_path / "report/profile-report.json").exists()
+        root = shutil.copytree(
+            SKILL / "tests/fixtures/real-capture", tmp_path / "collection"
+        )
+    with sqlite3.connect(root / "summary.db") as db:
+        db.executescript("""
+            CREATE TABLE SourceCounter (address, instructions_executed, active_threads,
+                avg_cache_lines_num, avg_cache_line_utilization, ub_bank_conflict);
+            INSERT INTO SourceCounter VALUES (256, 8, 100, 4, 0.3, NULL);
+        """)
+    db.close()
+    before = [receipt(p) for p in sorted(root.iterdir()) if p.is_file()]
+    binding = report_contract.prepare({"tools": ["npu-compute"]})["report_context"]
+    assert Path(binding["upstream_skill"]).resolve() == (SKILL / "SKILL.md").resolve()
+    result = tmp_path / "result"
+    subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            binding["tool_script"],
+            "report",
+            "--case-id",
+            "example",
+            "--collection",
+            str(root),
+            "--out",
+            str(result),
+        ],
+        cwd=tmp_path,
+        check=True,
+    )
+    child = json.loads((result / "profile-report.json").read_text())
+    assert child["status"] == "diagnostic_valid"
+    assert not child["measurements"] and not child["performance_eligible"]
+    assert set(child["diagnostics"]) == {"SourceCounter"}
+    fields = child["diagnostics"]["SourceCounter"]["instructions"][0]
+    assert fields["mean_active_threads_per_warp_execution"] == 12.5
+    assert fields["ub_bank_conflict"] is None
+    excluded = (
+        "Task Duration",
+        "L2Cache",
+        "PerformanceHints",
+        "observed diagnostic hint",
+        "aiv_flops",
+        "PipeUtilization",
+    )
+    for path in result.iterdir():
+        text = path.read_text()
+        assert all(key not in text for key in excluded)
+    assert before == [receipt(p) for p in sorted(root.iterdir()) if p.is_file()]

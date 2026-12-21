@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import re
 import sys
 from pathlib import Path
@@ -134,7 +133,7 @@ def run_l1_prefilter(frontier, args, out, *, accepted=()):
             )
             and node not in keep
         ]
-        minimum = math.ceil(frontier.get("n", 3) / frontier.get("p_pass", 0.5))
+        minimum = frontier.get("n", 3)
         if len(keep) < minimum:
             record["prune_skipped_reason"] = (
                 f"ranking leaves {len(keep)} candidates, below frontier minimum {minimum}"
@@ -266,7 +265,7 @@ def filter_combo_stage(frontier, stage, base):
         for node in nodes
         if node.get("explore_tag") == "open" or want(changed[node.get("scheme_id")])
     ]
-    minimum = math.ceil(frontier.get("n", 3) / frontier.get("p_pass", 0.5))
+    minimum = frontier.get("n", 3)
     supplemented = []
     if len(keep) < minimum:
         chosen = {node.get("scheme_id") for node in keep}
@@ -298,7 +297,13 @@ def run(args):
     prefilter_path = None
     acquisition_path = None
     history_paths = getattr(args, "history_state", []) or []
-    history = prior.read_history(history_paths) if history_paths else []
+    state = search_policy.load(args.state) if getattr(args, "state", None) else None
+    standard = None
+    if history_paths and state:
+        standard = search_evidence.standard_for_manifest(
+            state["manifest"]["path"], state
+        )
+    history = prior.read_history(history_paths, standard) if history_paths else []
     if supplied_frontier:
         search_policy.require(contract is not None, "--frontier requires --contract")
         search_policy.require(
@@ -393,10 +398,14 @@ def run(args):
     if args.holdout_evidence_index:
         holdout = adapt(args.holdout_evidence_index)
         holdout_path = _write(out / "holdout-measurements.json", holdout)
-    observation = search_observation.build(
+    measurements = search_evidence.read(measurements_path, frontier, state=state)
+    observation = search_observation.from_measurements(
+        measurements,
+        frontier,
         measurements_path,
         frontier_path,
         holdout_path,
+        state=state,
     )
     observation_path = _write(out / "observation.json", observation)
     attribution_path = None
@@ -405,12 +414,18 @@ def run(args):
             "base_factors" in frontier,
             "attribution needs base_factors from the analysis frontier",
         )
-        if getattr(args, "state", None):
-            history = prior.read_history([args.state])
-        current_schemes = {candidate["scheme_id"] for candidate in measurements["candidates"]}
+        paths = [args.state] if getattr(args, "state", None) else history_paths
+        if paths:
+            history = prior.read_history(paths, measurements["standard"])
+        current_schemes = {
+            candidate["scheme_id"] for candidate in measurements["candidates"]
+        }
         compatible = []
         for item in history:
-            if item["parent"] != frontier["parent"] or item["workload"] != measurements["case_source"]:
+            if (
+                item["parent"] != frontier["parent"]
+                or item["workload"] != measurements["case_source"]
+            ):
                 continue
             if item["scheme_id"] not in current_schemes:
                 compatible.append(item)

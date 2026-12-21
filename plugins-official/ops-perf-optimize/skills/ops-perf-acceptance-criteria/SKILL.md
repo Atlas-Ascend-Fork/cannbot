@@ -14,7 +14,7 @@ description: 性能优化阶段共用的验收判据：性能采集协议、精�
 | 采集/复用基线、小算子、候选或原工程性能 | [performance-collection.md](references/performance-collection.md)；MC² 加载 `ascendc-mc2-best-practice` |
 | 基线/候选/原工程功能判定、定位新增失败 | [precision-policy.md](references/precision-policy.md)，TTK 操作加载 TTK 标准 skill（`ttk-how-run-test`/`ttk-how-diagnose`） |
 | 比较性能、生成 effect 摘要、防止退化 | [performance-jitter-policy.md](references/performance-jitter-policy.md) |
-| 报告入口的 median 采集或显式置信证明 | [profile-evidence.md](references/profile-evidence.md)；历史 msprof op 收据按 [msprof-op-effect-evidence.md](references/msprof-op-effect-evidence.md) 恢复 |
+| 计时与复用 | [profile-evidence.md](references/profile-evidence.md) |
 | schedule_policy 下的调度模型交接、生成代码与运行证据核验 | [async-schedule-contract.md](references/async-schedule-contract.md) |
 | search_policy 下的单方案决策、评估与架构重规划证据交接 | [architecture-search.md](references/architecture-search.md) |
 | 泛化 ratio 计算与覆盖核验 | [ratio.md](references/ratio.md) |

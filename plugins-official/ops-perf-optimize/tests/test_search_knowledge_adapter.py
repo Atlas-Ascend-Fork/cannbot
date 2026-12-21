@@ -116,13 +116,20 @@ def test_adapts_query_fingerprint_and_raw_evidence_hash(tmp_path, query_inputs):
     assert result["axes"] == json.loads(space.read_text())["axes"]
     assert result["prior"] == {"gain": [0.01, 0.1]}
     assert result["provenance"]["knowledge_status"] == "adopted"
-    assert all(ref(p) in result["trigger"] for p in (card, fact, receipt))
+    pinned = result["provenance"]["kb_cards"][0]["snapshot"]
+    assert pinned["sha256"] == ref(card)["sha256"]
+    assert ref(card) not in result["trigger"]
+    assert all(item in result["trigger"] for item in (pinned, ref(fact), ref(receipt)))
+    assert search_kb_space.build(space, knowledge, manifest) == result
+    assert len(list(Path(pinned["path"]).parent.iterdir())) == 1
     # The references survive candidate generation, rather than disappearing at handoff.
     adapted = write(tmp_path / "adapted.json", result)
     parent = {"commit": "a" * 40, "tree": "b" * 40}
     f = candidates.build(adapted, parent, receipt, "round1", 100, 3, 0.5, 64)
-    assert all(ref(card) in node["trigger"] for node in f["nodes"])
+    assert all(pinned in node["trigger"] for node in f["nodes"])
     card.write_text("changed")
+    assert candidates.build(adapted, parent, receipt, "round1", 100, 3, 0.5, 64) == f
+    Path(pinned["path"]).write_text("tampered")
     with pytest.raises(ValueError, match="stale evidence"):
         candidates.build(adapted, parent, receipt, "round1", 100, 3, 0.5, 64)
 

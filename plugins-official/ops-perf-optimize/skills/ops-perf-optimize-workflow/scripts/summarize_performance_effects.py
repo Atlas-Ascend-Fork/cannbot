@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+from decimal import Decimal
 import json
 import math
 import os
@@ -22,38 +23,157 @@ import tempfile
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from performance_effect_evidence import POLICIES, policy, receipt, verify_proof
+from collections import Counter
+from receipts import receipt
 
-MICRO_CASE_MAX_US = 5.0
-MICRO_CASE_ABS_JITTER_US = 0.25
-SHORT_CASE_MAX_US = 20.0
-SHORT_CASE_ABS_JITTER_US = 0.5
-MEDIUM_CASE_MAX_US = 100.0
-MEDIUM_CASE_REL_JITTER = 0.03
-LONG_CASE_ABS_JITTER_FLOOR_US = 3.0
-LONG_CASE_REL_JITTER = 0.01
+# (exclusive upper bound in microseconds, inclusive slowdown in percent)
+PRESET = ((15, 20), (50, 10), (math.inf, 5))
+CUSTOM = ("max_regression_percent", "case_limits", "requirements")
+
+MEASUREMENT_KEYS = (
+    "samples_per_variant",
+    "statistic",
+    "measurement",
+    "warmup",
+    "cache",
+)
 
 
-def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--baseline", type=Path, required=True)
-    parser.add_argument("--candidate", type=Path, required=True)
-    parser.add_argument("--out-csv", type=Path, required=True)
-    parser.add_argument("--out-json", type=Path, required=True)
-    parser.add_argument("--policy", choices=tuple(POLICIES))
-    parser.add_argument("--manifest", type=Path)
-    parser.add_argument("--evidence", type=Path, action="append", default=[])
-    parser.add_argument(
-        "--same-implementation",
-        type=Path,
-        help="identity evidence for a byte-identical no-op",
+def merge_settings(base, changes):
+    if not isinstance(changes, dict):
+        raise ValueError("performance_standard must be an object")
+    merged = {**base, **changes}
+    if "mode" in changes or "tolerance" in changes:
+        for key in ("tolerance", *CUSTOM):
+            if key not in changes:
+                merged.pop(key, None)
+    if "objective" in changes:
+        target = changes["objective"]
+        if not isinstance(target, dict):
+            raise ValueError("objective must be an object")
+        previous = base.get("objective") or {}
+        if target.get("mode", previous.get("mode")) == previous.get("mode"):
+            merged["objective"] = {**previous, **target}
+    return merged
+
+
+def effective_standard(config, state=None):
+    active = dict(
+        objective=config.get("optimization_objective") or {},
+        samples_per_variant=1,
+        statistic="median",
+        aggregation="geometric_mean",
+        measurement="auto",
+        warmup=None,
+        cache="auto",
+        mode="strict",
     )
-    args = parser.parse_args()
-    if not args.policy and not args.manifest:
-        parser.error(
-            "explicit --policy or --manifest is required; old API defaults to legacy"
-        )
-    return args
+    allowed = set(active) | {"tolerance", *CUSTOM}
+    active = merge_settings(active, config.get("performance_standard", {}))
+    operator = (state or {}).get("operator", {})
+    active = merge_settings(active, operator.get("performance_overrides", {}))
+    unknown = active.keys() - allowed
+    if unknown:
+        raise ValueError(f"unknown performance fields: {sorted(unknown)}")
+    _validate_tolerance(active)
+    _validate_sampling(active)
+    objective = active["objective"]
+    metrics = {
+        "geometric_mean": "geomean_speedup",
+        "arithmetic_mean": "mean_speedup",
+        "minimum": "min_speedup",
+    }
+    if (
+        objective.get("scope") == "aggregate"
+        and objective.get("metric") in metrics.values()
+    ):
+        if "aggregation" not in config.get(
+            "performance_standard", {}
+        ) and "aggregation" not in operator.get("performance_overrides", {}):
+            active["aggregation"] = next(
+                k for k, v in metrics.items() if v == objective["metric"]
+            )
+        metric = metrics.get(active["aggregation"])
+        if metric is None:
+            raise ValueError("unsupported aggregation for performance objective")
+        active["objective"] = {**objective, "metric": metric}
+    return active
+
+
+def _validate_tolerance(active):
+    if active["mode"] == "strict":
+        if "tolerance" in active:
+            raise ValueError("only tolerant mode accepts a tolerance")
+    elif active["mode"] == "tolerant":
+        if active.setdefault("tolerance", "preset") not in ("preset", "custom"):
+            raise ValueError("choose preset or custom tolerance")
+    else:
+        raise ValueError("choose strict or tolerant mode")
+    if active.get("tolerance") == "custom":
+        limits = active.get("case_limits", {})
+        if not isinstance(limits, dict) or not all(i.strip() for i in limits):
+            raise ValueError("case_limits must map case IDs to percentages")
+        if "requirements" in active and not (
+            isinstance(active["requirements"], str) and active["requirements"].strip()
+        ):
+            raise ValueError("custom requirements must be nonempty")
+        if (
+            "max_regression_percent" not in active
+            and not limits
+            and not active.get("requirements")
+        ):
+            raise ValueError("custom tolerance needs limits or requirements")
+        for limit in [active.get("max_regression_percent", 0), *limits.values()]:
+            if type(limit) not in (float, int) or not math.isfinite(limit) or limit < 0:
+                raise ValueError("expected nonnegative finite regression percent")
+    elif set(active).intersection(CUSTOM):
+        raise ValueError("custom limits require tolerant mode and custom tolerance")
+
+
+def _validate_sampling(active):
+    for name, options in {
+        "statistic": ("median", "mean", "min"),
+        "aggregation": ("geometric_mean", "arithmetic_mean", "minimum"),
+        "measurement": ("auto", "kernel_timing", "invocation_timing"),
+        "cache": ("auto", "clear_l2", "preserve"),
+    }.items():
+        if active[name] not in options:
+            raise ValueError(f"invalid {name}: expected one of {options}")
+    count, warmup = active["samples_per_variant"], active["warmup"]
+    if type(count) is not int or count <= 0:
+        raise ValueError("samples_per_variant must be a positive integer")
+    if warmup is not None and (type(warmup) is not int or warmup < 0):
+        raise ValueError("warmup must be a nonnegative integer")
+
+
+def uses_original_baseline(manifest):
+    return manifest["configuration"].get("tuning_mode", "standard") == "standard"
+
+
+def standard_for_manifest(manifest_path, state=None):
+    manifest_path = Path(manifest_path)
+    config = json.loads(manifest_path.read_bytes())["configuration"]
+    path = manifest_path.with_name("workflow-state.json")
+    if state is None and path.is_file():
+        state = json.loads(path.read_bytes())
+    if (
+        state is not None
+        and state.get("manifest", {}).get("sha256") != receipt(manifest_path)["sha256"]
+    ):
+        raise ValueError("workflow state manifest SHA mismatch")
+    return effective_standard(config, state)
+
+
+def measurement_settings(standard):
+    return {key: standard[key] for key in MEASUREMENT_KEYS}
+
+
+def compatible_measurement(summary, standard):
+    return measurement_settings(summary["standard"]) == measurement_settings(standard)
+
+
+def score(summary):
+    return summary["aggregate_speedup"]
 
 
 def load_performance(path: Path) -> tuple[list[str], dict[str, float]]:
@@ -87,320 +207,168 @@ def load_performance(path: Path) -> tuple[list[str], dict[str, float]]:
     return order, values
 
 
-def classify_case(
-    case_id: str, baseline_us: float, candidate_us: float, *, median=False
-) -> dict:
-    delta_us = candidate_us - baseline_us
-    delta_ratio = delta_us / baseline_us
-    speedup = baseline_us / candidate_us
-    if median:
-        threshold_mode, threshold_us = "none", 0.0
-    elif baseline_us <= MICRO_CASE_MAX_US:
-        threshold_mode = "micro_absolute_us"
-        threshold_us = MICRO_CASE_ABS_JITTER_US
-    elif baseline_us <= SHORT_CASE_MAX_US:
-        threshold_mode = "short_absolute_us"
-        threshold_us = SHORT_CASE_ABS_JITTER_US
-    elif baseline_us <= MEDIUM_CASE_MAX_US:
-        threshold_mode = "medium_relative_percent"
-        threshold_us = baseline_us * MEDIUM_CASE_REL_JITTER
-    else:
-        threshold_mode = "long_max_absolute_or_relative"
-        threshold_us = max(
-            LONG_CASE_ABS_JITTER_FLOOR_US,
-            baseline_us * LONG_CASE_REL_JITTER,
-        )
-    if abs(delta_us) <= threshold_us:
-        classification = "unchanged" if median else "jitter_no_effect"
-    elif delta_us < 0:
-        classification = "effective_improvement"
-    else:
-        classification = "effective_regression"
-
-    return {
-        "case_id": case_id,
-        "baseline_total_us": baseline_us,
-        "candidate_total_us": candidate_us,
-        "delta_us": delta_us,
-        "delta_percent": delta_ratio * 100.0,
-        "speedup": speedup,
-        "threshold_mode": threshold_mode,
-        "threshold_value": threshold_us,
-        "threshold_unit": "us",
-        "threshold_percent": threshold_us / baseline_us * 100.0,
-        "classification": classification,
-        "effective": classification != "jitter_no_effect",
-    }
-
-
-def _jitter_policy() -> dict:
-    return {
-        "micro_case": {
-            "condition": "baseline_total_us <= 5",
-            "absolute_jitter_us_inclusive": MICRO_CASE_ABS_JITTER_US,
-        },
-        "short_case": {
-            "condition": "5 < baseline_total_us <= 20",
-            "absolute_jitter_us_inclusive": SHORT_CASE_ABS_JITTER_US,
-        },
-        "medium_case": {
-            "condition": "20 < baseline_total_us <= 100",
-            "relative_jitter_percent_inclusive": MEDIUM_CASE_REL_JITTER * 100.0,
-        },
-        "long_case": {
-            "condition": "baseline_total_us > 100",
-            "absolute_jitter_floor_us": LONG_CASE_ABS_JITTER_FLOOR_US,
-            "relative_jitter_percent_inclusive": LONG_CASE_REL_JITTER * 100.0,
-            "combination": "max(absolute_jitter_floor_us, relative_jitter)",
-        },
-    }
-
-
-def _effective_geomean(effective: list[dict]) -> float | None:
-    if not effective:
-        return None
-    return math.exp(
-        sum(math.log(case["speedup"]) for case in effective) / len(effective)
-    )
-
-
-def _case_counts(cases: list[dict], effective: list[dict]) -> dict:
-    return {
-        "total_case_count": len(cases),
-        "jitter_case_count": sum(
-            case["classification"] == "jitter_no_effect" for case in cases
-        ),
-        "effective_case_count": len(effective),
-        "effective_improvement_count": sum(
-            case["classification"] == "effective_improvement" for case in cases
-        ),
-        "effective_regression_count": sum(
-            case["classification"] == "effective_regression" for case in cases
-        ),
-    }
-
-
-def _verify_summary_inputs(baseline_path, candidate_path):
-    baseline_order, baseline = load_performance(baseline_path)
-    candidate_order, candidate = load_performance(candidate_path)
-    if set(baseline) != set(candidate):
-        missing = sorted(set(baseline) - set(candidate))
-        extra = sorted(set(candidate) - set(baseline))
-        raise ValueError(f"case set mismatch: missing={missing}, extra={extra}")
-    if candidate_order != baseline_order:
-        raise ValueError("candidate case order differs from baseline case order")
-    return baseline_order, baseline, candidate
-
-
-def _collect_proofs(evidence_paths, baseline_path, candidate_path, baseline):
-    proofs = {}
-    for evidence_path in evidence_paths:
-        proof = verify_proof(evidence_path, baseline_path, candidate_path)
-        identifier = proof["case_id"]
-        if identifier in proofs or identifier not in baseline:
-            raise ValueError("duplicate or wrong-case paired proof")
-        proofs[identifier] = proof
-    return proofs
-
-
-def _apply_noop(
-    same_implementation, baseline_path, candidate_path, proofs, dependencies
-):
-    if not same_implementation:
-        return None
-    from performance_effect_evidence import verify_noop
-
-    noop = verify_noop(same_implementation, baseline_path, candidate_path)
-    if set(proofs) & set(noop["case_ids"]):
-        raise ValueError("paired proof and same-implementation cases overlap")
-    for item in noop["dependencies"] + [receipt(same_implementation)]:
-        dependencies[item["path"]] = item
-    return noop
-
-
-def _apply_case_proof(case, proofs, evidence_paths):
-    statistics = proofs[case["case_id"]]["statistics"]
-    low, high = statistics.get("paired_ci_us", statistics.get("ci_us"))
-    case["classification"] = (
-        "effective_improvement"
-        if high < 0
-        else "effective_regression"
-        if low > 0
-        else "inconclusive"
-    )
-    proof_kind = proofs[case["case_id"]].get("kind")
-
-    sys.path.insert(
-        0, str(Path(__file__).resolve().parents[2] / "ops-profiling-report/scripts")
-    )
-    from report_contract import supports_comparison
-
-    independent = proof_kind in (
-        "canonical10_independent",
-        "msprof_op10_independent_v1",
-    ) or supports_comparison(proof_kind)
-    prefix = proof_kind if independent else "paired"
-    case["classification_basis"] = prefix + (
-        "_confidence"
-        if case["classification"] != "inconclusive"
-        else "_interval_crosses_zero"
-    )
-    case["target_soc"] = proofs[case["case_id"]]["target_soc"]
-    case["source_identities"] = proofs[case["case_id"]]["source_identities"]
-    case["statistical_evidence"] = statistics
-    case["proof_path"] = str(
-        Path(evidence_paths[list(proofs).index(case["case_id"])]).resolve()
-    )
-
-
-def _classify_confidence_cases(cases, proofs, evidence_paths, noop):
-    for case in cases:
-        screening = case["classification"]
-        case["screening_signal"] = screening
-        case["classification"] = "inconclusive"
-        case["classification_basis"] = (
-            "needs_confirmation"
-            if screening == "jitter_no_effect"
-            else "screening_only_needs_confirmation"
-        )
-        if case["case_id"] in proofs:
-            _apply_case_proof(case, proofs, evidence_paths)
-        elif noop and case["case_id"] in noop["case_ids"]:
-            case["target_socs"] = noop["target_socs"]
-            case["classification"] = "same_implementation"
-            case["classification_basis"] = "byte_identical_source_build_runtime"
-        case["effective"] = case["classification"] in (
-            "effective_improvement",
-            "effective_regression",
-        )
-
-
-def _confidence_extension(
-    selected_policy, cases, evidence_paths, same_implementation, dependencies
-):
-    return {
-        "schema_version": 3,
-        "policy_id": selected_policy["id"],
-        "policy_version": selected_policy["version"],
-        "classification_basis": "verified_paired_confidence_or_same_implementation",
-        "inconclusive_case_count": sum(
-            c["classification"] == "inconclusive" for c in cases
-        ),
-        "same_implementation_case_count": sum(
-            c["classification"] == "same_implementation" for c in cases
-        ),
-        "evidence_paths": [str(Path(p).resolve()) for p in evidence_paths],
-        "same_implementation_path": str(Path(same_implementation).resolve())
-        if same_implementation
-        else None,
-        "dependencies": sorted(dependencies.values(), key=lambda d: d["path"]),
-    }
-
-
-def summarize(
-    baseline_path: Path,
-    candidate_path: Path,
-    *,
-    policy_id="legacy_jitter_v1",
-    evidence_paths=None,
-    same_implementation=None,
-) -> dict:
-    selected_policy = policy(policy_id)
-    evidence_paths = evidence_paths or []
-    if selected_policy["id"] != "confidence_effect_v1" and (
-        evidence_paths or same_implementation
-    ):
-        raise ValueError("only confidence policy can consume confidence proofs")
-    baseline_order, baseline, candidate = _verify_summary_inputs(
-        baseline_path, candidate_path
-    )
-    median = selected_policy["id"] == "median_v1"
-    cases = [
-        classify_case(case_id, baseline[case_id], candidate[case_id], median=median)
-        for case_id in baseline_order
-    ]
-    proofs, dependencies = {}, {}
-    noop = None
-    if selected_policy["id"] == "confidence_effect_v1":
-        proofs = _collect_proofs(
-            evidence_paths, baseline_path, candidate_path, baseline
-        )
-        for evidence_path in evidence_paths:
-            item = receipt(evidence_path)
-            dependencies[item["path"]] = item
-            for item in proofs[_proof_by_path(evidence_path, proofs, evidence_paths)][
-                "dependencies"
-            ]:
-                dependencies[item["path"]] = item
-        noop = _apply_noop(
-            same_implementation, baseline_path, candidate_path, proofs, dependencies
-        )
-        _classify_confidence_cases(cases, proofs, evidence_paths, noop)
-    effective = [case for case in cases if case["effective"]]
-    result = {
-        "schema_version": 2,
-        "policy": _jitter_policy(),
-        "baseline_path": str(baseline_path.resolve()),
-        "candidate_path": str(candidate_path.resolve()),
-        **_case_counts(cases, effective),
-        "effective_geomean_speedup": _effective_geomean(effective),
-        "cases": cases,
-    }
-    if selected_policy["id"] == "confidence_effect_v1":
-        result.update(
-            _confidence_extension(
-                selected_policy,
-                cases,
-                evidence_paths,
-                same_implementation,
-                dependencies,
+def classify_case(case_id, baseline_us, candidate_us, *, standard, review=None):
+    base, current = Decimal(str(baseline_us)), Decimal(str(candidate_us))
+    limit = 0
+    if standard.get("mode", "strict") == "tolerant":
+        if standard.get("tolerance", "preset") == "preset":
+            limit = next(percent for end, percent in PRESET if base < end)
+        else:
+            # A free-form contract can replace all numeric caps. If only
+            # some IDs have exceptions, the rest remain protected.
+            default = None if standard.get("requirements") else 0
+            limit = standard.get("case_limits", {}).get(
+                case_id, standard.get("max_regression_percent", default)
             )
-        )
-    elif median:
-        result.update(
-            schema_version=3,
-            policy_id="median_v1",
-            policy_version=1,
-            policy={"aggregation": "all_case_median_speedups", "jitter_filter": False},
-            classification_basis="measured_medians",
-        )
-    return result
+    allowed = None if limit is None else base * Decimal(str(limit)) / 100
+    status = _verdict(review, ("noise", "confirmed", "pending"))
+    if status == "noise":
+        label = "noise"
+    elif status == "pending":
+        label = "pending"
+    elif current < base:
+        label = "improvement"
+    elif current == base:
+        label = "unchanged"
+    elif allowed is None:
+        label = "custom"
+    elif current <= base + allowed:
+        label = "within_tolerance"
+    else:
+        label = "regression" if status == "confirmed" else "pending"
+    return dict(
+        case_id=case_id,
+        baseline_total_us=baseline_us,
+        candidate_total_us=candidate_us,
+        speedup=baseline_us / candidate_us,
+        delta_us=float(current - base),
+        delta_percent=float((current - base) * 100 / base),
+        threshold_percent=limit,
+        threshold_value=None if allowed is None else float(allowed),
+        classification=label,
+        reason=(review or {}).get("reason", ""),
+    )
 
 
-def _proof_by_path(evidence_path, proofs, evidence_paths):
-    index = evidence_paths.index(evidence_path)
-    return list(proofs)[index]
+def _verdict(item, choices):
+    if item is None:
+        return None
+    reason = item.get("reason") if isinstance(item, dict) else None
+    if (
+        not isinstance(reason, str)
+        or not reason.strip()
+        or item.get("status") not in choices
+    ):
+        raise ValueError(f"review needs status in {choices} and a reason")
+    return item["status"]
+
+
+def decision(verdicts):
+    if "fail" in verdicts:
+        return "fail"
+    return "confirmation_required" if "confirmation_required" in verdicts else "pass"
+
+
+def evaluate(summary, standard):
+    """Apply the live limits to the original measurements, including noise."""
+    review = summary.get("review", {})
+    if not isinstance(review, dict) or review.keys() - {"cases", "custom", "overall"}:
+        raise ValueError("review expects cases, custom or overall")
+    notes = review.get("cases", {})
+    if not isinstance(notes, dict) or notes.keys() - {
+        row["case_id"] for row in summary["cases"]
+    }:
+        raise ValueError("review contains unknown cases")
+    cases = [
+        classify_case(
+            row["case_id"],
+            row["baseline_total_us"],
+            row["candidate_total_us"],
+            standard=standard,
+            review=notes.get(row["case_id"]),
+        )
+        for row in summary["cases"]
+    ]
+    ratios = [row["speedup"] for row in cases]
+    aggregate = {
+        "geometric_mean": lambda a: math.exp(math.fsum(map(math.log, a)) / len(a)),
+        "arithmetic_mean": lambda a: math.fsum(a) / len(a),
+        "minimum": min,
+    }
+    reduce_ratios = aggregate.get(standard["aggregation"])
+    if reduce_ratios is None:
+        raise ValueError("unsupported performance aggregation")
+    value = reduce_ratios(ratios)
+    counts = Counter(row["classification"] for row in cases)
+    checks = []
+    if counts["regression"]:
+        checks.append("fail")
+    if counts["pending"]:
+        checks.append("confirmation_required")
+    # An opinion on a replaced custom contract cannot certify its successor.
+    original = summary.get("standard", standard)
+    for name in ("overall", "custom"):
+        if name == "custom" and not standard.get("requirements"):
+            continue
+        result = _verdict(review.get(name), ("pass", "fail", "pending"))
+        if name == "custom" and any(original.get(k) != standard.get(k) for k in CUSTOM):
+            result = None
+        if result == "fail":
+            checks.append("fail")
+        if result == "pending" or (name == "custom" and not result):
+            checks.append("confirmation_required")
+    verdict = decision(checks)
+    return {
+        **summary,
+        "standard": standard,
+        "cases": cases,
+        "total_case_count": len(cases),
+        "counts": dict(counts),
+        "aggregate_speedup": value,
+        "decision": verdict,
+        "improved": verdict == "pass" and value > 1 and counts["improvement"] > 0,
+    }
+
+
+def summarize(baseline_path, candidate_path, *, standard=None, review_path=None):
+    order, baseline = load_performance(baseline_path)
+    _, candidate = load_performance(candidate_path)
+    if baseline.keys() != candidate.keys():
+        raise ValueError(
+            f"case set mismatch: {sorted(baseline.keys() ^ candidate.keys())}"
+        )
+    summary = dict(
+        baseline_path=str(baseline_path.resolve()),
+        candidate_path=str(candidate_path.resolve()),
+        cases=[
+            dict(
+                case_id=i,
+                baseline_total_us=baseline[i],
+                candidate_total_us=candidate[i],
+            )
+            for i in order
+        ],
+    )
+    if review_path:
+        summary["review_path"] = str(Path(review_path).resolve())
+        summary["review"] = json.loads(Path(review_path).read_text())
+        summary["review_receipt"] = receipt(review_path)
+    return evaluate(
+        summary, effective_standard({"performance_standard": standard or {}})
+    )
 
 
 def recompute_summary(summary):
-    if summary.get("schema_version") == 2:
-        return summarize(
-            Path(summary["baseline_path"]), Path(summary["candidate_path"])
-        )
-    if summary.get("schema_version") != 3:
-        raise ValueError("unknown performance effect summary schema")
-    selected = policy(
-        {"id": summary.get("policy_id"), "version": summary.get("policy_version")}
-    )
-    if selected["id"] not in ("median_v1", "confidence_effect_v1"):
-        raise ValueError("summary schema/policy mismatch")
     return summarize(
         Path(summary["baseline_path"]),
         Path(summary["candidate_path"]),
-        policy_id=selected,
-        evidence_paths=summary.get("evidence_paths", []),
-        same_implementation=summary.get("same_implementation_path"),
+        standard=summary["standard"],
+        review_path=summary.get("review_path"),
     )
 
 
 def summary_dependency_paths(summary):
-    return [item["path"] for item in summary.get("dependencies", [])]
-
-
-def requires_routing(summary):
-    if summary.get("policy_id") == "median_v1":
-        return summary["effective_geomean_speedup"] < 1.0
-    return summary.get("effective_regression_count", 0) > 0
+    return [summary["review_path"]] if "review_path" in summary else []
 
 
 def atomic_write_text(path: Path, content: str) -> None:
@@ -421,77 +389,32 @@ def atomic_write_text(path: Path, content: str) -> None:
 def render_csv(cases: list[dict]) -> str:
     from io import StringIO
 
-    columns = [
-        "case_id",
-        "baseline_total_us",
-        "candidate_total_us",
-        "delta_us",
-        "delta_percent",
-        "speedup",
-        "threshold_mode",
-        "threshold_value",
-        "threshold_unit",
-        "threshold_percent",
-        "classification",
-        "effective",
-    ]
-    if any("classification_basis" in case for case in cases):
-        columns += [
-            "classification_basis",
-            "screening_signal",
-            "paired_estimate_us",
-            "paired_ci_us",
-            "independent_estimate_us",
-            "independent_ci_us",
-            "method_id",
-        ]
     output = StringIO(newline="")
-    writer = csv.DictWriter(output, fieldnames=columns, lineterminator="\n")
+    writer = csv.DictWriter(output, fieldnames=list(cases[0]), lineterminator="\n")
     writer.writeheader()
-    for case in cases:
-        row = {column: case.get(column, "") for column in columns}
-        if "classification_basis" in case:
-            stats = case.get("statistical_evidence", {})
-            row.update(
-                {
-                    "paired_estimate_us": stats.get("paired_estimate_us", ""),
-                    "paired_ci_us": json.dumps(stats["paired_ci_us"])
-                    if "paired_ci_us" in stats
-                    else "",
-                    "independent_estimate_us": stats.get("estimate_us", ""),
-                    "independent_ci_us": json.dumps(stats["ci_us"])
-                    if "ci_us" in stats
-                    else "",
-                    "method_id": stats.get("method", {}).get("id", ""),
-                }
-            )
-        writer.writerow(row)
+    writer.writerows(cases)
     return output.getvalue()
 
 
-def main() -> int:
-    args = parse_args()
-    frozen = None
-    if args.manifest:
-        manifest = json.loads(args.manifest.read_text())
-        frozen = policy(manifest["configuration"].get("performance_effect_policy"))
-    selected = policy(args.policy) if args.policy else frozen
-    if frozen and selected != frozen:
-        raise ValueError("CLI policy differs from frozen manifest")
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("manifest", "baseline", "candidate", "out-csv", "out-json"):
+        parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument(
+        "--review", type=Path, help="case and aggregate assessments (JSON)"
+    )
+    args = parser.parse_args()
     summary = summarize(
         args.baseline,
         args.candidate,
-        policy_id=selected,
-        evidence_paths=args.evidence,
-        same_implementation=args.same_implementation,
+        standard=standard_for_manifest(args.manifest),
+        review_path=args.review,
     )
     atomic_write_text(args.out_csv, render_csv(summary["cases"]))
     atomic_write_text(
-        args.out_json,
-        json.dumps(summary, ensure_ascii=False, indent=2) + "\n",
+        args.out_json, json.dumps(summary, ensure_ascii=False, indent=2) + "\n"
     )
-    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

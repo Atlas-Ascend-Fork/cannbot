@@ -17,7 +17,6 @@ This is an edit-boundary check, not a C++ control-flow or SoC reachability proof
 from __future__ import annotations
 
 import argparse
-import difflib
 import hashlib
 import json
 import os
@@ -156,7 +155,7 @@ def _validate_additions(before: dict, additions: dict) -> None:
 def _covered(allowed: list, tag: str, i1: int, i2: int) -> bool:
     if tag == "insert":
         return any(e["start"] - 1 <= i1 <= e["end"] for e in allowed)
-    # SequenceMatcher can join edits in separately authorized adjacent ranges.
+    # One hunk may join edits in separately authorized adjacent ranges.
     # Check their exact union; an unauthorized gap must still reject the edit.
     cursor = i1 + 1
     for entry in sorted(allowed, key=lambda e: e["start"]):
@@ -170,92 +169,8 @@ def _covered(allowed: list, tag: str, i1: int, i2: int) -> bool:
     return False
 
 
-def _collect_failures(
-    before_files: dict, after_files: dict, before: dict, ranges: dict, additions: dict
-) -> tuple[list[str], list[str]]:
-    failures, changes = [], []
-    for relative in sorted(set(before_files) | set(after_files)):
-        old = before_files[relative].read_bytes() if relative in before_files else None
-        new = after_files[relative].read_bytes() if relative in after_files else None
-        if old == new:
-            continue
-        changes.append(relative)
-        if old is None:
-            if relative not in additions:
-                failures.append(f"undeclared new source/build file: {relative}")
-            continue
-        if new is None:
-            failures.append(f"baseline source/build file deleted: {relative}")
-            continue
-        matcher = difflib.SequenceMatcher(
-            a=old.splitlines(keepends=True),
-            b=new.splitlines(keepends=True),
-            autojunk=False,
-        )
-        for tag, i1, i2, _j1, _j2 in matcher.get_opcodes():
-            if tag == "equal":
-                continue
-            if not _covered(ranges.get(relative, []), tag, i1, i2):
-                failures.append(
-                    f"edit outside frozen scope: {relative}:{i1 + 1}-{max(i1 + 1, i2)}"
-                )
-    for relative in additions:
-        if relative not in after_files:
-            failures.append(f"declared new source/build file missing: {relative}")
-    return failures, changes
-
-
-def validate_source_isolation(
-    scope: dict,
-    baseline: Path,
-    candidate: Path,
-    target_socs: list[str],
-) -> dict:
-    if scope.get("schema_version") != 1:
-        raise ValueError("source isolation schema_version must be 1")
-    if not target_socs or scope.get("target_socs") != target_socs:
-        raise ValueError("source isolation target_socs must exactly match RUN_MANIFEST")
-    baseline = baseline.resolve()
-    candidate = candidate.resolve()
-    if (
-        baseline == candidate
-        or baseline in candidate.parents
-        or candidate in baseline.parents
-    ):
-        raise ValueError("baseline and candidate must be separate source trees")
-    before_files, after_files = source_files(baseline), source_files(candidate)
-    before = snapshot(baseline)
-    if not before or scope.get("baseline_files") != before:
-        raise ValueError(
-            "source isolation baseline_files must match the complete source snapshot"
-        )
-    ranges, additions = scope.get("editable_ranges"), scope.get("new_files")
-    if not isinstance(ranges, dict) or not isinstance(additions, dict):
-        raise ValueError("editable_ranges and new_files must be objects")
-    line_counts = {
-        relative: len(path.read_bytes().splitlines(keepends=True))
-        for relative, path in before_files.items()
-    }
-    _validate_ranges(before, line_counts, ranges)
-    _validate_additions(before, additions)
-    failures, changes = _collect_failures(
-        before_files, after_files, before, ranges, additions
-    )
-    return {
-        "schema_version": 1,
-        "decision": "fail" if failures else "pass",
-        "target_socs": target_socs,
-        "scope_content_sha256": hashlib.sha256(
-            json.dumps(scope, sort_keys=True, ensure_ascii=False).encode()
-        ).hexdigest(),
-        "changed_files": changes,
-        "failures": failures,
-        "limitations": "Checks frozen edit boundaries; route semantics require source review and runtime evidence.",
-    }
-
-
 def snapshot_from_git(repo: Path, rev: str) -> dict[str, str]:
-    """Git-mode snapshot with the same shape as the directory snapshot."""
+    """Fingerprint source and build inputs at the requested commit."""
     return tree_snapshot(
         GitTree(repo, rev),
         CODE_SUFFIXES,
@@ -269,21 +184,16 @@ def validate_source_isolation_git(
     scope: dict,
     repo: Path,
     baseline_rev: str,
-    candidate_rev: str,
+    candidate_rev: str | None,
     target_socs: list[str],
 ) -> dict:
-    """Git-native variant of validate_source_isolation over scope schema v2.
-
-    The frozen identity is the baseline commit instead of a baseline_files
-    snapshot; editable_ranges and new_files keep the schema v1 semantics.
-    """
+    """Check the frozen scope against the baseline and optional candidate commit."""
     if scope.get("schema_version") != 2:
         raise ValueError("source isolation git schema_version must be 2")
     if not target_socs or scope.get("target_socs") != target_socs:
         raise ValueError("source isolation target_socs must exactly match RUN_MANIFEST")
     repo = repo.resolve()
     baseline = GitTree(repo, baseline_rev)
-    candidate = GitTree(repo, candidate_rev)
     if scope.get("baseline_commit") != baseline.commit:
         raise ValueError(
             "source isolation baseline_commit must match the resolved baseline revision"
@@ -297,10 +207,7 @@ def validate_source_isolation_git(
     before = source_filtered(
         baseline.entries(IGNORED_DIRS), CODE_SUFFIXES, BUILD_NAMES, CONFIG_DIRS
     )
-    after = source_filtered(
-        candidate.entries(IGNORED_DIRS), CODE_SUFFIXES, BUILD_NAMES, CONFIG_DIRS
-    )
-    for relative, kind in {**before, **after}.items():
+    for relative, kind in before.items():
         if kind == "gitlink":
             continue
         if kind != "file":
@@ -319,6 +226,20 @@ def validate_source_isolation_git(
     _validate_ranges(before, line_counts, ranges)
     _validate_additions(before, additions)
 
+    if candidate_rev is None:
+        return {
+            "schema_version": 2,
+            "decision": "scope_valid",
+            "baseline_commit": baseline.commit,
+        }
+
+    candidate = GitTree(repo, candidate_rev)
+    after = source_filtered(
+        candidate.entries(IGNORED_DIRS), CODE_SUFFIXES, BUILD_NAMES, CONFIG_DIRS
+    )
+    for relative, kind in after.items():
+        if kind not in ("file", "gitlink"):
+            raise ValueError(f"source symlink/hardlink is not isolated: {relative}")
     changed = git_diff_name_status(repo, baseline.commit, candidate.commit)
     failures: list[str] = []
     changes: list[str] = []
@@ -378,11 +299,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "action",
-        choices=["snapshot", "snapshot-git", "validate-git"],
-        help="snapshot: directory snapshot; snapshot-git: git revision snapshot; "
-        "validate-git: gate a candidate revision against a frozen v2 scope",
+        choices=["snapshot-git", "check-scope", "validate-git"],
+        help="snapshot-git: git revision snapshot; "
+        "check-scope: check declarations before implementation; validate-git: check a candidate",
     )
-    parser.add_argument("--baseline", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--git-repo", type=Path)
     parser.add_argument("--rev")
@@ -391,25 +311,6 @@ def main() -> int:
     parser.add_argument("--scope", type=Path)
     parser.add_argument("--target-soc", action="append", default=None)
     args = parser.parse_args()
-    # Store this artifact outside the source tree; otherwise JSON becomes a build input.
-    if args.action == "snapshot":
-        root, out = args.baseline, args.out
-        if root is None or out is None:
-            parser.error("snapshot requires --baseline and --out")
-        root, out = root.resolve(), out.resolve()
-        if root == out or root in out.parents:
-            parser.error("snapshot output must be outside the source tree")
-        try:
-            value = snapshot(root)
-        except (OSError, ValueError) as error:
-            parser.error(str(error))
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(
-            json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
-        )
-        emit(f"snapshotted {len(value)} source/build inputs: {out}")
-        return 0
     if args.action == "snapshot-git":
         repo, out = args.git_repo, args.out
         if repo is None or args.rev is None or out is None:
@@ -430,20 +331,14 @@ def main() -> int:
         )
         emit(f"snapshotted {len(value)} source/build inputs: {out}")
         return 0
-    # validate-git
-    if (
-        args.git_repo is None
-        or not args.baseline_rev
-        or not args.candidate_rev
-        or args.scope is None
-    ):
+    if not all((args.git_repo, args.baseline_rev, args.scope, args.target_soc)):
         parser.error(
-            "validate-git requires --git-repo, --baseline-rev, --candidate-rev and --scope"
+            f"{args.action} requires --git-repo, --baseline-rev, --scope and --target-soc"
         )
-    if not args.target_soc:
-        parser.error("validate-git requires at least one --target-soc")
-    if args.out is None:
-        parser.error("validate-git requires --out")
+    if args.action == "validate-git" and not (args.candidate_rev and args.out):
+        parser.error("validate-git requires --candidate-rev and --out")
+    if args.action == "check-scope" and args.candidate_rev:
+        parser.error("use validate-git to check a candidate")
     try:
         scope = json.loads(args.scope.read_text(encoding="utf-8"))
         report = validate_source_isolation_git(
@@ -456,9 +351,10 @@ def main() -> int:
     except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
         emit(json.dumps({"status": "error", "error": str(error)}, ensure_ascii=False))
         return 2
-    atomic_json(args.out.resolve(), report)
+    if args.out:
+        atomic_json(args.out.resolve(), report)
     emit(json.dumps(report, ensure_ascii=False, sort_keys=True))
-    return 0 if report["decision"] == "pass" else 1
+    return 0 if report["decision"] in ("pass", "scope_valid") else 1
 
 
 if __name__ == "__main__":

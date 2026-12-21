@@ -1,6 +1,6 @@
-# 后处理与退化回路由
+# 后处理与退化处置
 
-后处理是独立的通用 subagent 实例，读取文件交接：冻结目标/集合、workspace-manifest（仓库/基线 commit/worktree 身份）、兼容矩阵、最终保留 commit（final 标签）与 source-isolation gate、完整精度/性能证据。AscendC 输入按 [merge-protocol.md](merge-protocol.md) 合并交付，DSL 输入按本 Skill 的 DSL 步骤与 [dsl-integration.md](dsl-integration.md) 执行合并交付（final 标签合并回原工程，fast-forward 等价/并发变更分路与 AscendC 同构）；两种输入均保持原入口，已有独立 demo 也按同样方式合入原目录。
+读取 `manifest.inputs.workspace` 登记的工作区和 final_tag，并核对最终提交、冻结范围、精度与性能证据。worktree 按[合并协议](merge-protocol.md)回写。copy 和 isolated 在已登记副本验证，交付副本及相对基线的补丁。DSL 另见 [DSL 集成](dsl-integration.md)。
 
 ## 集成与芯片族保护
 
@@ -16,12 +16,12 @@
 
 ## 两套全集、两侧原工程身份
 
-两套全集的检查范围按合并条件分路（判定与证据见 [merge-protocol.md](merge-protocol.md)）：条件①（fast-forward 等价，树哈希一致 + 重建产物 SHA 一致 + 按冻结回归验收子集的回归验证全 PASS）时原工程身份 == 验收身份，两套全集性能**免重测**，以 `merge-equivalence.json` 与证据复用清单登记（引用 final 标签 commit 的最终验收证据）；条件②（并发变更）时按下文全量执行。
+按[合并协议](merge-protocol.md)判定。快速路径复用 final 标签对应的两套全集数据，在 `merge-equivalence.json` 记录来源。其余情况按下文全量执行。
 
 1. 条件②下：以合并前目标分支 HEAD 构建原工程基线，合并后的原工程构建另一份产物；沿原调用入口运行，核验真实加载的二进制。两侧保持同一 SoC、设备/频率、CANN、用例、seed、golden、计时边界及缓存/采集协议。
-2. 功能全集和性能全集都检查精度，并分别采集每个**可运行且会启动目标 kernel**的 case 的性能。目录形式功能库存按已冻结 manifest 枚举；保留所有原 ID 与输入映射，不替换或删 case。冻结库存中 `is_enabled=false` 且有 `expected_error` 的行必须在集成前后分别验证指定错误子串，记录 `PASS`、实际错误摘录与原始身份；这类行不产生目标 kernel 耗时，不得填入伪造的正 `total_us`。若诊断表明目标 kernel 实际启动，须调查该行而非直接豁免。两集合有相同 ID 时仅在完整输入/seed/语义也相同时复用同一结果；同名不同输入分别验证。
-3. 精度沿冻结的原比较器或适用 TTK 入口；通过后使用 `--dry-run` 或等价 runner，由 `ops-profiling-report` 采集性能，MC² 的边界按 `ascendc-mc2-best-practice` 核对。一份相同源码/二进制/入口/集合/环境/协议证据只采一次；demo 与原工程身份不同必须实测，不能援引“不重复采集”跳过集成检查。
-4. 对本次任务的目标 SoC，用 `$WORKFLOW_SCRIPTS/validate_postprocess_performance.py` 检查两个集合的完整覆盖与逐 case 回退（条件①用等价证据复核，条件②复测）；功能全集中的可运行行以旧/新耗时和源 CSV SHA 检查数值退化，预期报错行以集成前后错误结果文件检查冻结子串与 ID 覆盖。含预期报错行时必须传入下方两个 `--*-functional-errors` 参数；不得为了让数值门禁通过而删行、改冻结库存或伪造耗时。退化按[后处理阈值](../../ops-perf-acceptance-criteria/references/performance-jitter-policy.md#后处理验收)逐例判定。性能数值门禁不替代采集身份、源码安全和真实路由审阅。
+2. 功能全集和性能全集都检查精度，并覆盖每个**可运行且会启动目标 kernel**的 case 的性能。目录形式功能库存按已冻结 manifest 枚举；保留所有原 ID 与输入映射，不替换或删 case。冻结库存中 `is_enabled=false` 且有 `expected_error` 的行必须在集成前后分别验证指定错误子串，记录 `PASS`、实际错误摘录与原始身份；这类行不产生目标 kernel 耗时，不得填入伪造的正 `total_us`。若诊断表明目标 kernel 实际启动，须调查该行而非直接豁免。两集合有相同 ID 时仅在完整输入/seed/语义也相同时复用同一结果；同名不同输入分别验证。
+3. 精度沿冻结的原比较器或适用 TTK 入口；通过后使用 `--dry-run` 或等价 runner，由 `ops-profiling-report` 采集性能，MC² 的边界按 `ascendc-mc2-best-practice` 核对。demo 与原工程身份不同时，按[统一采集协议](../../ops-perf-acceptance-criteria/references/performance-collection.md)实测变化的实现。
+4. 逐 SoC 检查两份全集。按[性能判定](../../ops-perf-acceptance-criteria/references/performance-jitter-policy.md)复用同一对照的复核记录。可选 `--performance-review` 和 `--functional-review`，计时文件共用时默认共用前者。
 
 ```bash
 python3 "$WORKFLOW_SCRIPTS/validate_postprocess_performance.py" \
@@ -37,7 +37,9 @@ python3 "$WORKFLOW_SCRIPTS/validate_postprocess_performance.py" \
 
 仅当冻结功能全集含预期报错行时传入两个错误结果参数；结果文件格式为 `{"results":[{"case_id":"...","status":"PASS","expected_substring":"...","error_excerpt":"..."}]}`，并精确覆盖这些行。没有预期报错行时省略两参数，原数值门禁口径不变。脚本输出在功能集合中分别记录可计时行的数值摘要和预期报错行的前后语义证据；后者不参与加速比或抖动统计。
 
-功能/性能计时 CSV 的列约定为 `case_id,total_us`（泛化模式功能/性能合一）；非计时行不伪造正 `total_us`，host_only 行另见 `dsl-integration.md`。`validate_postprocess_performance.py` 的完整参数集：必选 `--manifest/--target-soc/--baseline-functional/--candidate-functional/--baseline-performance/--candidate-performance/--out`；可选 `--baseline-functional-errors/--candidate-functional-errors`（预期报错行的前后错误结果）、`--baseline-functional-host-checks/--candidate-functional-host-checks`（host_only 行语义证据）、`--baseline-functional-baseline-failures/--candidate-functional-baseline-failures`（原实现无法执行行的已知基线失败语义证据，注意参数名为双段 `functional-baseline-failures`，不存在 `--baseline-functional-failures` 这一形式）、schema2 gate 的 `--functional-effect-evidence/--performance-effect-evidence`（逐 case proof）与 `--functional-same-implementation/--performance-same-implementation`（同源码/构建/加载 no-op）。
+两套全集的计时对象与条件相同，可省略两个 `--*-functional` 计时文件参数，复用性能对照。已知边界仍单列。计时 CSV 只写实际执行的 `case_id,total_us`。完整参数见 `validate_postprocess_performance.py --help`，host_only 见 [DSL 集成](dsl-integration.md)。
+
+原版无法执行的行可用 `--baseline-functional-baseline-failures` 和 `--candidate-functional-baseline-failures` 提交两侧 `results`。每行含 `case_id,status,failure_kind,raw_evidence`，原件用 `{path,sha256}`。修复后填 `PASS`。TTK 空输出若仍在启动前因相同原因被拒绝，候选填 `known_baseline_failure`，两侧 `failure_kind=OPTILING_FAILURE`，附各自的 TTK 结果 CSV 和含具体错误的日志。此类边界按条件通过单列。
 
 ## GEIR 回归门禁（冻结用例存在时）
 
@@ -51,13 +53,11 @@ python3 "$WORKFLOW_SCRIPTS/validate_postprocess_performance.py" \
    - `bin-dyn`：`-c=false -d=true -b=release`
 3. **证据**：记录每组命令、用例 ID、结果 CSV 与源码/构建/实际加载身份。任一组合失败或缺失即不得通过最终集成验收；修复后按新身份重跑受影响组合。
 
-## 需要回路由时
+登记 `--artifact geir-regression.json`，包含 `cases`（geir_full 收据）、`kernel`（源码收据）、`cache`（action 为 invalidate 或 isolated，附 receipt）及 `runs`。每个目标 SoC 的四条记录均包含 soc、variant、command、loaded 和 result，后两者为加载产物与结果 CSV 收据。CSV 按 case_id、status 核对所有用例 PASS，结果须晚于缓存操作。
 
-`route_required` 表示单例变慢超过阈值，结果始终保留逐例变化。以运行时可计算的 dtype/shape/attrs/format/模板条件求安全分区，形成 `regression-routing.md`：退化证据 → 条件 → 原 host/tiling/kernel/依赖入口 → 源码位置 → 边界验证。原代码指本次修改前原始实现，不是任意上一轮候选。按实际算法适用条件选择实现，不得将已测输入列表用作运行时白名单；禁止按 case ID/CSV 序号、测试标志或缓存的测量值分派。
+## 处置退化
 
-无法精确表达单例条件时保守扩大 legacy 范围，必要时保留整个分支或全部原代码。不能把优化实现叫作 fallback，也不能仅修改对比 CSV。无论收益多少，新增路由都是新源码身份：冻结新的回路由 scope（记录旧 scope 和变更原因），重新做公开契约/源码隔离、真实构建、TTK 完整功能门禁与变更相关序列测试，然后复测两套全集。边界用例覆盖守卫两侧、别名/in-place、尾块和未涉及模板；附加边界不替代冻结集合。对同一最终身份仍有退化则继续收窄优化范围。
-
-目标 SoC 上的两个全集均通过逐例门禁，且无新增或恶化的精度失败，后处理才可完成。精度失败先定位真实问题，已知原始失败按 strict/conditional 保留。
+待确认时优先复核测量和影响范围。确认违反要求后可修复、调整分派、改用其他合格版本或保留原版。若选择回路由，用运行时可得的输入条件分派，在 `regression-routing.md` 记录条件、原实现和边界证据，禁止按 case ID 或实测名单分派。实现改变后按实际身份复验两套全集。
 
 ## 交付与恢复
 
@@ -65,12 +65,6 @@ python3 "$WORKFLOW_SCRIPTS/validate_postprocess_performance.py" \
 
 回路由后的 ratio 从最终集成实测重新计算，内外层计数和未达标结论延续原规则。
 
-最终原工程性能还须刷新持续报告：每个 SoC 使用其原工程集成前/后的性能全集 CSV 生成 effect 摘要，用 `$WORKFLOW_SCRIPTS/workflow_state.py mark --stage integration.performance.<soc> --status complete --selected-candidate <最终原工程身份> --performance-summary <摘要> --cumulative-performance-summary <同一摘要> --performance-scope full` 登记。显式注明 SoC 与原工程入口，不把最后的 demo `final.performance` 留作最终集成性能。功能全集的独立性能结果引用各 SoC gate，不与性能全集混算；多 SoC 的完整结果保留在各自证据与 VERIFY_REPORT 中，报告当前表只代表最近登记的那个 SoC。
+最终原工程性能还须刷新持续报告：每个 SoC 使用其原工程集成前/后的性能全集 CSV 生成 effect 摘要，用 `$WORKFLOW_SCRIPTS/workflow_state.py mark --stage integration.performance.<soc> --status complete --selected-candidate <最终原工程身份> --performance-summary <摘要> --performance-scope full` 登记。显式注明 SoC 与原工程入口，不把最后的 demo `final.performance` 留作最终集成性能。功能全集的独立性能结果引用各 SoC gate，不与性能全集混算；多 SoC 的完整结果保留在各自证据与 VERIFY_REPORT 中，报告当前表只代表最近登记的那个 SoC。
 
 未接纳优化时后处理交付 no-op 说明，仍检查原始身份覆盖两套全集的精度与性能；同身份证据可复用。CANN-Bench 只在用户要求时执行。归档保留最终保留 commit（两个后端统一为 final 标签）与最终原工程源码/路由差异；明确两者身份不同，交付结论以最终原工程为准。
-
-## confidence全集门禁
-
-`validate_postprocess_performance.py` 自动读取manifest策略。schema2 gate接收可重复的 `--functional-effect-evidence/--performance-effect-evidence`（每case一个proof）；同源码、同构建、同加载的真实no-op使用 `--functional-same-implementation/--performance-same-implementation`。规格与proof schema见 `ops-perf-acceptance-criteria/references/performance-jitter-policy.md`。两类全集分别按相同版本重算，proof必须绑定此次原工程before/after收据及当前SoC，demo或候选间proof不能直接挪用。header-only非计时行仍按原语义门禁检查。
-
-超过后处理阈值的回退为 `route_required`，需要真实谓词回原代码并完整复验；无有效回退但有 `inconclusive` 为 `confirmation_required`，不能写PASS。最终两个全集全部已确认或有同身份byte-identical依据才为 `pass`。旧gate schema1按legacy原算法重放；新gate、报告与state登记proof全部依赖SHA，任一改变失效。原精度、泛化ratio、非目标芯片族保护和路由审阅不变。

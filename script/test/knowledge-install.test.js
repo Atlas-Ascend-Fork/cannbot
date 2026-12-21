@@ -286,3 +286,26 @@ test("an unavailable configured knowledge root is preserved instead of replaced"
   assert.equal(readFileSync(config, "utf8"), before);
   assert.equal(existsSync(f.checkout), false);
 });
+
+for (const publicInit of [false, true]) {
+  test(`${publicInit ? "public" : "CLI"} installer isolates a configured shared knowledge checkout`, () => {
+    const f = fixture({ perfInitializer: true });
+    const cache = join(f.sandbox, ".shared", "cannbot-knowledge", "0123456789abcdef", "rev-" + "a".repeat(40));
+    cpSync(f.repository, cache, { recursive: true });
+    mkdirSync(dirname(f.checkout), { recursive: true });
+    writeFileSync(join(f.target, ".cannbot/knowledge.env"),
+      `CANNBOT_KNOWLEDGE_ROOT='${cache}'\nCANNBOT_KNOWLEDGE_PROFILE=contributor\n`);
+    const result = publicInit
+      ? spawnSync("bash", [join(f.plugin, "installer/install-knowledge.sh"), "dsh", f.target],
+          { encoding: "utf8", env: { ...process.env, CANNBOT_SKIP_KNOWLEDGE_RESOURCES: "1" } })
+      : f.install("dsh");
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /knowledge index: ready/);
+    assert.equal(existsSync(join(cache, "installer-args.json")), false);
+    assert.equal(existsSync(join(cache, "artifacts/indexes/knowledge.sqlite3")), false);
+    assert.equal(existsSync(join(f.checkout, "artifacts/indexes/knowledge.sqlite3")), true);
+    assert.equal(JSON.parse(readFileSync(join(f.checkout, "installer-args.json")))[2], "contributor");
+    assert.equal(realpathSync(join(f.target, ".dsh/skills/knowledge-query")),
+      realpathSync(join(f.checkout, ".agents/skills/knowledge-query")));
+  });
+}

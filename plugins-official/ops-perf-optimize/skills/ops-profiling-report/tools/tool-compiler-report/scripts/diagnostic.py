@@ -34,7 +34,6 @@ ROUTES = {
     "source_reachable": "用例源码路径可达",
     "entry_sampled": "板上已确认内核入口，内部路径未采样定位",
     "pc_sampled": "板上 PC 已定位到指令",
-    "sampled": "旧报告的设备采样，位置粒度未注明",
     "unknown": "用例路径待确认",
 }
 
@@ -124,9 +123,7 @@ def check_device_command(cite, value):
         "device command needs driver and report_path",
     )
     require(
-        re.fullmatch(
-            r"(?:[\w.]+-)*(?:bisheng|clang(?:\+\+)?)(?:-[\d.]+)?", driver
-        ),
+        re.fullmatch(r"(?:[\w.]+-)*(?:bisheng|clang(?:\+\+)?)(?:-[\d.]+)?", driver),
         "expected a device compiler driver name",
     )
     # Ignore a build directory change and transparent launcher prefixes. Never run the line.
@@ -355,7 +352,7 @@ def check_route_samples(route, kind, case_refs, refs, citations, sources):
             check_pc_mapping(sample, refs, citations, sources)
 
 
-def check_route(item, citations, sources, version):
+def check_route(item, citations, sources):
     cases, route = item.get("case_ids"), item.get("route")
     require(
         isinstance(cases, list)
@@ -364,19 +361,8 @@ def check_route(item, citations, sources, version):
         and route in ROUTES,
         "expected case_ids and an execution route",
     )
-    if version == 3:
-        require(
-            route != "sampled",
-            "distinguish entry_sampled, source_reachable and pc_sampled",
-        )
-    else:
-        require(
-            route not in ("entry_sampled", "pc_sampled"),
-            "scoped sampling requires schema_version 3",
-        )
     kinds = {
         "source_reachable": "source",
-        "sampled": "device_sample",
         "entry_sampled": "device_entry",
         "pc_sampled": "device_pc",
     }
@@ -405,7 +391,7 @@ def verify_files(citations, sources):
         verify_file(path, sources[path], entries)
 
 
-def check_findings_and_actions(report, citations, sources, version):
+def check_findings_and_actions(report, citations, sources):
     findings, actions = report.get("observations"), report.get("recommendations")
     require(
         isinstance(findings, list) and isinstance(actions, list),
@@ -430,8 +416,8 @@ def check_findings_and_actions(report, citations, sources, version):
             "missing observation",
         )
         cited(item, citations)
-        if version == 3 and "route" in item:
-            check_route(item, citations, sources, version)
+        if "route" in item:
+            check_route(item, citations, sources)
     for item in actions:
         require(isinstance(item, dict), "expected a recommendation object")
         cited(item, citations)
@@ -439,13 +425,13 @@ def check_findings_and_actions(report, citations, sources, version):
             all(nonempty(item.get(k)) for k in ("location", "action", "verify")),
             "recommendation needs location, action and verification",
         )
-        check_route(item, citations, sources, version)
+        check_route(item, citations, sources)
 
 
-def check_faults(report, citations, version):
+def check_faults(report, citations):
     faults = report.get("verified_root_causes", [])
     require(
-        isinstance(faults, list) and (version == 3 or not faults),
+        isinstance(faults, list),
         "verified_root_causes requires a schema_version 3 list",
     )
     for fault in faults:
@@ -473,23 +459,17 @@ def check_faults(report, citations, version):
 
 
 def validate_citations(report):
-    version = report.get("schema_version", 1)
-    if (
-        type(version) is int
-        and version == 1
-        and not {"citations", "verified_root_causes"}.intersection(report)
-    ):
-        return "receipts_only"
+    version = report.get("schema_version")
     require(
-        type(version) is int and version in (2, 3),
+        type(version) is int and version == 3,
         "unsupported compiler diagnostic schema",
     )
     citations = report.get("citations")
     require(isinstance(citations, dict), "expected citations object")
     sources = {item["path"]: item["sha256"] for item in report["evidence"]}
     verify_files(citations, sources)
-    check_findings_and_actions(report, citations, sources, version)
-    check_faults(report, citations, version)
+    check_findings_and_actions(report, citations, sources)
+    check_faults(report, citations)
     return "citations_verified" if citations else "no_citations"
 
 
@@ -506,9 +486,9 @@ def links(refs, citations):
     return " · ".join(result)
 
 
-def route_label(item, citations, archived_v2=False):
+def route_label(item, citations):
     route = item["route"]
-    label = "板上采样命中" if archived_v2 and route == "sampled" else ROUTES[route]
+    label = ROUTES[route]
     if route == "pc_sampled":
         proof = item["route_citation"]
         samples = proof if isinstance(proof, dict) else {item["case_ids"][0]: proof}
@@ -521,11 +501,11 @@ def route_label(item, citations, archived_v2=False):
     return f"（{'、'.join(item['case_ids']) or '未绑定用例'}，{label}）"
 
 
-def recommendation_lines(report, archived_v2=False):
+def recommendation_lines(report):
     lines = []
     for item in report["recommendations"]:
         lines += [
-            f"- **{item['location']}**{route_label(item, report['citations'], archived_v2)}",
+            f"- **{item['location']}**{route_label(item, report['citations'])}",
             f"  - 建议动作　{item['action']}",
             f"  - 验证方法　{item['verify']}",
         ]
@@ -578,19 +558,15 @@ def verify_declared_audits(context, children):
         )
 
 
-def markdown(report, archived_v2=False):
+def markdown(report):
     lines = ["# 编译器专项诊断", "", f"状态　{report['status']}", "", "## 观察", ""]
     for item in report["observations"]:
-        scope = (
-            route_label(item, report["citations"])
-            if report["schema_version"] == 3 and "route" in item
-            else ""
-        )
+        scope = route_label(item, report["citations"]) if "route" in item else ""
         lines.append(
             f"- {item['statement']}{scope} {links(item['citations'], report['citations'])}"
         )
     if report["recommendations"]:
-        lines += ["", "## 建议与验证", "", *recommendation_lines(report, archived_v2)]
+        lines += ["", "## 建议与验证", "", *recommendation_lines(report)]
     if report.get("verified_root_causes"):
         lines += ["", "## 已验证故障根因", "", *fault_lines(report)]
     if report.get("limitations"):
@@ -600,8 +576,6 @@ def markdown(report, archived_v2=False):
 
 def verify_diagnostic(report, source):
     validation = validate_citations(report)
-    if validation == "receipts_only":
-        return validation, {}, []
     details = {
         "schema_version": report["schema_version"],
         "citations": report["citations"],
@@ -614,16 +588,9 @@ def verify_diagnostic(report, source):
     path = Path(source).with_suffix(".md")
     if path.is_file():
         bound = receipt(path)
-        digests = {hashlib.sha256(markdown(report).encode("utf-8")).hexdigest()}
-        if report["schema_version"] == 2:
-            # Accept the exact historical rendering without endorsing its unscoped label in a new summary.
-            digests.add(
-                hashlib.sha256(
-                    markdown(report, archived_v2=True).encode("utf-8")
-                ).hexdigest()
-            )
+        digest = hashlib.sha256(markdown(report).encode("utf-8")).hexdigest()
         require(
-            bound["sha256"] in digests,
+            bound["sha256"] == digest,
             f"specialist Markdown differs from diagnostic JSON, regenerate {path}",
         )
         details["readable_report"] = bound
@@ -648,10 +615,7 @@ def main():
         require(report.get("provider") == "compiler-report", "expected compiler-report")
         for item in report["evidence"]:
             check_receipt(item)
-        require(
-            validate_citations(report) != "receipts_only",
-            "render requires schema_version 2 or 3",
-        )
+        validate_citations(report)
         verify_declared_audits(
             context.get("per_tool", {}).get("compiler-report") or {},
             [{"verified_fault_audits": fault_receipts(report)}],

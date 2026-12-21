@@ -11,18 +11,38 @@
 """Tool-independent plugin boundary for profiling preparation and evidence."""
 
 import argparse
+from copy import deepcopy
 import hashlib
 import importlib
 import importlib.util
 import json
+import os
+import re
 from pathlib import Path
+import statistics
 import subprocess
 import sys
 
+if __name__ == "__main__" and sys.flags.isolated:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import device_lease
+from report_common import operation, timed, receipt
+
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "profilers.json"
-COMPARISON_KIND = "profile10_independent_v1"
-_LEGACY_KINDS = {"npu_compute10_independent_v1"}
+COMPARISON_KIND = "profile_comparison"
+
+
+INVENTORY_FIELDS = (
+    "status",
+    "launch_count",
+    "target_layout",
+    "target_count",
+    "reviewed",
+    "measurement",
+    "next_action",
+)
 
 
 def _load_tools():
@@ -49,6 +69,22 @@ _BACKENDS = {
     if entry.get("adapter") and entry.get("kind") != "diagnostic"
 }
 _MODULES = {}
+
+
+def is_builtin(name):
+    return name in _TOOLS
+
+
+def simulation_provider(soc):
+    """Route by the SDK product family, keeping the full SKU for the specialist."""
+    match = re.fullmatch(
+        r"Ascend(\d{3})(?:[A-Za-z][A-Za-z0-9-]*)?(?:_[A-Za-z0-9]+)?", str(soc), re.I
+    )
+    if not match:
+        raise ValueError(
+            "simulation requires an Ascend target_soc, e.g. Ascend950PR_9579"
+        )
+    return "npusim" if int(match[1]) >= 950 else "msopprof"
 
 
 def read_context(context):
@@ -89,6 +125,8 @@ def backend(value=None):
         if len(meters) != 1:
             raise ValueError("select a profiling tool from the configured plugins")
         name = meters[0]
+    if name in _TOOLS and is_diagnostic(name):
+        raise ValueError(f"inactive timing provider {name}: diagnostic reports only")
     if name not in _BACKENDS:
         raise ValueError(f"unsupported or inactive profiling provider: {name}")
     return _load_adapter(_BACKENDS[name])
@@ -139,6 +177,10 @@ def _selected_tools(data: dict) -> list[str]:
         "tools",
         [name for name in _TOOLS if not is_diagnostic(name)],
     )
+    if data.get("purpose") == "simulation":
+        if "measurement" in data or "per_tool" in data:
+            raise ValueError("request a simulation separately from board measurements")
+        selected = data.get("tools", [simulation_provider(data.get("target_soc"))])
     if "measurement" in data:
         selected = _measurement_tools(data)
     if (
@@ -161,10 +203,19 @@ def _binding_for(
     guide = (ROOT / tools[name]["guide"]).resolve()
     if not guide.is_file():
         raise ValueError(f"profiling guide missing: {guide}")
-    if name in _BACKENDS:
+    diagnostic = (
+        name in _TOOLS and is_diagnostic(name) and tools[name].get("report_adapter")
+    )
+    if name in _BACKENDS or diagnostic:
         if child_context is None:
             child_context = shared_context.copy()
-        binding = backend({"provider": name}).prepare(child_context)
+        if child_context.get("purpose") == "simulation":
+            provider = simulation_provider(child_context.get("target_soc"))
+            if provider != name:
+                raise ValueError(
+                    f"simulation for {child_context['target_soc']} uses {provider}"
+                )
+        binding = report_adapter(name).prepare(child_context)
     else:
         report_context = (
             {**shared_context, **(child_context or {})}
@@ -174,11 +225,84 @@ def _binding_for(
         binding = {"execution_mode": "skill", "report_context": report_context}
     binding["provider"] = name
     binding.setdefault("report_context", {})["tool_skill"] = str(guide)
+    if name in _TOOLS:
+        binding["report_context"]["pipeline_script"] = str(
+            ROOT / "scripts/pipeline_metrics.py"
+        )
     return binding
 
 
+def reduce_samples(values, statistic="median"):
+    return {"median": statistics.median, "mean": statistics.fmean, "min": min}[
+        statistic
+    ](values)
+
+
+def check_standard(plan, standard):
+    """Check only measurement properties. Changes to objectives never force recapture."""
+    protocol = plan["protocol"]
+    provider = plan.get("provider") or protocol["profiler"]
+    measurement = _TOOLS[provider]["measurement"]
+    if standard.get("measurement", "auto") not in ("auto", measurement):
+        raise ValueError("timing provider differs from current performance standard")
+    warmup = standard.get("warmup")
+    if warmup is not None and protocol.get("warmup", 0) != warmup:
+        raise ValueError("warmup differs from current performance standard")
+    cache = standard.get("cache", "auto")
+    if cache != "auto":
+        actual = (
+            "clear_l2"
+            if protocol.get("replay_mode") in ("kernel", "range")
+            else "preserve"
+        )
+        if actual != cache:
+            raise ValueError("cache protocol differs from current performance standard")
+
+
+def capabilities(tools, requested):
+    """Cache CLI discovery only for the same binary, prefix and environment."""
+    cache = device_lease.probes()
+    if cache is None:
+        return tools.capabilities(tools.find_tool(requested))
+    lookup = (tools.__name__, requested, tuple(sorted(os.environ.items())))
+    if lookup in cache:
+        found = cache[lookup]
+        if receipt(found["tool"]["path"]) == found["tool"]:
+            return deepcopy(found)
+    result = tools.capabilities(tools.find_tool(requested))
+    cache[lookup] = deepcopy(result)
+    return result
+
+
 def prepare(context=None):
+    with timed("prepare_seconds"):
+        return _prepare(context)
+
+
+def _prepare(context=None):
     data = read_context(context)
+    data = dict(data)
+    if data.get("batch") or any(
+        c.get("batch")
+        for c in (data.get("per_tool") or {}).values()
+        if isinstance(c, dict)
+    ):
+        raise ValueError(
+            "batch timing was removed; run each case in an independent application process"
+        )
+    standard = data.pop("performance_standard", {})
+    if standard and not ("tools" in data or data.get("purpose") == "simulation"):
+        if standard.get("measurement", "auto") != "auto":
+            data.setdefault("measurement", standard["measurement"])
+        elif standard.get("cache") in ("preserve", "clear_l2"):
+            data.setdefault(
+                "measurement",
+                "invocation_timing"
+                if standard["cache"] == "preserve"
+                else "kernel_timing",
+            )
+        if standard.get("warmup") is not None:
+            data["warmup"] = standard["warmup"]
     tools = registrations(data)
     selected = _selected_tools(data)
     for name in selected:
@@ -194,11 +318,11 @@ def prepare(context=None):
         _binding_for(name, tools, shared_context, per_tool.get(name))
         for name in selected
     ]
+    if standard:
+        for binding in bindings:
+            if binding["provider"] in _BACKENDS and "protocol" in binding:
+                check_standard(binding, standard)
     return bindings[0] if len(bindings) == 1 else {"bindings": bindings}
-
-
-def supports_comparison(kind):
-    return kind == COMPARISON_KIND or kind in _LEGACY_KINDS
 
 
 def validate_measurement(plan):
@@ -221,6 +345,16 @@ def validate_publication(attempt, archive, summary, log, import_log, plan):
     return backend(plan).validate_publication(
         attempt, archive, summary, log, import_log, plan
     )
+
+
+def publication_sample(attempt, archive, summary, log, import_log, plan):
+    """Return the measurement already verified by the adapter, without a second parse."""
+    adapter = backend(plan)
+    args = (attempt, archive, summary, log, import_log, plan)
+    if hasattr(adapter, "validated_sample"):
+        return adapter.validated_sample(*args)[1]
+    adapter.validate_publication(*args)
+    return adapter.raw_sample(summary, attempt["comparison_identity"], plan)
 
 
 def collect_attempt(plan, identity, slot, attempt_dir, context=None):
@@ -246,6 +380,11 @@ def main():
     action.add_argument("--prepare", action="store_true")
     action.add_argument("--initialize", action="store_true")
     parser.add_argument(
+        "--inventory-only",
+        action="store_true",
+        help="discover launch roles using msprof l0 only",
+    )
+    parser.add_argument(
         "--analysis", type=Path, help="Reviewed launch assignments for initialization"
     )
     parser.add_argument("--context", type=Path)
@@ -256,38 +395,56 @@ def main():
     )
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
-    try:
-        context = read_context(args.context)
-        if args.application_device is not None:
-            if "per_tool" in context:
-                raise ValueError("put application_device inside each per_tool context")
-            context["application_device"] = args.application_device
-        if args.initialize:
-            from initial_capture import initialize
-
-            result = initialize(context, args.out.resolve(), backend, args.analysis)
-            print(json.dumps(result, ensure_ascii=False))
-            return 0 if result["status"] == "ready" else 2
-        if args.analysis:
-            raise ValueError("--analysis requires --initialize")
-        result = prepare(context)
-        args.out.parent.mkdir(parents=True, exist_ok=True)
-        with args.out.open("x") as stream:
-            json.dump(result, stream, ensure_ascii=False, indent=2)
-    except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
-        print(
-            json.dumps(
-                {"status": "unavailable", "reason": str(error)}, ensure_ascii=False
-            )
+    if args.inventory_only and not args.initialize:
+        parser.error("--inventory-only requires --initialize")
+    with operation() as costs:
+        try:
+            result, code = execute(args)
+        except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
+            result, code = {"status": "unavailable", "reason": str(error)}, 2
+    if args.initialize and costs["capture_count"]:
+        costs["tool_elapsed_seconds"] = (
+            costs["capture_seconds"] + costs["parse_seconds"]
         )
-        return 2
-    status = "ready"
-    if result.get("execution_mode") == "skill" and not is_diagnostic(
-        result["provider"], registrations(context)
-    ):
-        status = "delegation_required"
-    print(json.dumps({"status": status, "binding": str(args.out.resolve())}))
-    return 0
+    print(json.dumps(dict(result, timing=costs), ensure_ascii=False))
+    return code
+
+
+def execute(args):
+    context = read_context(args.context)
+    if args.application_device is not None:
+        if "per_tool" in context:
+            raise ValueError("put application_device inside each per_tool context")
+        context["application_device"] = args.application_device
+    if args.initialize:
+        from initial_capture import initialize
+
+        if context.get("batch"):
+            raise ValueError("batch timing was removed; use one representative case")
+        result = initialize(
+            context,
+            args.out.resolve(),
+            backend,
+            args.analysis,
+            inventory_only=args.inventory_only,
+        )
+        if args.inventory_only:
+            result = {k: result[k] for k in INVENTORY_FIELDS}
+            result["report"] = str(args.out.resolve() / "kernel-inventory.json")
+        return result, 0 if result["status"] == "ready" else 2
+    if args.analysis:
+        raise ValueError("--analysis requires --initialize")
+    result = prepare(context)
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    with args.out.open("x") as stream:
+        json.dump(result, stream, ensure_ascii=False, indent=2)
+    status = (
+        "delegation_required"
+        if result.get("execution_mode") == "skill"
+        and result.get("provider") not in _ON_USER_REQUEST
+        else "ready"
+    )
+    return {"status": status, "binding": str(args.out.resolve())}, 0
 
 
 if __name__ == "__main__":
