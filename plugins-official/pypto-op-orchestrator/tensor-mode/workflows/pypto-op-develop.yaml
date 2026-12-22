@@ -178,8 +178,9 @@ nodes:
       - ".orchestrator_state.json 中 Stage 4 为 completed"
     approach:
       - "Load the pypto-op-verify skill first (mandatory); 设计与接口评审按需加载 pypto-op-review。"
-      - "先调 state_transition(action=submit_design, opDir=$OP_DIR, stage=4): FAIL(抛错, 如 pypto.empty 拼写拦截)时携带详情修订 DESIGN.md/module_interfaces.yaml 后重新 submit_design, 直至 PASS。"
-      - "design-review: 按 pypto-op-verify 的 design review section 检查两份设计输出, 只读检查不运行实现测试; 问题回修订后再查。"
+      - "进入 Stage 4 后，调用 state_transition(action=submit_design, opDir=$OP_DIR, stage=4)。FAIL 时携带 throw 详情交设计执行者修订，再次调用 submit_design；PASS 后进行 design-review。"
+      - "design-review 模式读取 SPEC.md、golden、DESIGN.md 和 eval/module_interfaces.yaml，不依赖 MEMORY.md。对照参考计算检查模块划分、输入来源、输出 shape/dtype、跨迭代状态与最终输出覆盖，按 $WORK_DIR/.agents/skills/pypto-op-design/references/module-interfaces.md 检查接口。"
+      - "只报告问题及依据，不修改设计或接口。问题返回设计执行者修订，重新提交后再独立检查。单模块也需要设计检查；多模块通过后继续准备验证文件。此时实现尚未生成，不运行实现测试。"
       - "按 DESIGN.md 的 module_count 分流: L0 (==1) 不产出对抗 harness, 直接 complete_stage(4); L1 (>=2) 产出 eval/ 三件套——adversarial_runner.py 与 test_inputs.py 从 pypto-op-verify 的 templates/ 拷模板(test_inputs.py 只填 AGENT FILLS 块), adversarial_suite.json 按 L1-L5 每级 >=2 用例编写(写前读 module_interfaces.yaml 保证用例与接口规格自洽; 算子含减法累积时 L5 至少一条 cancellation_stress 用例)。"
       - "L1 收尾: cd $OP_DIR/eval && python3 adversarial_runner.py --self-test 结构通过(合成 modular golden 复现用户 golden)。"
       - "调 state_transition(action=complete_stage, opDir=$OP_DIR, stage=4)。"
@@ -190,7 +191,7 @@ nodes:
       - "python3 -c \"import json; s=json.load(open('$OP_DIR/.orchestrator_state.json')); assert s['stage_status']['4']=='completed', s['stage_status']\" 退出码 0"
       - "L1 (DESIGN.md module_count >= 2): test -s $OP_DIR/eval/test_inputs.py 且 test -s $OP_DIR/eval/adversarial_suite.json 且 test -s $OP_DIR/eval/adversarial_runner.py, 且 cd $OP_DIR/eval && python3 adversarial_runner.py --self-test 退出码 0; L0 (module_count == 1) 本条自动满足"
     out_of_scope:
-      - "不生成/修改 DESIGN.md 与 module_interfaces.yaml 之外的设计产物(design-review 发现问题时仅修订这两份)"
+      - "设计检查只报告问题及依据，不修改设计或接口。"
       - "不写 per-module golden/test (Stage 5 懒生成), 不写任何 *_impl.py"
       - "不写 MEMORY.md"
     depends_on:
