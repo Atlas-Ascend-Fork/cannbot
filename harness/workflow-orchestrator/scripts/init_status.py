@@ -23,6 +23,7 @@ python3 init_status.py --yaml <workflow.yaml> --work-dir <work directory> --prom
 
 import argparse
 import json
+import logging
 import os
 import sys
 from datetime import datetime, timezone
@@ -72,25 +73,70 @@ def _persist_initial_status(wf_dir, status_path, args, config, entries):
         )
 
 
-def main():
+def _parse_args(argv):
     p = argparse.ArgumentParser(description="Initialize workflow status")
     p.add_argument("--yaml", required=True, help="path to the workflow definition file")
-    p.add_argument("--work-dir", required=True, help="work directory")
-    p.add_argument("--prompt", required=True, help="development task prompt")
-    args = p.parse_args()
+    p.add_argument(
+        "--work-dir",
+        help="work directory (without it, --check skips relative subgraph paths)",
+    )
+    p.add_argument("--prompt", help="development task prompt")
+    p.add_argument(
+        "--check", action="store_true", help="validate workflow yaml read-only"
+    )
+    p.add_argument(
+        "--json", action="store_true", help="output JSON report (requires --check)"
+    )
+    p.add_argument(
+        "--strict",
+        action="store_true",
+        help="treat warnings as errors (requires --check)",
+    )
+    args = p.parse_args(argv)
+
+    if args.check:
+        return args
+    if args.json or args.strict:
+        p.error("--json and --strict require --check")
+    missing = [
+        f
+        for f, v in (("--work-dir", args.work_dir), ("--prompt", args.prompt))
+        if v is None
+    ]
+    if missing:
+        p.error("the following arguments are required: %s" % ", ".join(missing))
+    return args
+
+
+def _emit(msg, err=False):
+    logger = logging.getLogger("init_status.cli")
+    handler = logging.StreamHandler(sys.stderr if err else sys.stdout)
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    logger.handlers[:] = [handler]
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    logger.info("%s", msg)
+
+
+def main(argv=None):
+    args = _parse_args(argv)
+    if args.check:
+        import validate_workflow
+
+        return validate_workflow.run_check(
+            args.yaml, args.work_dir, args.json, args.strict
+        )
 
     wf_dir = os.path.join(args.work_dir, ".workflow")
     status_path = os.path.join(wf_dir, "status.json")
 
     if not os.path.isfile(args.yaml):
-        print(
-            "[init_status] 错误: workflow yaml 不存在: %s" % args.yaml, file=sys.stderr
-        )
+        _emit("[init_status] 错误: workflow yaml 不存在: %s" % args.yaml, err=True)
         return 1
     if os.path.exists(status_path):
-        print(
+        _emit(
             "[init_status] 错误: 工作流已初始化(%s 存在)，拒绝覆盖" % status_path,
-            file=sys.stderr,
+            err=True,
         )
         return 1
 
@@ -98,11 +144,12 @@ def main():
         with open(args.yaml, encoding="utf-8") as f:
             config = yaml.safe_load(f) or {}
     except yaml.YAMLError as e:
-        print("[init_status] 错误: workflow yaml 解析失败: %s" % e, file=sys.stderr)
+        _emit("[init_status] 错误: workflow yaml 解析失败: %s" % e, err=True)
         return 1
 
+    nodes = config.get("nodes") or []
     entries = {}
-    for n in config.get("nodes") or []:
+    for n in nodes:
         if not (
             isinstance(n, dict) and n.get("id") and n.get("task_type") != "subgraph"
         ):
@@ -112,18 +159,14 @@ def main():
             e["require_approval"] = True
         entries[n["id"]] = e
     if not entries and not any(
-        isinstance(n, dict) and n.get("task_type") == "subgraph"
-        for n in (config.get("nodes") or [])
+        isinstance(n, dict) and n.get("task_type") == "subgraph" for n in nodes
     ):
-        print(
-            "[init_status] 错误: workflow yaml 中没有任务节点(nodes 为空)",
-            file=sys.stderr,
-        )
+        _emit("[init_status] 错误: workflow yaml 中没有任务节点(nodes 为空)", err=True)
         return 1
 
     _persist_initial_status(wf_dir, status_path, args, config, entries)
 
-    print("[init_status] 已初始化 %d 个任务 → %s" % (len(entries), status_path))
+    _emit("[init_status] 已初始化 %d 个任务 → %s" % (len(entries), status_path))
     return 0
 
 

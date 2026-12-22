@@ -186,6 +186,12 @@ def _validate_dependency_edges(deps):
         if unknown:
             return "%s.depends_on 引用不存在的节点: %s" % (tid, unknown)
 
+    cycle = next(iter_dependency_cycles(deps), None)
+    return "依赖成环: %s" % " -> ".join(cycle) if cycle else None
+
+
+def iter_dependency_cycles(deps):
+    """按迭代 DFS 的回边顺序生成闭合环路径，依赖引用须已校验。"""
     # 0=unseen, 1=on the current DFS path, 2=fully visited.
     state, path, path_index = {}, [], {}
     for tid in deps:
@@ -206,15 +212,15 @@ def _validate_dependency_edges(deps):
                 continue
             dep_state = state.get(dep, 0)
             if dep_state == 1:
-                cycle_start = path_index[dep]
-                return "依赖成环: %s" % " -> ".join(path[cycle_start:] + [dep])
+                start = path_index[dep]
+                yield path[start:] + [dep]
+                continue
             if dep_state == 2:
                 continue
             state[dep] = 1
             path_index[dep] = len(path)
             path.append(dep)
             stack.append((dep, iter(deps[dep])))
-    return None
 
 
 def _validate_rollback_targets(nodes, deps):
