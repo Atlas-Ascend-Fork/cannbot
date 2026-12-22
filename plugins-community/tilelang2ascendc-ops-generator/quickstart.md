@@ -79,7 +79,7 @@ python -c 'import tilelang, torch, torch_npu; print(tilelang.__file__)'
 | OpenCode | `opencode` | ✅ | ✅ | `.opencode/{skills,agents,hooks}/` |
 | Claude Code | `claude` | ✅ | ✅ | `.claude/{skills,agents,hooks}/` |
 | Codex | `codex` | ✅ | ✅ | `.agents/skills/` + `.codex/agents/` |
-| DSH | `dsh` | ✅ | ✅ | `.dsh/{skills,agents}/` |
+| DSH | `dsh` | ✅ | ✅ | `.dsh/{skills,agents}/` + 项目根 `asc-devkit/` 软链 |
 | TRAE | `trae` | ✅ | ❌ | `.trae/{skills,agents}/` |
 | Cursor | `cursor` | ✅ | ✅ | `.cursor/{skills,agents,hooks}/` |
 | Copilot | `copilot` | ✅ | ✅ | `.github/{skills,agents,hooks}/` |
@@ -211,6 +211,7 @@ bash ~/cannbot/plugins-community/tilelang2ascendc-ops-generator/init.sh global d
 ```
 
 安装后在项目根生成 `.dsh/`（项目级）或 `$DSH_HOME/`（全局级，默认 `~/.dsh`），包含 `skills/`、`agents/` 和 `AGENTS.md`。
+项目级还会在项目根创建指向 asc-devkit 的软链 `asc-devkit/`（同 OpenCode）：`AGENTS.md` 与 Skill 都按项目根的相对路径 `asc-devkit/docs/…` 引用官方文档。
 
 > 同 Codex：项目级不会覆盖已有的 `AGENTS.md`（此时插件编排协议不加载，需要手动合并）。DSH 没有命名 Agent 注册机制，`.dsh/agents/` 下的文件是角色定义参考，子 Agent 由 prompt 驱动。
 >
@@ -286,13 +287,13 @@ DSH 的使用分两部分，第二部分可选：
 2. **可选：DSH 派发协议适配器**。DSH 没有命名 Agent 注册机制，Orchestrator 需要按"读取角色定义正文 → 连同任务输入作为子代理 prompt"的方式派发。如需把这段协议写入 DSH 用户级指令：
 
 ```bash
-bash dsh/install.sh --dsh-home "${DSH_HOME:-$HOME/.dsh}"
+bash ~/cannbot/plugins-community/tilelang2ascendc-ops-generator/dsh/install.sh --dsh-home "${DSH_HOME:-$HOME/.dsh}"
 ```
 
    该脚本只在 `$DSH_HOME/AGENTS.md` 写入一个受管标记块——**只有 DSH 读取该文件**，不影响 Claude Code / Codex / OpenCode / TRAE；执行幂等，可随时卸载：
 
 ```bash
-bash dsh/uninstall.sh --dsh-home "${DSH_HOME:-$HOME/.dsh}"
+bash ~/cannbot/plugins-community/tilelang2ascendc-ops-generator/dsh/uninstall.sh --dsh-home "${DSH_HOME:-$HOME/.dsh}"
 ```
 
    DSH 的指令文件是用户级的（DSH 未提供项目级配置通道），因此该受管块对本机所有 DSH 会话生效；块内自带"仅当项目根存在 `.dsh/agents/` 时适用"的限定。详见 [dsh/README.md](dsh/README.md)。
@@ -307,6 +308,7 @@ bash dsh/uninstall.sh --dsh-home "${DSH_HOME:-$HOME/.dsh}"
 | Agent | 原生 subagent 注册 | ✅ `.codex/agents/*.toml` 自定义 Agent | ⚠️ 仅角色定义参考（子 Agent prompt 驱动） |
 | Hook（文档门禁 / 精度门禁） | Claude settings.json / OpenCode plugin / Trae hooks.json | ❌ 未适配 | ❌ 未适配（DSH 无项目级 hook 机制） |
 | 主配置 AGENTS.md | 目标目录 / 配置根 | ✅ 项目根 / `~/.codex` | ✅ 项目根 / `$DSH_HOME` |
+| asc-devkit 本地文档软链 | 项目根（OpenCode）/ 配置根（全局级） | ❌ 项目根未创建 | ✅ 项目根 |
 
 Codex / DSH 下的文档门禁与精度门禁未适配为 hook，改由 `AGENTS.md`、Agent 定义与 `SKILL.md` 的 prompt 约束承担；7 Phase 工作流、Skill 调用、Agent 调度与评测脚本执行不受影响。
 

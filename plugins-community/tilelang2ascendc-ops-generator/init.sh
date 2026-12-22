@@ -103,6 +103,8 @@ Installation paths (CANNBot brand, project level installs into <target-dir>):
   Cursor:   .cursor/{skills,agents}/    (per-skill symlinks auto-created)
   Copilot:  .github/{skills,agents}/    (per-skill symlinks auto-created)
   CodeArts: .codeartsdoer/{skills,agents}/ (per-skill symlinks auto-created)
+  asc-devkit: linked into the project root for OpenCode and DSH
+              (AGENTS.md refers to asc-devkit/docs/... relative to the project root)
 
 Global installation roots:
   OpenCode: ~/.config/opencode        Claude:  ~/.claude
@@ -1425,18 +1427,28 @@ if [ -d "$ASC_DEVKIT_DIR" ]; then
 fi
 
 # asc-devkit 软链：AGENTS.md / Agent 正文里的 asc-devkit/docs/zh/api/ 是相对工程根的路径。
-# 全局安装维持原行为；项目级仅 OpenCode 需要（其余工具保持基线布局不变）。
+# 全局安装维持原行为；项目级 OpenCode 与 DSH 需要链接到工程根（其余工具保持基线布局不变）。
+# DSH 的工程根是 PROJECT_ROOT（AGENTS.md 与 .dsh/ 所在目录），不传目标目录时可能是当前目录的仓库根。
 if [ -d "$ASC_DEVKIT_DIR" ]; then
     if [ "$LEVEL" = "global" ]; then
         ln -sfn "$(realpath "$ASC_DEVKIT_DIR")" "$CONFIG_ROOT/asc-devkit"
         ok "asc-devkit → $CONFIG_ROOT/"
-    elif [ "$TOOL" = "opencode" ]; then
-        DEVKIT_LINK="$TARGET_DIR/asc-devkit"
-        if [ -L "$DEVKIT_LINK" ] || [ -e "$DEVKIT_LINK" ]; then
+    elif [ "$TOOL" = "opencode" ] || [ "$TOOL" = "dsh" ]; then
+        if [ "$TOOL" = "dsh" ]; then
+            DEVKIT_ROOT="$PROJECT_ROOT"
+        else
+            DEVKIT_ROOT="$TARGET_DIR"
+        fi
+        DEVKIT_LINK="$DEVKIT_ROOT/asc-devkit"
+        if [ -L "$DEVKIT_LINK" ] && [ ! -e "$DEVKIT_LINK" ]; then
+            # 断链（如插件克隆被移动后重装）：目标已不存在，可以安全重建
+            ln -sfn "$(realpath "$ASC_DEVKIT_DIR")" "$DEVKIT_LINK"
+            ok "asc-devkit → $DEVKIT_ROOT/"
+        elif [ -L "$DEVKIT_LINK" ] || [ -e "$DEVKIT_LINK" ]; then
             info "asc-devkit 已存在，跳过：$DEVKIT_LINK"
         else
             ln -sfn "$(realpath "$ASC_DEVKIT_DIR")" "$DEVKIT_LINK"
-            ok "asc-devkit → $TARGET_DIR/"
+            ok "asc-devkit → $DEVKIT_ROOT/"
         fi
     fi
 fi
@@ -1486,6 +1498,9 @@ fi
 
 if [ "$LEVEL" = "project" ] && [ "$TOOL" = "opencode" ] && [ ! -e "$TARGET_DIR/asc-devkit" ]; then
   health_errors="${health_errors}\n  ${YELLOW}⚠${NC} asc-devkit symlink missing in $TARGET_DIR"
+fi
+if [ "$LEVEL" = "project" ] && [ "$TOOL" = "dsh" ] && [ ! -e "$PROJECT_ROOT/asc-devkit" ]; then
+  health_errors="${health_errors}\n  ${YELLOW}⚠${NC} asc-devkit symlink missing in $PROJECT_ROOT"
 fi
 if [ "$TOOL" = "opencode" ]; then
   [ -f "$CANNBOT_DIR/plugin/cannbot-gate.ts" ] || health_errors="${health_errors}\n  ${YELLOW}⚠${NC} gate plugin cannbot-gate.ts missing"
@@ -1621,7 +1636,7 @@ elif [ "$TOOL" = "dsh" ]; then
   echo -e "  ${CYAN}1.${NC} 启动: ${GREEN}dsh${NC}"
   echo -e "  ${CYAN}2.${NC} 输入需求: ${GREEN}${BOLD}生成ascendC算子，npu=0，算子描述文件为 /path/to/op.py，输出到 /path/to/output/${NC}"
   echo -e "  ${DIM}子 Agent 为 prompt 驱动；角色定义参考: $AGENT_DISCOVERY_ROOT/tilelang2ascendc-kernel-generator.md${NC}"
-  echo -e "  ${DIM}派发协议适配器（可选）: bash dsh/install.sh${NC}"
+  echo -e "  ${DIM}派发协议适配器（可选）: bash $PLUGIN_ROOT/dsh/install.sh${NC}"
 elif [ "$TOOL" = "trae" ]; then
   echo -e "  ${CYAN}1.${NC} 通过 CLI/IDE 启动${NC}"
   echo -e "  ${CYAN}2.${NC} 输入需求: ${GREEN}${BOLD}生成ascendC算子，npu=0，算子描述文件为 /path/to/op.py，输出到 /path/to/output/${NC}"
