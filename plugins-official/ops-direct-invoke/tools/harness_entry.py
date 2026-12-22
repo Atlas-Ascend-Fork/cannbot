@@ -46,7 +46,10 @@ def phase_command(provider, prepared):
         files = [str(directory / name / "SKILL.md") for name in sorted(prepared["skills"])]
         prompt = ("先读取当前阶段的 AGENTS.md，按该角色执行。需要技能时直接读取下列阶段文件，"
                   "不要按名称从父项目加载。\n" + "\n".join(files) + "\n" + prompt)
-    return provider.build_command(role, prompt)
+    command = provider.build_command(role, prompt)
+    if provider.name == "claude" and prepared.get("claude_model"):
+        command.extend(["--model", prepared["claude_model"]])
+    return command
 
 
 def main():

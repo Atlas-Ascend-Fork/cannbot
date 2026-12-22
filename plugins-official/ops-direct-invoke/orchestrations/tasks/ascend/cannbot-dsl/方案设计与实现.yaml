@@ -1,0 +1,108 @@
+title: 方案设计与实现
+
+goal:
+  - 由同一开发者探索方案、编码并验证。在满足规格和精度的前提下，面向目标 NPU 和实际负载追求极致性能，交付已验证的最优版本。
+
+approach:
+  - |
+    1、明确优化目标
+
+    以 $WORK_DIR 为根目录。探索顺序、工具和试验次数由开发者决定。
+    从 req-specs/REQUIREMENTS.md、req-specs/spec.yaml、环境记录和实际用例确认支持范围与重点负载。
+    用户给出性能指标时按约定口径优化。未指定时优先降低典型负载的整核耗时，兼顾不同形状和关键边界。
+    除工作流的单算子生成约束外，仅将用户或来源规格明确要求的实现细节作为硬约束。
+
+  - |
+    2、选择算法并实现
+
+    可从推导、原型或直接编码入手。结合计算量、数据搬运和硬件并行度选择算法与流水。
+    不同输入的最优配置不一致时，考虑按输入特征自适应分派。
+    主算子必须单 Kernel 融合。每次调用只启动一次主 DSL Kernel，将初始化、计算、归并和写回融合在内。可按输入选择不同变体，同一 Kernel 可多核并行或协同使用 Cube 与 Vector。
+    唯一允许的额外算子是按需启动一次的 AICPU 前序算子，仅准备 metadata，不承担主计算。遵循已确认的前序决策，使用时写明职责和 metadata 契约。
+    若 REQUIREMENTS 已确定 aclgraph 模式，写明 capture/replay 约束（无 host sync、host tiling 只校验 shape/dtype、输出定形、捕获前预分配、同 stream 同次 capture）与证据范围（值依赖时改变设备值证明重算，探针口径与正式比较器分开）。验证声明变体的 capture/replay 并归档证据。与已确定决策冲突时记录并交回，不自行改变决策或增删算子。
+    将生产入口写入 impl/<op>/<op>.py。导入根为 $WORK_DIR，模块为 impl.<op>.<op>。
+    探索与返工时，按改动选择定向验证范围。优先在目标设备上用代表输入验证关键判断，留意实际分派和规格允许但已有用例未触及的边界。
+    精度通过后仍要排查主要瓶颈。若已发现调整算法、计算引擎或流水可能显著改善重点负载，在本节点结合实际约束判断可行性，或用代表输入做同条件对照，必要时调整设计。
+    局部调优只改进已验收设计内的实现，不把上述设计取舍留给局部调优。
+
+  - |
+    3、验证精度
+
+    沿用 .workflow/reports/test-generation.md 的环境、缓存和冻结测试入口。一阶段通过的用例直接采信。
+
+    （1）任一 dtype 使用 staged_relative 且 reference_mode 为 native（默认）时，最终回归前从生产源码核对实际数值路径，在 design/doc/DESIGN.md 用独占行 <!-- precision:start --> 和 <!-- precision:end --> 标出。即使一阶段全部通过也须保留，供后续调优使用。
+    （2）写清影响舍入的分派条件、各分支实际分块值或计算规则、归并顺序、跨块更新、累加类型和舍入点。只写数学与运算信息，不含源码、实测结果或误差。
+    （3）数值路径变化后重跑受影响用例。仅当 runner 返回 pending_native 时，由本节点按 cannbot-dsl-test-generator 的 references/golden.md，在提示路径直接编写 PyTorch 函数 native_reference，复测原用例。
+    同精度参考按规格独立计算，分块、归并、累加精度和舍入点对齐实际源码。不得调用被测实现、依据输出或误差调整参考，也不另开会话。
+
+  - |
+    4、回归并交付
+
+    精度证据　交付版本须在目标 NPU 上通过冻结 runner 的 --all --require-accelerator。可复用同一版本、输入和环境下的有效完整结果，交付前补齐失效的全量回归。无需为每次试改跑全集。将命令、退出码、加载记录和逐例原始结果归档到 impl/runs/<源码SHA>/。
+    设计说明　在 design/doc/DESIGN.md 简述最终算法、分派、每条生产路径的启动序列和调优须保留的数值与同步语义。数值路径变化时同步更新已有数值段并复测。
+    交付记录　在 impl/DELIVERY.md 写明入口、版本、结果位置、主要性能取舍及其依据、已知限制。有可复用的实验时，注明适用路径、实测条件、原始数据与脚本位置，简述已排除的方向及原因。区分实测、估算与未验证范围。按 cannbot-dsl-code-impl 保留可复测版本和控制台入口。
+
+  - |
+    5、开发中按需查阅的资料
+
+    根据当前问题选读，已有依据时可直接实现，无需逐项查阅。
+
+    （1）选择计算流、切分和分派时，查 cannbot-dsl-op-design。可据此分析重复访存、缓冲轮转和跨块重叠，比较自适应分派与统一配置。
+    （2）寻找可复用的算法时，查 ops-design-paradigms。结合规格中的 op.paradigms 和实际公式识别组合范式，按索引选通用层和 DSL 适配层。缺少专用适配时参考 DSL 通用方法。
+    （3）核对芯片架构、指令和数据通路支持时，查 npu-arch。核数、容量和带宽按目标 SKU 与实际环境核实。
+    （4）需要估算或比较方案时，查 ops-theoretical-performance-estimation。内置 Roofline 仅适用于 Ascend950（DAV_3510）RegBase 纯 Vector。用 OpModel 评估 Cube、Vector 或混合流水时，读该技能内的 ops-opmodel-toolkit/SKILL.md，核对已装 wheel、模型和硬件配置的支持范围。设备收益以同条件实测为准。
+    （5）接通生产路径、验证分支与尾块、定位编译或数值偏差时，查 cannbot-dsl-code-impl 的实现指引。对比候选时可用其 scripts/benchmark_cases.py 直接加载冻结用例和两个版本，或用 scripts/npu_replay.py 自定义批量计时。独立局部调优由后续节点执行。
+    （6）组织 Host、Kernel 和导出入口或编写生产代码时，查 cannbot-dsl-best-practice 的整体实现与生产代码规范。融合流水、缓冲复用、同步和向量计算按专题选读。对照 reference/cannbot-dsl/ 中的样例和文档，以当前安装版本核实 API。
+    （7）核对冻结测试入口、两阶段精度判定和结果时，查 cannbot-dsl-test-generator 的测试说明。沿用已有测试包，按第 3 步处理待裁决用例。
+
+procedure:
+  - |
+    1、生产路径
+
+    只验收交付版本，不考核设计过程、工具、候选数量或探索记录。
+    对照用户要求和冻结规格检查支持域、输出、异常和边界。按风险核查分派、尾块、资源、读写归属、同步和复用。硬件限制可查 npu-arch。
+    越界、路径错误、回退到参考计算或针对评测输入硬编码，均退回。
+    按每次调用核对单 Kernel 融合。沿公开入口、前处理钩子和实际分派追到启动点，主 DSL Kernel 必须恰好启动一次，另可有至多一次仅准备 metadata 的 AICPU 前序调用。拆分主计算、重复启动同一 Kernel 或夹带其他设备算子均退回。
+    核对生产源码和已有运行证据。启动归属不清时要求补充完整调用的设备记录，不能按源码定义数或 profiler 行数判定。
+    若要求 aclgraph，核对 AICPU 前序决策、适用的 metadata 契约和声明变体的入图与回放证据，缺失必要验证时退回。
+
+  - |
+    2、精度证据
+
+    核实源码、加载模块、环境和冻结测试身份。核对目标 NPU 的完整 --all --require-accelerator 记录、退出码、逐例结果及 test/testcase_output/verification.json。
+    按 cannbot-dsl-test-generator 复核两阶段判定。对可能触发独立同精度比较的路径，核实数值段与最终源码的分块、归并、累加与转换一致。进入二阶段时，核对同精度参考是否独立计算、与实际数值路径一致，并检查原用例复测结果。
+    关键参数缺失、数值路径不一致、仍待裁决、缺测、结果过期或判据被改动，均退回。
+
+  - |
+    3、性能与交接
+
+    对照实际负载和生产路径核实性能结论。有明确指标时按约定验收，否则核实主要取舍的依据，不另设耗时门槛或要求证明全局最优。
+    对照 impl/DELIVERY.md 和生产实现，检查影响重点负载的重大设计取舍。若已识别出可能带来显著收益的方案，却没有依据说明为何暂不采用，或仍依赖局部调优改变算法、计算引擎或流水，退回本节点并指出受影响的负载和未决问题。
+    有合理依据保留当前设计时，可将其他方向列为后续建议，无需逐一实现。
+    确认下游能定位、复测最终实现。
+    退回时一次列明输入或代码位置、违反的要求及影响，修复方式由开发者决定。有精度保底版本时说明适用范围和未满足项，保底不能替代通过。
+
+acceptance:
+  - test -s "$WORK_DIR/impl/<op>/<op>.py"
+  - test -s "$WORK_DIR/impl/DELIVERY.md"
+  - test -s "$WORK_DIR/design/doc/DESIGN.md"
+  - test -s "$WORK_DIR/test/testcase_output/verification.json"
+
+out_of_scope:
+  - 不改需求、规格、用例、主参考、冻结的测试入口、比较器、阈值或调度状态。
+  - 开发期间可自主测速和改进。交付后的局部调优、可选多轮优化和后续交付由独立节点执行。
+
+context:
+  execute:
+    skills:
+      - cannbot-dsl-op-design
+      - cannbot-dsl-code-impl
+      - cannbot-dsl-test-generator
+      - cannbot-dsl-best-practice
+      - ops-design-paradigms
+      - ops-theoretical-performance-estimation
+      - npu-arch
+  verify:
+    skills:
+      - cannbot-dsl-test-generator
+      - npu-arch

@@ -54,7 +54,7 @@ class DeliveryTests(unittest.TestCase):
                                                               documentation=documentation, performance=performance))
                 validate_dsl_delivery(graph)
                 nodes = {node['id']: node for node in graph['nodes']}
-                tail = 'implementation'
+                tail = 'local-tuning'
                 if performance:
                     self.assertEqual(nodes['performance-optimize']['depends_on'], [tail])
                     tail = 'performance-optimize'
@@ -149,7 +149,7 @@ class DeliveryTests(unittest.TestCase):
 
 def delivery_graph_fixture():
     ids = [
-        "implementation", "performance-optimize", "delivery-baseline",
+        "design-implementation", "local-tuning", "performance-optimize", "delivery-baseline",
         "delivery-review", "delivery-fix", "documentation",
     ]
     return {"workflow": "op-dev", "nodes": [
@@ -161,14 +161,16 @@ def delivery_graph_fixture():
 class LaunchValidationTests(unittest.TestCase):
 
     def test_each_broken_delivery_dependency_is_rejected(self):
-        for index in range(1, 6):
+        for index in range(1, len(delivery_graph_fixture()["nodes"])):
             data = delivery_graph_fixture()
             data["nodes"][index]["depends_on"] = ["unrelated"]
             with self.subTest(index=index), self.assertRaises(ValueError):
                 validate_dsl_delivery(data)
 
     def test_missing_nodes_and_mixed_legacy_are_rejected(self):
-        for missing in ("implementation", "delivery-baseline", "delivery-review", "delivery-fix"):
+        for missing in (
+            "design-implementation", "local-tuning", "delivery-baseline", "delivery-review", "delivery-fix",
+        ):
             data = delivery_graph_fixture()
             data["nodes"] = [n for n in data["nodes"] if n["id"] != missing]
             with self.subTest(missing=missing), self.assertRaises(ValueError):
@@ -200,7 +202,7 @@ class LaunchValidationTests(unittest.TestCase):
             work = Path(temp)
             path = work / "workflow.yaml"
             data = delivery_graph_fixture()
-            data["nodes"][-1]["depends_on"] = ["implementation"]
+            data["nodes"][-1]["depends_on"] = ["local-tuning"]
             path.write_text(yaml.safe_dump(data))
             before = path.read_bytes()
             args = SimpleNamespace(template=None)

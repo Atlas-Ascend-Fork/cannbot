@@ -574,7 +574,9 @@ def validate_node_context(node, binding, task_id, sidecar, context, platforms):
         phase_identity(context, role, skills)
 
 
-def freeze_graph_inputs(path, workflow, graphs, confirmed):
+def freeze_graph_inputs(path, workflow, graphs, confirmed, claude_session=None):
+    manifest = {"workflow": str(Path(workflow).resolve()), "graphs": graphs,
+                "confirmed_inputs": confirmed}
     if path.exists():
         previous = read_json(path)
         if previous["workflow"] != str(Path(workflow).resolve()):
@@ -584,8 +586,16 @@ def freeze_graph_inputs(path, workflow, graphs, confirmed):
         for name, expected in previous["graphs"].items():
             if graphs.get(name) != expected:
                 raise ValueError(f"frozen workflow changed or missing: {name}")
-    write_json(path, {"workflow": str(Path(workflow).resolve()), "graphs": graphs,
-                      "confirmed_inputs": confirmed})
+        if claude_session and "claude_model" in previous:
+            manifest["claude_model"] = previous["claude_model"]
+    elif claude_session and os.path.lexists(claude_session):
+        # The console records the resolved model, including when the user chose the default.
+        session = read_json(claude_session)
+        model = session.get("model") if isinstance(session, dict) else None
+        if not isinstance(model, str) or not re.fullmatch(r"(?!-)[^\s\x00-\x1f]{1,160}", model):
+            raise ValueError("invalid or missing main Claude model in claude-session.json")
+        manifest["claude_model"] = model
+    write_json(path, manifest)
 
 
 def confirm_round_inputs(manifest, deliverables, required_inputs):
@@ -654,13 +664,14 @@ def validate_graph_context(workflow, work, context):
             bindings[task_id] = declarations[node["id"]]
             validate_node_context(node, bindings[task_id], task_id, sidecar, context, platforms)
         visiting.remove(path)
+        return data.get("workflow")
 
     path = work / "run-inputs.json"
     lock_dir = work / ".workflow"
     lock_dir.mkdir(parents=True, exist_ok=True)
     with (lock_dir / "inputs.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        visit(Path(workflow))
+        kind = visit(Path(workflow))
         for point in context["selection"]["preferences"].get("review_points", []):
             by_id = point in nodes and nodes[point].get("require_approval")
             by_prompt = any(isinstance(node.get("require_approval"), list)
@@ -668,7 +679,10 @@ def validate_graph_context(workflow, work, context):
             if not by_id and not by_prompt:
                 raise ValueError(f"requested review point is not bound to require_approval: {point}")
         hashes = confirm_round_inputs(path, Path(context["deliverables_dir"]), required_inputs)
-        freeze_graph_inputs(path, workflow, graphs, hashes)
+        claude_session = None
+        if kind == "op-dev" and context["selection"]["language"] == "dsl" and context["provider"] == "claude":
+            claude_session = Path(context["project_root"]) / ".cannbot/claude-session.json"
+        freeze_graph_inputs(path, workflow, graphs, hashes, claude_session)
     return bindings
 
 
@@ -885,6 +899,8 @@ def prepare_phase(entry, work, context=None):
     envelope = {"task_id": task_id, "phase": phase, "role": role, "cwd": str(cwd),
                 "identity": str(identity), "sandbox": str(sandbox), "cwd_allowlist": [str(cwd)],
                 "skills": {n: str(p) for n, p in skills.items()}, "env": env}
+    if "claude_model" in inputs:
+        envelope["claude_model"] = inputs["claude_model"]
     return write_phase_context(cwd, envelope, skill_dir, entry["prompt"])
 
 

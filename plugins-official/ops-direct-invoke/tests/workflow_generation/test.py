@@ -38,7 +38,14 @@ def _assert_flash_node(testcase, node, declaration, template, contexts, front_ta
         found.add(task.stem)
         testcase.assertTrue(node["approach"])
         testcase.assertTrue(node["procedure"])
-
+    if node["id"] not in {"requirements-spec", "design-implementation"}:
+        return
+    for field in ("approach", "procedure"):
+        with testcase.subTest(field=field):
+            instructions = "\n".join(node[field])
+            testcase.assertIn("单 Kernel 融合", instructions)
+            testcase.assertIn("AICPU", instructions)
+            testcase.assertNotIn("多 kernel 授权", instructions.lower())
 
 
 class WorkflowGenerationTests(unittest.TestCase):
@@ -62,7 +69,7 @@ class WorkflowGenerationTests(unittest.TestCase):
     def test_flash_main_template_preserves_tasks_and_stage_contexts(self):
         template = SCRIPTS.parent / "orchestrations/workflows/ascend/cannbot-dsl/op-dev.yaml"
         reference = load_yaml(template)
-        front_tasks = {"工作区与环境准备", "需求与规格", "性能用例准备", "方案设计"}
+        front_tasks = {"工作区与环境准备", "需求与规格", "性能用例准备", "黑盒用例与主参考生成", "方案设计与实现"}
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / "workflow.yaml"
             result = subprocess.run(
@@ -73,11 +80,24 @@ class WorkflowGenerationTests(unittest.TestCase):
             contexts = load_yaml(Path(str(output) + ".contexts.yaml"))
             self.assertEqual(graph["max_parallel"], reference["max_parallel"])
             self.assertEqual(len(graph["nodes"]), len(reference["nodes"]))
+            deps = {node["id"]: node["depends_on"] for node in graph["nodes"]}
+            self.assertCountEqual(deps["test-generation"], ["requirements-spec", "performance-cases"])
+            self.assertEqual(deps["design-implementation"], ["test-generation"])
+            self.assertEqual(deps["local-tuning"], ["design-implementation"])
             found = set()
             for node, declaration in zip(graph["nodes"], reference["nodes"]):
                 with self.subTest(node=node["id"]):
                     _assert_flash_node(self, node, declaration, template, contexts, front_tasks, found)
             self.assertEqual(found, front_tasks)
+
+            spec = next(node for node in graph["nodes"] if node["id"] == "requirements-spec")
+            for phase in ("execute", "verify"):
+                self.assertIn("cannbot-dsl-test-generator", contexts[spec["id"]][phase]["skills"])
+            self.assertIn(
+                '"$PYTHON" "$EXTERNAL_SKILLS_DIR/cannbot-dsl-test-generator/scripts/'
+                'check_tolerance.py" --spec "$WORK_DIR/req-specs/spec.yaml"',
+                spec["acceptance"],
+            )
 
     def write_content_task_fixture(self, folder):
         content = {

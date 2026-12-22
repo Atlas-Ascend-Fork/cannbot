@@ -1,0 +1,41 @@
+title: 局部性能调优
+
+goal:
+  - 在已验收的设计内继续降低整核耗时。保留精度通过、收益明确且未引入明显退化的版本。
+
+approach:
+  - |
+    1、接续已有实现
+
+    以 $WORK_DIR 为根目录。读取 impl/DELIVERY.md、design/doc/DESIGN.md 和生产源码，沿用 .workflow/reports/test-generation.md 的环境、入口和冻结输入。
+    查看 test/testcase.csv 中生效的 performance 用例，复用条件匹配的实测、脚本和缓存。确无生效用例时保留原交付。缺表或设备受阻时说明缺口。
+
+  - |
+    2、自主探索
+
+    结合源码、已有证据和 cannbot-dsl-best-practice，选择值得验证的瓶颈。试验顺序、工具、用例范围和轮次自主决定。可验证相互依赖的组合改动。
+    参考 cannbot-dsl-code-impl/references/tuning/局部性能调优.md。定向精度通过后，用代表输入对照计时。可用该技能的 scripts/benchmark_cases.py 加载冻结用例与两个版本，或用 scripts/npu_replay.py 自定义批量实验。
+    按实际收益和风险复测受影响路径、边界及曾退化的输入。同一机制可共用证据，差异接近波动时加测，瓶颈不清时按需采集流水。
+
+  - |
+    3、交付最终版本
+
+    收益不明确或退化未隔离时恢复已验证版本。沿用有效精度记录，最终源码或相关输入变化时用冻结 runner 在目标 NPU 重跑 --all --require-accelerator。
+    复用实现节点的同精度参考。候选出现 pending_native 时不采纳该候选，保留已验证版本。原版也待裁决时停止调优，说明需由实现节点补齐的参考。
+    有生效性能用例时，在 impl/DELIVERY.md 引用代表用例的整核计时原始记录。试改时对比同条件下的改前、改后耗时并说明取舍，未试改时说明具体原因及依据。保留改动时更新源码身份、适用范围和归档。
+
+acceptance:
+  - 核对最终源码与完整精度记录。存在生效性能用例时，核实最终版本的代表用例计时记录及试改对照或未试改依据。无生效用例时确认范围，保留原交付。
+
+out_of_scope:
+  - 保持已验收的单 Kernel 融合及可选 AICPU 前序调用不变。保持已验收的算法、分派、分核、切块、缓冲、流水、同步和数值语义。不改设计、参考、冻结测试包、上游报告或归档基线。
+  - 全量性能计时由控制台负责，多轮方案寻优归可选性能优化节点。
+
+context:
+  execute:
+    skills:
+      - cannbot-dsl-code-impl
+      - cannbot-dsl-best-practice
+      - cannbot-dsl-test-generator
+  verify:
+    skills: []

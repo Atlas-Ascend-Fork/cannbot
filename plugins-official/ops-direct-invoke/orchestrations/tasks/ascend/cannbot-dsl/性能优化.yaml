@@ -5,7 +5,7 @@ approach:
 - |
   1. 接入输入
 
-    从 `$USER_PROMPT`、`$WORK_DIR/req-specs/spec.yaml`、`REQUIREMENTS.md`、`$WORK_DIR/design/doc/DESIGN.md`、`$WORK_DIR/environment/` 下的 `environment.yaml`、`env_selected_soc.yaml`、`$WORK_DIR/design/soc-info.yaml` 及已验收上游交付件，接入算子代码及版本、Golden 及测试入口、编译构建工程、blackbox/whitebox/performance 全量用例与判定标准、环境、性能目标及修改授权。
+    从 `$USER_PROMPT`、`$WORK_DIR/req-specs/spec.yaml`、`REQUIREMENTS.md`、`$WORK_DIR/design/doc/DESIGN.md`、`$WORK_DIR/environment/` 下的 `environment.yaml`、`env_selected_soc.yaml` 及已验收上游交付件，接入算子代码及版本、Golden 及测试入口、编译构建工程、blackbox/performance 全量用例与判定标准、环境、性能目标及修改授权。
     独立启动且没有上游交付件时，按 `ops-perf-optimize-workflow` Skill 的输入接入规则确认输入并创建或校验请求，无需补造开发流程目录或文档；必需输入缺失时直接向用户补问，无交互条件则报告阻塞，输入齐备前不启动优化。
 - |
   2. 确认性能目标
@@ -18,7 +18,7 @@ approach:
 - |
   4. 执行优化
 
-    加载 `ops-perf-optimize-workflow` Skill，按其中的要求执行。
+    加载 `ops-perf-optimize-workflow` Skill，按其中的要求执行。由开发主图接入时，沿用开发工作区的冻结入口、规格与当前计算流，保持数值路径。复用实现节点的同精度参考，出现 pending_native 的候选不得采纳。独立启动沿用输入方的测试契约。
 - |
   5. 写交接
 
@@ -27,7 +27,9 @@ procedure:
 - |
   1. 核对目标与结果
 
-    读取本次已确认输入、环境及性能优化交接，核对采用的性能目标与用户答复一致：已给出时逐项对应，未给出时须有用户明确答复依据；开发流程接入按 blackbox、whitebox、performance 全量用例及判定标准，独立启动按 Skill 已确认请求中的性能用例、功能库存及验收规则核对最终版本的逐例原始结果，确认全部执行通过；流程未完成、用例跳过、结果失败、目标缺失或证据不足时不通过。
+    读取本次已确认输入、环境及性能优化交接，核对采用的性能目标与用户答复一致。
+    开发主图接入时，核对 `verification.json` 中的 `source_file` 和源码哈希与 `perf-optimize/code/` 中选定的副本一致，按 blackbox 和非空 performance 全量用例验收。独立启动时沿用 Skill 已确认请求中的性能用例、功能库存及验收规则。
+    对照最终版本的逐例原始结果，确认全部执行通过。流程未完成、用例跳过、结果失败、目标缺失或证据不足时不通过。
 - |
   2. 核对执行过程
 
@@ -39,6 +41,7 @@ procedure:
 acceptance:
 - 'test -s "$WORK_DIR/perf-optimize/HANDOFF.md"'
 out_of_scope:
+- 开发主图接入时保持单 Kernel 融合，每次调用只启动一次主 DSL Kernel，除至多一个仅准备 metadata 的 AICPU 前序算子外，不得增加设备算子。
 - 未经授权修改规格、设计、Golden、runner、测试用例、判定标准或写出约定范围。
 context:
   execute:

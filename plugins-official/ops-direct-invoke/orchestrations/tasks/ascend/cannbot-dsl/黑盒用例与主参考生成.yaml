@@ -1,0 +1,84 @@
+title: 黑盒用例与主参考生成
+
+goal:
+  - 按已验收规格独立设计黑盒用例，交付主 Golden 和固定测试入口。全部生效的黑盒及性能用例完成 CPU 准备后统一验收。
+
+approach:
+  - |
+    1、确认输入
+
+    以 $WORK_DIR 为根目录。用 "$PYTHON" 运行 $EXTERNAL_SKILLS_DIR/cannbot-dsl-test-generator/scripts/ 下的脚本。
+    读取 req-specs/spec.yaml、req-specs/REQUIREMENTS.md、用户测试要求、环境记录和 test/testcase.csv。
+    若有 .workflow/reports/spec-validation-exceptions.yaml，承接适用的下游义务。
+    保留 performance 组的行数、顺序和全部字段。唯一例外是在原本为空的 design_ref 中填写对应的真实规格路径，不覆盖已有引用。
+    需要补齐时按 case_id 传入引用映射，用 build_performance_cases.py --spec req-specs/spec.yaml --test-dir test --bind-refs 显式绑定，输入格式见测试 Skill。
+    用 build_performance_cases.py --spec req-specs/spec.yaml --test-dir test 只读复核并记录退出码，空组合法。冻结输入与规格冲突时报告具体用例和字段，不改配方。
+
+  - |
+    2、设计黑盒用例
+
+    （1）用 build_blackbox_cases.py --spec req-specs/spec.yaml --test-dir test --inventory 核对规格要求。
+    （2）复用有效用例，覆盖接口、类型、合法域、关键边界和明确的异常行为。对动态维度，在规格允许的范围内选择能暴露隐含限制的输入，兼顾维度间的关系和退化情形。写明输入、规格关联和预期，避免将内部算法写成断言。
+    （3）用 update_case_group.py --test-dir test --sheet blackbox 只更新黑盒组。
+    （4）执行 build_blackbox_cases.py --spec req-specs/spec.yaml --test-dir test --coverage > test/coverage.json。检查退出码、必测路径与排除理由。结合布局对照 shape_observations 中的实际取值，按风险补齐遗漏，不以固定数量或比例代替判断。
+
+  - |
+    3、编写主参考
+
+    在 test/<op>_golden.py 实现规格的数学语义、输出契约和精度策略。提供 SPEC_REFS、完整元数据、输入物化、主函数和 simulate。
+    默认使用高精度，仅保留规格明确要求的舍入。不得依赖生产算法、设计文档或被测输出。
+    执行 prepare_golden.py --primary --spec req-specs/spec.yaml --test-dir test 安装固定入口和辅助模块。
+
+  - |
+    4、在 CPU 上准备全部用例
+
+    沿用工作区环境，将 <op> 替换为实际算子名。核对实际输入、输出结构、shape、dtype、异常和非有限值，不调用生产算子。
+
+    export CANNBOTDSL_CASE_CACHE_DIR="$WORK_DIR/test/case-cache"
+    export CANNBOTDSL_NATIVE_REFERENCE_DEVICE=npu
+    "$PYTHON" "$WORK_DIR/test/test_<op>.py" --prepare-only --all --device cpu
+
+  - |
+    5、交接与返工
+
+    在 .workflow/reports/test-generation.md 记录覆盖、命令与退出码、解释器、环境、缓存和限制。
+    给出 --all --device <目标设备> --require-accelerator 复测模板，注明 PYTHONPATH 的工作目录根、CANNBOTDSL_OP_MODULE=impl.<op>.<op> 和 CANNBOTDSL_OP_ENTRY。
+    返工只修受影响的规格引用、黑盒用例或参考，更新覆盖报告并重做失效的准备。复用有效缓存，上游冲突如实报告。
+
+procedure:
+  - |
+    1、用例覆盖
+
+    用例与主参考统一验收，不追加中间审批、测试组或设备结果。
+    对照规格和用户要求独立检查输入配方、预期、必测行为和排除理由。对动态形状，检查用例是否只覆盖了合法域的特殊子集，结合风险判断遗漏的影响。确认覆盖报告对应当前用例，黑盒可检出违背规格的行为，性能组除补齐空引用外保持原样。核对引用与实际用例相符，性能用例校验失败不得放行。
+
+  - |
+    2、主参考与 CPU 准备
+
+    对照规格复核主参考的数学语义、容差、输入输出及异常处理。
+    检查固定入口、全部生效用例的 CPU 准备结果、test/testcase_output/prepared.json 和复测命令。CPU 准备通过不代表生产精度通过。
+
+  - |
+    3、统一裁决
+
+    两部分均满足要求才通过。退回时一次列明影响执行、覆盖或判定的具体用例、依据与影响。
+
+acceptance:
+  - test -s "$WORK_DIR/test/coverage.json"
+  - test -s "$WORK_DIR/test/testcase.csv"
+  - test -s "$WORK_DIR/test/<op>_golden.py"
+  - test -s "$WORK_DIR/test/test_<op>.py"
+  - test -s "$WORK_DIR/test/cannbotdsl_case_contract.py"
+  - test -s "$WORK_DIR/test/cannbotdsl_case_cache.py"
+  - test -s "$WORK_DIR/test/cannbotdsl_reference.py"
+  - test -s "$WORK_DIR/test/testcase_output/prepared.json"
+  - test -s "$WORK_DIR/.workflow/reports/test-generation.md"
+
+out_of_scope:
+  - 不改规格、比较器、阈值及性能组的冻结字段。不生成白盒、Unit、TDD、同精度函数或生产代码，不做设备验证。
+
+context:
+  execute:
+    skills: [cannbot-dsl-test-generator]
+  verify:
+    skills: [cannbot-dsl-test-generator]

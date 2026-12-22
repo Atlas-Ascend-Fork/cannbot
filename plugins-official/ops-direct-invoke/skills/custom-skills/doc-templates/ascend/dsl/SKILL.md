@@ -5,8 +5,6 @@ description: 说明 Ascend CANNBot-DSL 节点的报告与证据记录约定，�
 
 # DSL 报告与证据
 
-按[报告使用说明](usage.md)记录本节点报告。DSL 的 spec、设计、Unit、casebook、环境 YAML 与性能工作流报告保留原 Skill 格式，不另造 schema。
-
-报告引用 CODE_DIR 的完整 SHA、冻结测试及实际公开入口，区分 JIT/AOT 与环境 full/compile_only，保留 blackbox/whitebox/tdd 的 case 身份和结果。报告不证明执行或性能通过。
-
-当前 DSL 任务按需引用本 Skill 的 templates/ 下设计落稿、测试交接、性能契约及证据资料；仅承接任务已有要求，不新增门槛。跨模块脚本与协议通过本轮 OPS_DIRECT_INVOKE_ROOT 定位，不能按扁平安装后的父目录推导。
+- 按任务约定分别记录执行结果与验收结论，报告文件名包含完整节点 ID。引用原 Skill 的产物和证据路径，不重复建表。
+- 核对最终源码的完整 SHA、实际入口、构建及加载版本、冻结用例与逐例结果。区分编译模式（JIT/AOT）与环境能力（full/compile_only）。
+- 标明实测范围，区分通过、失败、跳过与未执行。多轮寻优复用原生记录，按交接清单核对最终版本和结束原因。

@@ -225,8 +225,9 @@ def validate_delivery_chain(by_id):
     baseline_needed = "delivery-review" in by_id or "documentation" in by_id
     if ("delivery-baseline" in by_id) != baseline_needed:
         raise ValueError("delivery baseline must precede review or documentation")
-    previous = "implementation"
-    for key in ("performance-optimize", "delivery-baseline", "delivery-review", "delivery-fix", "documentation"):
+    previous = "design-implementation"
+    for key in ("local-tuning", "performance-optimize", "delivery-baseline",
+                "delivery-review", "delivery-fix", "documentation"):
         if key not in by_id:
             continue
         node = by_id[key]
@@ -247,7 +248,8 @@ def validate_dsl_delivery(definition):
         raise ValueError("delivery selection must be assembled before --yaml launch")
     validate_dsl_perf_tail(definition)
     by_id = delivery_nodes(definition)
-    modern = {"performance-optimize", "delivery-baseline", "delivery-review", "delivery-fix"}
+    modern = {"design-implementation", "local-tuning", "performance-optimize",
+              "delivery-baseline", "delivery-review", "delivery-fix"}
     legacy = {"perf-opt", "review-fix"}.intersection(by_id)
     if not modern.intersection(by_id):
         if "documentation" in by_id and "implementation" in by_id and not legacy:
@@ -255,8 +257,8 @@ def validate_dsl_delivery(definition):
         return
     if legacy:
         raise ValueError("op-dev cannot mix legacy and delivery extension nodes")
-    if "implementation" not in by_id:
-        raise ValueError("delivery requires implementation")
+    if not {"design-implementation", "local-tuning"}.issubset(by_id):
+        raise ValueError("delivery requires design-implementation and local-tuning")
     validate_delivery_chain(by_id)
 
 

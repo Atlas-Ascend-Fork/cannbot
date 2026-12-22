@@ -1,4 +1,4 @@
-use_when: CANNBotDSL 唯一正式开发主图。启动前按需求问卷确认 delivery.mode：quick（快速开发，默认预选）或 complete（完整交付，默认挂载 Review 与文档交付）；已有明确要求直接沿用，未答不当作确认。复制本模板为本轮引用图，仅修改 delivery 配置：mode 为 quick/complete；review、documentation 为可选布尔值，省略时随模式；performance 默认为 false，仅在用户确认多轮寻优且目标、case、预算齐备时设 true。组装器自动连接 implementation → 可选性能优化 → 可选 Review → 可选文档交付；不手改扩展依赖。完整交付明确裁剪模块时记录用户依据。最终汇总按已挂载能力选择交付：有 documentation 使用 DELIVERY.md；仅有 Review 使用 delivery/HANDOFF.md 与 reviewed.json；仅有性能优化使用 perf-optimize/HANDOFF.md；均未挂载使用 impl/DELIVERY.md，不回退到上游旧版本。快速开发保留全部基础验证、源码及证据索引。
+use_when: CANNBotDSL 唯一正式开发主图。启动前按需求问卷确认 delivery.mode：quick（快速开发，默认预选）或 complete（完整交付，默认挂载 Review 与文档交付）；已有明确要求直接沿用，未答不当作确认。复制本模板为本轮引用图，仅修改 delivery 配置：mode 为 quick/complete；review、documentation 为可选布尔值，省略时随模式；performance 默认为 false，仅在用户确认多轮寻优且目标、case、预算齐备时设 true。按模板依赖执行。需求与规格、性能用例准备并行，汇合后依次执行 test-generation（黑盒用例与主参考生成）→ design-implementation（方案设计与实现） → local-tuning（局部性能调优，复用已有实测，按需诊断，无生效性能用例时保留原交付）→ 可选多轮性能优化 → 可选 Review → 可选文档交付；不手改扩展依赖。完整交付明确裁剪模块时记录用户依据。最终汇总按已挂载能力选择交付：有 documentation 使用 DELIVERY.md；仅有 Review 使用 delivery/HANDOFF.md 与 reviewed.json；仅有性能优化使用 perf-optimize/HANDOFF.md；均未挂载使用 impl/DELIVERY.md，不回退到上游旧版本。快速开发保留全部基础验证、源码及证据索引。
 delivery:
   mode: quick
   performance: false
@@ -31,18 +31,9 @@ nodes:
   verifier: ops-direct-invoke-verifier
   max_retries: 1
   on_exhaust: exit
-- id: blackbox-design
+- id: test-generation
   task_type: normal
-  yaml: ../../../tasks/ascend/cannbot-dsl/黑盒用例设计.yaml
-  depends_on:
-  - requirements-spec
-  executor: ops-direct-invoke-architect
-  verifier: ops-direct-invoke-verifier
-  max_retries: 2
-  on_exhaust: exit
-- id: solution-design
-  task_type: normal
-  yaml: ../../../tasks/ascend/cannbot-dsl/方案设计.yaml
+  yaml: ../../../tasks/ascend/cannbot-dsl/黑盒用例与主参考生成.yaml
   depends_on:
   - requirements-spec
   - performance-cases
@@ -50,22 +41,21 @@ nodes:
   verifier: ops-direct-invoke-verifier
   max_retries: 2
   on_exhaust: exit
-- id: test-integration
+- id: design-implementation
   task_type: normal
-  yaml: ../../../tasks/ascend/cannbot-dsl/Golden与白盒准备及测试集成.yaml
+  yaml: ../../../tasks/ascend/cannbot-dsl/方案设计与实现.yaml
   depends_on:
-  - blackbox-design
-  - solution-design
-  executor: ops-direct-invoke-architect
-  verifier: ops-direct-invoke-verifier
-  max_retries: 2
-  on_exhaust: exit
-- id: implementation
-  task_type: normal
-  yaml: ../../../tasks/ascend/cannbot-dsl/实现与自检.yaml
-  depends_on:
-  - test-integration
-  executor: ops-direct-invoke-developer
+  - test-generation
+  executor: ops-direct-invoke-dsl-developer
   verifier: ops-direct-invoke-verifier
   max_retries: 3
+  on_exhaust: exit
+- id: local-tuning
+  task_type: normal
+  yaml: ../../../tasks/ascend/cannbot-dsl/局部性能调优.yaml
+  depends_on:
+  - design-implementation
+  executor: ops-direct-invoke-developer
+  verifier: ops-direct-invoke-verifier
+  max_retries: 2
   on_exhaust: exit

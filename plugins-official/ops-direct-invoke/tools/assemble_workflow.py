@@ -529,6 +529,7 @@ def assemble_complete_workflow(definition, base):
 DSL_ROLES = frozenset(
     {
         "ops-direct-invoke-architect",
+        "ops-direct-invoke-dsl-developer",
         "ops-direct-invoke-perf-coordinator",
         "ops-direct-invoke-developer",
         "ops-direct-invoke-verifier",
@@ -630,9 +631,9 @@ def configure_delivery(definition):
         raise ValueError("delivery switches must be booleans")
     nodes = definition.get("nodes")
     if not isinstance(nodes, list) or not all(isinstance(n, dict) for n in nodes):
-        raise ValueError("delivery requires the implementation node")
-    if not any(n.get("id") == "implementation" for n in nodes):
-        raise ValueError("delivery requires the implementation node")
+        raise ValueError("delivery requires a list of nodes")
+    if not any(n.get("id") == "local-tuning" for n in nodes):
+        raise ValueError("delivery requires the local-tuning node")
     root = Path(__file__).resolve().parents[1]
     catalogue_path = root / "orchestrations/extensions/cannbot-dsl/delivery.yaml"
     catalogue = load_yaml(catalogue_path)["nodes"]

@@ -14,7 +14,7 @@ delivery:
 
 节点、角色、预算和完整依赖声明在 `orchestrations/extensions/cannbot-dsl/delivery.yaml`；组装器按明确选择过滤节点，沿未启用节点回溯依赖，不在脚本中维护另一份角色和预算。
 
-组装器连接主链 implementation → 可选 performance-optimize → 按需 delivery-baseline → 可选 delivery-review/delivery-fix → 可选 documentation。Review 与文档均未启用时不生成额外交付节点，快速开发直接使用 impl/DELIVERY.md 或性能优化 HANDOFF.md。基础完整精度、独立验收及已有性能用例的设备测量不受模式开关影响。
+组装器连接主链 design-implementation → local-tuning → 可选 performance-optimize → 按需 delivery-baseline → 可选 delivery-review/delivery-fix → 可选 documentation。Review 与文档均未启用时不生成额外交付节点，快速开发直接使用 impl/DELIVERY.md 或性能优化 HANDOFF.md。基础完整精度、独立验收及已有性能用例的设备测量不受模式开关影响。
 
 ## 最终版本交接
 
@@ -38,7 +38,7 @@ delivery:
 }
 ```
 
-示例数组仅示意格式，实际 inputs 必须覆盖规格、设计/selection、固定 runner、CSV 及实际环境配置；evidence 必须覆盖上游交接、完整设备执行命令与退出码、加载记录、各适用组原始逐例结果以及存在 active performance 时的测量记录。错误匹配器、激活约定及完整运行命令从原交接沿用，不因 manifest 未列专门字段而丢弃。
+示例数组仅示意格式，实际 inputs 必须覆盖规格、最终设计说明、固定 runner、CSV 及实际环境配置；evidence 必须覆盖上游交接、完整设备执行命令与退出码、加载记录、各适用组原始逐例结果以及存在 active performance 时的测量记录。错误匹配器、激活约定及完整运行命令从原交接沿用，不因 manifest 未列专门字段而丢弃。
 
 用本轮固定 `scripts/delivery_version.py --input <描述.json> --output <新版本.json>` 捕获源码、测试、输入和证据哈希；`--manifest <版本.json>` 只读复核。source_root 只指实际生产源码树，test_root 指冻结测试包，results_root 指已归档原始结果。源码和测试树不能包含指向原目录的软链接；缓存与测试输出不纳入源码身份，独立依赖应在交接中列清并纳入 inputs，不能藏在缓存中。工具不运行测试、不判定语义或功能通过，独立验收仍审查实际原始证据。
 

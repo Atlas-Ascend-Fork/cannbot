@@ -1,55 +1,81 @@
 title: 需求与规格
+
 goal:
-- 根据已确认需求生成可被下游消费的 spec.yaml，并保存最小来源与校验记录。
+  - 把已确认需求转为下游可用的 `req-specs/spec.yaml`，保留需求依据、精度策略与校验结果。
+
 approach:
-- |
-  1. 读取已确认需求与来源
+  - |
+    1、确定需求边界
 
-    读取用户需求、需求分析和必要附件；只使用当前任务需要的来源，不扫描整个工作区或寻找最新参考仓。
-- |
-  2. 生成规格与需求记录
+    以 $WORK_DIR 为根目录，使用 cannbot-dsl-spec-gen 的规格、精度和校验规则。
+    读取用户需求、需求分析和必要附件。只查本任务需要的来源，不扫描整个工作区或寻找最新参考仓。
+    摘要若要求保留 Golden 的运算顺序、中间精度或舍入点，回查用户原话和来源规格。保留明确规定的数值行为及依据，仅由代码推断的细节只作参考。
 
-    使用 `cannbot-dsl-spec-gen` 按已确认需求与该 Skill 的规格及精度契约生成 `$WORK_DIR/req-specs/spec.yaml`：完整保留用户或来源规格已明确的标准与语义，未指定部分遵循 Skill 默认规则，只写有来源或明确推导的约束。先从原需求和引用的精度标准确定先比什么、超限后怎么处理、整条用例怎样算通过；只给了误差阈值，不能据此选单阶段。工具无法表达的参考实现交由下游 Golden 完成。在 `$WORK_DIR/req-specs/REQUIREMENTS.md` 仅记录需求来源、交付范围、用户要求、性能目标、关键取舍和未决项，不重复抄写 `spec.yaml` 字段。
-- |
-  3. aclgraph 模式专题
+  - |
+    2、编写规格与需求记录
 
+    req-specs/spec.yaml 保留用户或来源规格明确的标准与语义。只写有依据或可明确推导的约束，未指定部分沿用 Skill 默认规则。工具无法表达的参考计算交给下游 Golden。
+    req-specs/REQUIREMENTS.md 记录来源、范围、用户要求、性能目标、关键取舍和未决项，避免复抄规格字段。
+    在 REQUIREMENTS.md 记录工作流约束：主算子必须单 Kernel 融合，每次调用只启动一次主 Kernel。唯一可选的额外算子是一个 AICPU 前序算子，仅用于准备 metadata，不得分担主计算。
     若需求或提示词声明 aclgraph 模式，在 `REQUIREMENTS.md` 记录并确定：是否要求 aclgraph 入图；是否加入 AICPU 前序算子（需要、不需要或不适用），以及提示词已给出的形态与约束。决策注明来源，作为下游唯一依据；提示词未给出是否加入 AICPU 前序算子时，记入未决项并写明缺口，不自行推断或预设默认。
-- |
-  4. 执行规格校验与问题处置
 
-    按 `cannbot-dsl-spec-gen` 的校验与判定规范对 `$WORK_DIR/req-specs/spec.yaml` 完成校验。在当前阶段目录直接运行 `"$PYTHON" "$EXTERNAL_SKILLS_DIR/cannbot-dsl-spec-gen/scripts/validate_spec.py" "$WORK_DIR/req-specs/spec.yaml" --json > "$WORK_DIR/.workflow/reports/spec-validation.json"`，检查退出码。每次改动规格后重新执行这条命令，使记录中的 `spec_sha256` 对应最终文件。真实规格错误或来源冲突直接修正；确属校验工具能力缺口时，按规范在 `$WORK_DIR/.workflow/reports/spec-validation-exceptions.yaml` 登记原因与下游义务，禁止篡改业务字段造假通过或反复盲目重试。运行过程中缺 Python 包时，可在当前确认环境用 `"$PYTHON" -m pip install <包>`（优先考虑国内源）补装后重跑，包名、版本与退出码记入报告；不更换环境、不改系统 Python 与 CANN 包，装不上按缺口结束。
-- |
-  5. 写执行报告
+  - |
+    3、判定浮点精度策略
 
-    在 `$WORK_DIR/.workflow/reports/requirements-spec.md` 写简短执行报告（记录关键依据、校验结果摘要与遗留事项，叙述控制在约 5KB 内，不重复粘贴完整校验原文）。执行者与验收者共享同一口径，验收只复核产物、关键语义和校验结果。
+    默认　在 numerical_tolerance 写 metric: staged_relative 和 backend: native。保留并映射来源阈值，在需求记录注明独立同精度参考义务。
+    仅给阈值或基础通过条件　仅有 rtol/atol 或 MERE/MARE 等摘要时，不能改用 max_relative、mean_relative 等单阶段指标。
+    明确例外　来源明确指定其他策略（如单阶段、max_absolute、cosine_similarity）或明确不需要独立同精度参考时，按原要求覆盖默认值。记录原话、位置和参考义务。
+
+  - |
+    4、校验并交接
+
+    用 cannbot-dsl-spec-gen 校验规格，结果写入 .workflow/reports/spec-validation.json。
+    冻结前执行 acceptance 中的 check_tolerance.py，核对当前规格与测试工具的兼容性。cannbot-dsl-test-generator 在本节点仅用于精度预检。
+    预检失败时根据报错修正规格，保留来源明确的精度要求。修改后重新校验规格并执行预检。
+    确属工具能力缺口时，在 .workflow/reports/spec-validation-exceptions.yaml 登记原因和下游义务，不篡改业务字段或盲目重试。
+    在 .workflow/reports/requirements-spec.md 概述关键依据、校验结果和遗留事项。
+
 procedure:
-- |
-  1. 核对产物与需求一致性
+  - |
+    1、需求与规格
 
-    核对 `$WORK_DIR/req-specs/spec.yaml` 与 `REQUIREMENTS.md` 存在、可解析，且算子语义、支持域和精度声明符合已确认需求及 `cannbot-dsl-spec-gen` 契约。对照原需求和引用的精度标准，核对规格是否保留了已明确的判定条件。发现条件遗漏或无依据选用单阶段时，在规格冻结前退回本节点修正。若需求声明 aclgraph 模式，核对 `REQUIREMENTS.md` 已记录 aclgraph 模式与 AICPU 前序决策及来源，决策缺失时已登记未决项。
-- |
-  2. 核对校验结果与证据一致性
+    以原始需求、来源规格和 cannbot-dsl-spec-gen 契约为准。
+    核对 spec.yaml、REQUIREMENTS.md 可读可解析，语义、支持域、精度声明符合已确认需求和 cannbot-dsl-spec-gen 契约。
+    核对主算子单 Kernel 融合约束及 AICPU 前序范围，遗漏或放宽时退回。
+    回查其他实现限制的原始依据。仅凭 Golden 写法或上游摘要锁定算法、中间精度、舍入点，或遗漏明确数值要求时，指出具体条款及来源缺口。
+    若需求声明 aclgraph 模式，核对 `REQUIREMENTS.md` 已记录 aclgraph 模式与 AICPU 前序决策及来源，决策缺失时已登记未决项。
 
-    按 `cannbot-dsl-spec-gen` 验收规范核对 `spec-validation.json` 的 `spec_sha256` 与 `sha256sum "$WORK_DIR/req-specs/spec.yaml"` 一致，且无未豁免的阻断性错误。若需重跑，使用执行阶段的同一校验命令，将输出重定向至验收阶段当前目录的 `./spec-review.json`。若存在 `spec-validation-exceptions.yaml`，核对工具缺口依据与下游义务合理完整。不追加独立评审表或额外对拍门槛。
-- |
-  3. 按失败口径裁决
+  - |
+    2、精度策略
 
-    只有产物缺失、关键语义或精度规则违背已确认需求与 Skill 契约、无依据新增约束、存在未豁免校验失败或阻碍下游的未决项才失败；章节、编号、报告长度和措辞差异记录建议。
-- |
-  4. 按反馈返工
+    浮点输出默认使用 staged_relative 和 native，需求记录须注明独立同精度参考义务。
+    仅凭 rtol/atol、MERE/MARE 等摘要改用 max_relative 或 mean_relative 时退回，要求保留原阈值并恢复默认策略。
+    其他策略或免除独立同精度参考须有明确原话和出处。
 
-    返工只修受影响字段并重跑受影响校验，不重新开展完整调查。
+  - |
+    3、校验与裁决
+
+    确认 spec-validation.json 对应当前规格，按 cannbot-dsl-spec-gen 核对豁免依据及下游义务。
+    执行 acceptance 中的 check_tolerance.py，预检未通过时退回当前节点并附上报错，不能用规格校验豁免代替预检。
+    仅因产物缺失、违反单算子生成约束、关键语义或精度违规、无依据的新增约束、未豁免校验错误或阻碍下游的未决项退回。
+    章节、编号、篇幅和措辞只记建议。返工只复核受影响项。
+
 acceptance:
-- 'test -s "$WORK_DIR/req-specs/spec.yaml"'
-- 'test -s "$WORK_DIR/req-specs/REQUIREMENTS.md"'
-- 'test -s "$WORK_DIR/.workflow/reports/requirements-spec.md"'
+  - 'test -s "$WORK_DIR/req-specs/spec.yaml"'
+  - '"$PYTHON" "$EXTERNAL_SKILLS_DIR/cannbot-dsl-test-generator/scripts/check_tolerance.py" --spec "$WORK_DIR/req-specs/spec.yaml"'
+  - 'test -s "$WORK_DIR/req-specs/REQUIREMENTS.md"'
+  - 'test -s "$WORK_DIR/.workflow/reports/requirements-spec.md"'
+
 out_of_scope:
-- 不做方案设计、性能建模、测试用例设计、Golden、实现或设备实验。
-- 执行与验收共享本任务的最小交付边界，不追加逐字段来源表、SPEC_REVIEW、人工确认、独立重试或额外参考实现开发。真实语义和精度错误仍阻断。
+  - 不做方案设计、建模、用例设计、Golden、生产实现或设备实验。
+  - 不追加逐字段来源表、SPEC_REVIEW、人工确认、独立重试、对拍或额外参考实现。
+
 context:
   execute:
     skills:
-    - cannbot-dsl-spec-gen
+      - cannbot-dsl-spec-gen
+      - cannbot-dsl-test-generator
   verify:
     skills:
-    - cannbot-dsl-spec-gen
+      - cannbot-dsl-spec-gen
+      - cannbot-dsl-test-generator

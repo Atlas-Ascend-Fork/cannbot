@@ -29,6 +29,8 @@ PLUGIN = Path(__file__).resolve().parents[2]
 REPO = PLUGIN.parents[1]
 sys.path.insert(0, str(PLUGIN / "tools"))
 sys.path.insert(0, str(REPO / "harness/workflow-orchestrator/scripts"))
+from harness_entry import phase_command
+from orchestrator import PROVIDERS
 from workspace import (
     prepare,
     prepare_phase,
@@ -71,7 +73,7 @@ def _assert_flash_skill_binding(testcase, node, bindings, context):
 def _run_flash_front_tasks_bind_skills(testcase):
     template = testcase.source / "orchestrations/workflows/ascend/cannbot-dsl/op-dev.yaml"
     reference = yaml.safe_load(template.read_text(encoding="utf-8"))
-    front_tasks = {"工作区与环境准备", "需求与规格", "性能用例准备", "方案设计"}
+    front_tasks = {"工作区与环境准备", "需求与规格", "性能用例准备", "黑盒用例与主参考生成", "方案设计与实现", "局部性能调优"}
     external = testcase.root / "external"
     front_ids = _prepare_flash_external(template, reference, front_tasks, external)
     testcase.assertEqual(len(front_ids), len(front_tasks))
@@ -748,6 +750,27 @@ class WorkspaceTests(unittest.TestCase):
         workflow.write_text(yaml.safe_dump(split_context(graph)[0]))
         validate_graph_context(workflow, self.work, context)
         self.assertEqual(json.loads((self.work / "run-inputs.json").read_text())["workflow"], str(workflow))
+
+    def test_dsl_claude_model_is_frozen_for_execution_verification_and_retry(self):
+        write_json(self.config, {**json.loads(self.config.read_text()), "tool": "claude"})
+        record = self.root / "execution.json"
+        (self.config.parent / "claude-session.json").symlink_to(record)
+        context = self.freeze(language="dsl", engineering="cannbot-dsl")
+        workflow = self.write_harness_graph()
+        graph = yaml.safe_load(workflow.read_text())
+        graph["workflow"] = "op-dev"
+        workflow.write_text(yaml.safe_dump(graph))
+        write_json(record, {})
+        with self.assertRaisesRegex(ValueError, "claude-session"):
+            validate_graph_context(workflow, self.work, context)
+        write_json(record, {"model": "main-model"})
+        validate_graph_context(workflow, self.work, context)
+        write_json(record, {"model": "different-model"})
+        for phase in ("execute", "verify", "execute"):
+            prepared = prepare_phase(self.entry(phase, "producer"), self.work)
+            command = phase_command(PROVIDERS["claude"], prepared)
+            self.assertEqual(command.count("--model"), 1)
+            self.assertEqual(command[command.index("--model") + 1], "main-model")
 
     def write_harness_graph(self):
         node = {"id": "producer", "task_type": "normal", "title": "fixture", "goal": ["goal"],

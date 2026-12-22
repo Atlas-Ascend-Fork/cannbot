@@ -7,7 +7,7 @@ nodes:
   template: ../../workflows/ascend/cannbot-dsl/perf-opt.yaml
   file: perf-optimize/workflow.yaml
   depends_on:
-  - implementation
+  - local-tuning
 - id: delivery-baseline
   selected_by:
   - review
