@@ -1577,6 +1577,7 @@ class StagedOptimization:
                 self._verify_trial_implementation(
                     source, parent_source, trial, winner, contract_path
                 )
+                self._compile_check(source, folder)
             except (ValueError, OSError, KeyError, TypeError) as exc:
                 trial["implementation_error"] = str(exc)
                 repairs = trial.setdefault("implementation_repairs", [])
@@ -1590,6 +1591,29 @@ class StagedOptimization:
             trial.pop("implementation_error", None)
             break
         return True
+
+    def _compile_check(self, source, folder):
+        """Compile the candidate source before submission (pre-submit precheck).
+
+        A broken build is fed back to the implement role for repair instead of
+        consuming a candidate ID and surfacing only at the candidate build stage.
+        """
+        check_id = f"{folder.name}-precheck"
+        steps = self.steps_factory(check_id)
+        try:
+            steps.build(source)
+        except Exception as exc:
+            logdir = getattr(exc, "logdir", None)
+            tail = ""
+            if logdir:
+                stderr = Path(logdir) / "stderr.log"
+                if stderr.is_file():
+                    tail = "\n".join(
+                        stderr.read_text(errors="replace").splitlines()[-40:]
+                    )
+            raise ValueError(
+                f"candidate build failed: {exc}\n--- build stderr tail ---\n{tail}"
+            ) from exc
 
     def _confirm_pair(
         self, parent, candidate, confirmation, profile_confirmed_candidate, trial
