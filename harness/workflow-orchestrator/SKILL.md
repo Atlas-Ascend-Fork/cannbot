@@ -18,6 +18,7 @@ When running inside DSH with `cannbot_workflow_run` available, follow this branc
 3. Keep the returned `runId` and poll `cannbot_workflow_status` with `waitMs: 10000`.
 4. If any task in the returned `state.tasks` has `status: "awaiting_approval"`, follow [Human approval](#human-approval) using the returned `workDir`, then continue status polling. On a stop request call `cannbot_workflow_cancel`.
 5. Report completion only after the workflow exits successfully. Include failed/skipped tasks and log diagnostics on failure. After a DSH restart, resume with the same YAML and directory and use the newly returned `runId`.
+   On failure, stop after reporting; see [Blackbox rule](#blackbox-rule).
 
 If this is a DSH session but these tools are unavailable, report that the CANNBot plugin must be enabled or updated. Do not substitute a CLI provider.
 
@@ -81,6 +82,7 @@ For questions, use the environment's question tool when available; otherwise ask
    1. Poll `tmux has-session -t <session>` (as above).
    2. Follow [Human approval](#human-approval) with `<work_dir>` to display progress and handle pending approvals.
    Done when: the session has ended, and the log (output + exit status) has been relayed to the user verbatim.
+   On a non-zero exit status, stop here after relaying the log and exit status verbatim; see [Blackbox rule](#blackbox-rule).
 
 ## Human approval
 
@@ -101,3 +103,9 @@ Use the running workflow’s working directory as `<work_dir>` throughout these 
 ## Blackbox rule
 
 orchestrator.py is a blackbox: invoke it with `--help` to discover accepted providers or with the launch command above to run the workflow. Judge it only by its output and exit code. Never read or edit its source.
+
+`<work_dir>/.workflow/`, `<workflow.yaml>`, and all task files under `<work_dir>` belong to the workflow run, not the calling session:
+
+- Never create, edit, delete, back up, or reset `.workflow/status.json`, `.workflow/verdicts/`, `.workflow/orchestrator.lock`, or any other file under `<work_dir>/.workflow/`, and never call internal workflow scripts (such as `init_status.py`, `get_task.py`, `update_status.py`, `verdict_pass.py`, `verdict_fail.py`). Only `orchestrator.py` (or `cannbot_workflow_run` in DSH) and `approve_task.py` may update workflow state.
+- When a workflow fails, stops, or leaves tasks pending or failed, report the failure and log verbatim and stop: never modify `<workflow.yaml>` or any files under `<work_dir>` (code, tests, configs, specs, or data), and never write skipped or downstream task outputs under `<work_dir>` yourself.
+- Never relaunch `orchestrator.py` or `cannbot_workflow_run` to retry a failed workflow unless the user explicitly asks to resume (other than resuming an interrupted run after a DSH restart as described above).
