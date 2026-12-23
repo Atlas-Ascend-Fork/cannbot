@@ -1,0 +1,17 @@
+{
+  "name": "model-recommend-infer-optimize",
+  "description": "推荐模型整网推理优化 Team。以 GE 图模式为核心优化基座（onnx 直接进入；pytorch/HF 经 torchair 转入），覆盖环境基线到回归验收的条目 0-14 与双门禁持续优化循环，内置 GE_SESSION_DEMO 执行框架。",
+  "version": "1.0.0",
+  "author": {
+    "name": "CANNBot"
+  },
+  "homepage": "https://gitcode.com/cann/cannbot",
+  "repository": "https://gitcode.com/cann/cannbot",
+  "license": "CANN-2.0",
+  "agents": [
+    "./agents/model-recommend-infer-runner.md",
+    "./agents/model-recommend-infer-analyzer.md",
+    "./agents/model-recommend-infer-implementer.md",
+    "./agents/model-recommend-infer-reviewer.md"
+  ]
+}
