@@ -159,6 +159,8 @@ def test_level_gates_and_mixed_inventory(captures):
     assert report["level"] == "L2" and not report["passed"]
     first, empty, integer = report["results"]
     assert not first["passed"]
+    assert first["diagnosis"]["evidence"]["worst_index"] == [0]
+    assert "diagnosis" not in empty and "diagnosis" not in integer
     assert 1.2 < first["result"]["mare"] < 1.5
     assert empty["passed"] and empty["result"]["large_count"] == 0
     assert integer["applicable"] is False and integer["standard"] == "original"
@@ -168,6 +170,7 @@ def test_level_gates_and_mixed_inventory(captures):
     code, report = _run(captures, "final")
     assert code == 0
     assert report["passed"]
+    assert all("diagnosis" not in row for row in report["results"])
     assert {(r["inventory"], r["case_id"]) for r in report["results"]} == {
         ("functional", "shared"),
         ("performance", "shared"),

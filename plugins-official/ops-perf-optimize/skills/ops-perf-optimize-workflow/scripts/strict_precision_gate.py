@@ -219,7 +219,29 @@ def baseline_dependencies(manifest_path, capture_path):
     return sorted(capture.dependencies)
 
 
-def evaluate(manifest_path, baseline_path, candidate_path, scope, target_soc=None):
+def _comparison_arrays(original, candidate, base, new, key, idx):
+    actual = candidate.array(new, "actual")
+    _slot_type(actual, base["dtype"])
+    golden = original.array(base, "golden")
+    ref = original.array(base, "actual")
+    path = candidate.file(new["actual"])
+    if path.samefile(original.file(base["golden"])) or (
+        candidate.commit != original.commit
+        and path.samefile(original.file(base["actual"]))
+    ):
+        raise ValueError(f"expected independent candidate capture: {key}, output {idx}")
+    return actual, golden, ref
+
+
+def evaluate(
+    manifest_path,
+    baseline_path,
+    candidate_path,
+    scope,
+    target_soc=None,
+    *,
+    diagnose=False,
+):
     manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
     config = manifest["configuration"]
     if not config.get("strict_precision_mode") or scope not in {"round", "final"}:
@@ -247,19 +269,8 @@ def evaluate(manifest_path, baseline_path, candidate_path, scope, target_soc=Non
                     {**row, "dtype": dtype, "standard": "original", "applicable": False}
                 )
                 continue
-            actual = candidate.array(new, "actual")
-            _slot_type(actual, dtype)
-            golden = original.array(base, "golden")
-            ref = original.array(base, "actual")
-            path = candidate.file(new["actual"])
-            if path.samefile(original.file(base["golden"])) or (
-                candidate.commit != original.commit
-                and path.samefile(original.file(base["actual"]))
-            ):
-                raise ValueError(
-                    f"expected independent candidate capture: {key}, output {idx}"
-                )
-            result = compare(actual, golden, ref, dtype, level, custom)
+            arrays = _comparison_arrays(original, candidate, base, new, key, idx)
+            result = compare(*arrays, dtype, level, custom, diagnose=diagnose)
             results.append({**row, **result})
     report = {
         "implementation": candidate.commit,
@@ -295,7 +306,7 @@ def main():
         else:
             baseline_dependencies(args.manifest, baseline)
         report, _ = evaluate(
-            args.manifest, baseline, args.candidate, args.scope, args.soc
+            args.manifest, baseline, args.candidate, args.scope, args.soc, diagnose=True
         )
         if args.out:
             atomic_json(args.out, report)

@@ -135,49 +135,67 @@ class _Errors:
 def _special_errors(target, golden, baseline, mask, dtype):
     import numpy as np
 
-    if not mask.any():
-        return 0
-    target, golden, baseline = target[mask], golden[mask], baseline[mask]
+    idx = np.flatnonzero(mask)
+    if not idx.size:
+        return idx
+    target, golden, baseline = target[idx], golden[idx], baseline[idx]
     finite = np.isfinite(target)
     # Classify before folding: a finite golden can overflow the output grid.
     golden_match = (finite & np.isfinite(golden) & (target == _fold(golden, dtype))) | (
         ~finite & _equal_or_nan(target, golden)
     )
-    return int(np.count_nonzero(~(golden_match | _equal_or_nan(target, baseline))))
+    return idx[~(golden_match | _equal_or_nan(target, baseline))]
 
 
-def _measure(arrays, dtype, floor, atol, result):
+def _chunks(arrays, dtype):
     import numpy as np
 
-    candidate, golden, baseline = arrays
+    work = np.result_type(np.float32, *(_carrier_dtype(a, dtype) for a in arrays))
+    for start in range(0, arrays[0].size, CHUNK_SIZE):
+        block = slice(start, start + CHUNK_SIZE)
+        target, ref, base = (
+            _decode_chunk(a.flat[block], dtype).astype(work, copy=False) for a in arrays
+        )
+        finite = np.isfinite(target) & np.isfinite(ref) & np.isfinite(base)
+        yield start, target, ref, base, finite
+
+
+def _on_grid(target, carrier, dtype):
+    import numpy as np
+
+    values = target.astype(carrier, copy=False)
+    return np.all(_equal_or_nan(values, _fold(values, dtype)))
+
+
+def _measure(arrays, dtype, floor, atol, result, evidence):
+    import numpy as np
+
+    candidate = arrays[0]
     carriers = [_carrier_dtype(a, dtype) for a in arrays]
     wrong_bfloat = candidate.dtype.name == "bfloat16" and dtype != "bfloat16"
     if wrong_bfloat or (carriers[0].itemsize == 2 and dtype != "float16"):
-        return {**result, "reason": "candidate carrier does not match declared dtype"}
-    work_dtype = np.result_type(np.float32, *carriers)
+        return {
+            **result,
+            "reason": "candidate carrier does not match declared dtype",
+        }, []
     check_grid = candidate.dtype.name != dtype and candidate.dtype != np.dtype("V2")
     observed, original = _Errors(), _Errors()
-    bad_special = 0
+    bad_special = new_nan = new_inf = 0
     with np.errstate(over="ignore", invalid="ignore", divide="ignore", under="ignore"):
-        for start in range(0, candidate.size, CHUNK_SIZE):
-            block = slice(start, start + CHUNK_SIZE)
-            target = _decode_chunk(candidate.flat[block], dtype).astype(
-                carriers[0], copy=False
-            )
-            if check_grid and not np.all(_equal_or_nan(target, _fold(target, dtype))):
+        for start, target, ref, base, finite in _chunks(arrays, dtype):
+            if check_grid and not _on_grid(target, carriers[0], dtype):
                 return {
                     **result,
                     "reason": "candidate values are not representable in declared dtype",
-                }
-            target = target.astype(work_dtype, copy=False)
-            ref = _decode_chunk(golden.flat[block], dtype).astype(
-                work_dtype, copy=False
-            )
-            base = _decode_chunk(baseline.flat[block], dtype).astype(
-                work_dtype, copy=False
-            )
-            finite = np.isfinite(target) & np.isfinite(ref) & np.isfinite(base)
-            bad_special += _special_errors(target, ref, base, ~finite, dtype)
+                }, []
+            bad = _special_errors(target, ref, base, ~finite, dtype)
+            record_bad = evidence is not None and bad.size
+            if record_bad and not bad_special:
+                first = np.unravel_index(start + bad[0], candidate.shape)
+            if record_bad:
+                new_nan += int(np.isnan(target[bad]).sum())
+                new_inf += int(np.isinf(target[bad]).sum())
+            bad_special += bad.size
             small = finite & (np.abs(ref) < floor)
             large = finite & ~small
             small_ref = ref[small]
@@ -188,6 +206,13 @@ def _measure(arrays, dtype, floor, atol, result):
                     np.count_nonzero(np.abs(values[small] - small_ref) > atol)
                 )
                 errors.update_large(values[large], large_ref, denominator)
+    if evidence is not None and bad_special:
+        evidence.update(
+            first_bad_index=list(map(int, first)),
+            bad_count=bad_special,
+            new_nan_count=new_nan,
+            new_inf_count=new_inf,
+        )
     return _verdict(result, observed, original, bad_special)
 
 
@@ -206,11 +231,13 @@ def _verdict(result, observed, original, bad_special):
     reason = None
     if bad_special:
         reason = "NaN/Inf mismatch"
+        exceeded = ["special"]
     elif small_ratio > 2.0:
         reason = "small-value error-count ratio exceeded"
+        exceeded = ["small"]
     elif exceeded:
         reason = "ratio exceeded: " + ", ".join(exceeded)
-    return {
+    verdict = {
         **result,
         "passed": reason is None,
         "reason": reason,
@@ -226,14 +253,15 @@ def _verdict(result, observed, original, bad_special):
             "small_err_ratio": small_ratio,
         },
     }
+    return verdict, exceeded
 
 
-def compare(candidate, golden, baseline, dtype, level, custom=None):
+def compare(candidate, golden, baseline, dtype, level, custom=None, *, diagnose=False):
     """Compare equal-shaped arrays using declared output precision and TTK presets.
 
     Candidate values must be representable in the declared dtype. Golden and baseline preserve their
     stored precision. Golden is folded to the output grid only for finite
-    equality in the NaN/Inf path.
+    equality in the NaN/Inf path. Set diagnose=True to explain failures only.
     """
     import numpy as np
 
@@ -261,4 +289,194 @@ def compare(candidate, golden, baseline, dtype, level, custom=None):
             "reason": "shape mismatch",
             "shapes": [list(a.shape) for a in arrays],
         }
-    return _measure(arrays, dtype, floor, atol, result)
+    evidence = {} if diagnose else None
+    result, failed = _measure(arrays, dtype, floor, atol, result, evidence)
+    if diagnose and not result["passed"]:
+        result["diagnosis"] = _diagnose(arrays, dtype, failed, evidence)
+    return result
+
+
+class _AxisErrors:
+    """Count tail hits and repeated (gap, phase) pairs in C order."""
+
+    def __init__(self, shape, axis):
+        import numpy as np
+
+        self.size = shape[axis]
+        start = axis + 1
+        self.stride = math.prod(shape[start:])
+        self.tail = self.steps = self.high = 0
+        self.low = self.size
+        self.previous = self.outer = -1
+        # Only track periods up to 256 to bound memory per axis.
+        limit = min(self.size, 257)
+        self.hits = np.zeros((limit, limit), dtype=np.int64)
+
+    def update(self, indices):
+        import numpy as np
+
+        outer, coords = divmod(indices // self.stride, self.size)
+        self.tail += int(np.count_nonzero(coords >= self.size * 3 // 4))
+        self.low = min(self.low, int(coords.min()))
+        self.high = max(self.high, int(coords.max()))
+        gaps = np.diff(coords, prepend=self.previous)
+        gaps[np.diff(outer, prepend=self.outer) != 0] = 0
+        self.previous, self.outer = int(coords[-1]), int(outer[-1])
+        self.steps += int(np.count_nonzero(gaps > 0))
+        valid = (gaps >= 2) & (gaps < len(self.hits))
+        periods = gaps[valid]
+        np.add.at(self.hits, (periods, coords[valid] % periods), 1)
+
+
+def _spatial_patterns(axes, count, evidence):
+    if count < 3 or not axes:
+        return []
+    axis = max(axes, key=lambda i: axes[i].tail)
+    fraction = axes[axis].tail / count
+    if fraction >= 0.8:
+        evidence.update(axis=axis, tail_fraction=fraction)
+        return ["tail_concentration"]
+
+    best = 0
+    for axis, stats in axes.items():
+        if stats.steps < 2:
+            continue
+        period, phase = divmod(int(stats.hits.argmax()), len(stats.hits))
+        ratio = int(stats.hits[period, phase]) / stats.steps
+        if ratio >= 0.9 and ratio > best and stats.high - stats.low >= 2 * period:
+            evidence.update(axis=axis, period=period, phase=phase, hit_ratio=ratio)
+            best = ratio
+    return ["periodic_stride"] if best else []
+
+
+def _regressions(arrays, dtype, failed):
+    """Score regressions in the region responsible for the gate failure."""
+    import numpy as np
+
+    floor, atol = SMALL_VALUE[dtype]
+    for start, target, ref, base, finite in _chunks(arrays, dtype):
+        if not finite.any():
+            continue
+        # Match the gate's working precision before accumulating in FP64.
+        magnitude = np.abs(ref)
+        delta = target - ref
+        error = np.abs(delta)
+        original = np.abs(base - ref)
+        if "small" in failed:
+            eligible = (
+                finite & (magnitude < floor) & (error > atol) & (original <= atol)
+            )
+        else:
+            eligible = finite & (magnitude >= floor) & (error > original)
+        error[~eligible] = 0
+        relative = np.divide(
+            error, magnitude + 1e-7, out=np.zeros_like(error), where=eligible
+        )
+        score = relative if "mare" in failed or "mere" in failed else error
+        yield start, target, ref, finite, delta, error, score, relative.max()
+
+
+def _regression_summary(arrays, dtype, failed, floor, patterns, evidence):
+    import numpy as np
+
+    shape = arrays[0].shape
+    first, constant = None, True
+    ref_low, ref_high = math.inf, -math.inf
+    peak = relative = 0.0
+    total = 0
+    for start, target, ref, finite, _, _, score, rel in _regressions(
+        arrays, dtype, failed
+    ):
+        if first is None:
+            first = float(target[0])
+        constant = constant and np.all(target == first)
+        golden = ref[finite]
+        ref_low = min(ref_low, float(golden.min()))
+        ref_high = max(ref_high, float(golden.max()))
+        total += golden.size
+        relative = max(relative, float(rel))
+        pos = score.argmax()
+        if score[pos] > peak:
+            peak = float(score[pos])
+            worst = start + pos
+
+    if not peak:
+        return None
+    evidence["worst_index"] = list(map(int, np.unravel_index(worst, shape)))
+    scale = max(abs(ref_low), abs(ref_high))
+    if (
+        total == arrays[0].size
+        and constant
+        and ref_high - ref_low > max(floor, scale * 0.01)
+    ):
+        patterns.append("constant_or_zero_output")
+        evidence.update(output=first, reference_range=[ref_low, ref_high])
+    return peak, relative, scale, total
+
+
+def _finite_patterns(arrays, dtype, failed, evidence):
+    import numpy as np
+
+    shape = arrays[0].shape
+    floor, atol = SMALL_VALUE[dtype]
+    patterns = []
+    summary = _regression_summary(arrays, dtype, failed, floor, patterns, evidence)
+    if summary is None:
+        return []
+    peak, relative, scale, total = summary
+
+    axes = {i: _AxisErrors(shape, i) for i, size in enumerate(shape) if size >= 4}
+    count = large = population = 0
+    signed = absolute = 0.0
+    # The small-value gate counts every new threshold crossing.
+    for start, _, ref, finite, delta, error, score, _ in _regressions(
+        arrays, dtype, failed
+    ):
+        magnitude = np.abs(ref)
+        population += int(np.count_nonzero(finite & (magnitude >= scale / 8)))
+        idx = np.flatnonzero(score if "small" in failed else score >= peak * 0.1)
+        if not idx.size:
+            continue
+        count += idx.size
+        signed += float(delta[idx].sum(dtype=np.float64))
+        absolute += float(error[idx].sum(dtype=np.float64))
+        large += int(np.count_nonzero(magnitude[idx] >= scale / 2))
+        idx += start
+        for stats in axes.values():
+            stats.update(idx)
+
+    evidence["bad_count"] = count
+    patterns.extend(_spatial_patterns(axes, count, evidence))
+    if "small" in failed:
+        patterns.append("small_value_concentration")
+        evidence.update(small_fraction=1.0, small_threshold=floor, small_atol=atol)
+    elif scale >= 1 and population <= total / 4 and large >= count * 0.8:
+        patterns.append("large_value_concentration")
+        evidence.update(large_fraction=large / count, large_threshold=scale / 2)
+    if count >= 3 and count >= total / 2 and math.isfinite(absolute):
+        bias = abs(signed) / absolute
+        evidence["bias_ratio"] = bias
+        if bias >= 0.9 - 1e-12:
+            patterns.append("systematic_bias")
+        tolerance = {"float16": 0.004, "bfloat16": 0.032, "float32": 0.001}
+        if not patterns and count >= 8 and relative <= tolerance.get(dtype):
+            patterns.append("unstructured_rounding")
+            evidence["max_relative_error"] = relative
+    return patterns
+
+
+def _diagnose(arrays, dtype, failed, evidence):
+    import numpy as np
+
+    with np.errstate(over="ignore", invalid="ignore", under="ignore"):
+        if "special" in failed:
+            patterns = ["nonfinite_mismatch"]
+        elif failed:
+            patterns = _finite_patterns(arrays, dtype, failed, evidence)
+        else:
+            patterns = []
+    return {
+        "primary_cause": patterns[0] if patterns else None,
+        "patterns": patterns,
+        "evidence": evidence,
+    }
