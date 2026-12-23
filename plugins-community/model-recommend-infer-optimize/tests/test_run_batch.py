@@ -71,8 +71,8 @@ def main():
 
     shutil.rmtree(WS, ignore_errors=True)
     try:
-        os.makedirs(os.path.join(WS, "config"))
-        os.makedirs(os.path.join(WS, "input_data"))
+        os.makedirs(os.path.join(WS, "config"), exist_ok=True)
+        os.makedirs(os.path.join(WS, "input_data"), exist_ok=True)
         with open(SHAPE, "w", encoding="utf-8") as fh:
             json.dump({"batch_size": 1, "mode": "all_static"}, fh)
         with open(
