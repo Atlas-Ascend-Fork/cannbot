@@ -176,6 +176,10 @@ nodes:
     attr is never dropped or renamed. Consult the ascendc-registry-invoke-template skill''s add_example
     op_api pair for the code pattern; consult the samples corpus (runtime shallow clone: if $WORK_DIR/cannbot-skills has no .git, git clone --depth 1 https://gitcode.com/cann/cannbot-skills.git $WORK_DIR/cannbot-skills; use its ops/samples) when the template pattern does not cover
     this operator''s aclnn conventions.'
+  - 'Empty-tensor early return in `aclnn<OP_PASCAL>GetWorkspaceSize`: do not copy `add_example`''s input-empty
+    `HasEmptyTensor(...)` early return into multi-output or reduction/normalization operators; return
+    `ACLNN_SUCCESS` early only when ALL output tensors are empty (when an input is empty while any output
+    tensor remains non-empty, keep executing or fill every non-empty output per spec).'
   - 'Rebuild and reinstall: cd $WORK_DIR/op && bash build.sh with the SoC argument for the architecture
     recorded in $WORK_DIR/npu-arch.json exits 0; install the generated .run into $WORK_DIR/dev-package the
     way the package setup stage did (replacing the template install).'
@@ -202,6 +206,9 @@ nodes:
     inputs, then attrs, then outputs — same names, same order, tensor for every input/output and the
     attr''s numeric/string type per its declaration (the check script and its PASS output are recorded in
     $WORK_DIR/op/tests/aclnn/signature_check.log).'
+  - 'Empty-tensor early return check: verifier inspects $WORK_DIR/op/op_api/aclnn_${OP_SNAKE}.cpp and
+    confirms multi-output or reduction/normalization operators do not early-return `ACLNN_SUCCESS` on empty
+    inputs while any output tensor remains non-empty.'
   - 'aclnn smoke green: $WORK_DIR/op/tests/aclnn/smoke.log exists, is non-empty, and shows the smoke case
     precision-PASS (TTK summary FAIL : 0 for the case).'
   out_of_scope:
