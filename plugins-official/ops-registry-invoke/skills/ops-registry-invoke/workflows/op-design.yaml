@@ -193,6 +193,7 @@ nodes:
       - "Load the ops-design-paradigms skill first (mandatory); read the Kernel-side chapter of the paradigm patterns.md and confirm the paradigm-specific requirements (the template's item 9 H4 breakdown)."
       - "Copy the design-template skill's templates/design/Kernel.md.templ to $WORK_DIR/design/Kernel.md, replacing every {OP} with the operator name (sed \"s/{OP}/${OP_NAME}/g\" with OP_NAME from spec.yaml)."
       - "Fill each item per the template's 须包含 checklist (Kernel entry, Kernel class declaration, scheduling framework, Init, Process per dtype, Sync, CopyIn/CopyInBrc, CopyOut, paradigm-specific Kernel subsections); replace every `>` lead-in line with actual content; do not touch any other design file."
+      - "PIPE_S sync and partial-fill stack arrays: whenever a Kernel or VF loop reads UB data on `PIPE_S` that `PIPE_MTE2` wrote (especially when reusing a `Mutex` or shared UB buffer, because `Mutex` does not synchronize `PIPE_S`), pair forward `HardEvent::MTE2_S` with reverse `HardEvent::S_MTE2` before the next MTE2 write; zero-initialize fixed-size local structs and stack arrays at declaration (`= {}`) when runtime rank or length fills only a prefix, preventing speculative reads from failing `initcheck`."
     acceptance:
       - "$WORK_DIR/design/Kernel.md exists and is non-empty: test -s $WORK_DIR/design/Kernel.md."
       - "No operator-name placeholder residue: ! grep -qF '{OP}' $WORK_DIR/design/Kernel.md."
