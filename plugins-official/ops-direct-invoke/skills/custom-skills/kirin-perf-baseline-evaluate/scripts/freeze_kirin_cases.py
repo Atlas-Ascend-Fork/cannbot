@@ -103,9 +103,22 @@ def select_cases(args, cases, by_id):
     """按 --case-ids 或默认策略挑选性能用例。"""
     if args.case_ids:
         ids = [x.strip() for x in args.case_ids.split(",") if x.strip()]
+        if not ids:
+            raise ValueError("--case-ids contains no valid case id")
         missing = [x for x in ids if x not in by_id]
         if missing:
             raise ValueError(f"case ids not found: {missing}")
+        # by_id 由字典推导式构建，重复 case_id 会被静默覆盖，导致结果随输入顺序变化。
+        # 显式选择要求每个 id 唯一匹配；重复请求同一 id（如 A,A）仍按原样返回多次。
+        counts = {}
+        for case in cases:
+            key = cid(case)
+            counts[key] = counts.get(key, 0) + 1
+        ambiguous = [x for x in ids if counts.get(x, 0) > 1]
+        if ambiguous:
+            raise ValueError(
+                f"case ids are ambiguous (multiple cases share the id): {ambiguous}"
+            )
         return [by_id[x] for x in ids]
     selected = [c for c in cases if "simulator" in str(c.get("execution", "")).lower()]
     selected = [c for c in selected if str(c.get("level", "")).upper() in ("L0", "L1")]
