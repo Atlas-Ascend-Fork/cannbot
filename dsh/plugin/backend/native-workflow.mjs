@@ -215,7 +215,10 @@ export class NativeWorkflow {
     }
     if (state) this.todos.update(parent, run, state, run.code !== null && (run.paused ? 'paused' : true))
     return { runId: id, workDir: run.cwd, status: run.code === null ? 'running' : run.paused ? 'paused' : run.code === 0 ? 'completed' : 'failed',
-      exitCode: run.code, error: run.error || undefined, state, log: run.log }
+      exitCode: run.code,
+      ...(run.error ? { error: run.error } : {}),
+      ...(state === undefined ? {} : { state }),
+      log: run.log }
   }
 
   async stop(run) {

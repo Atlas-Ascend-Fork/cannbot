@@ -50,6 +50,30 @@ test('plugin bootstrap rejects a CLI provider before launching an executor', { s
   error => error.status !== 0 && error.stderr.toString().includes('plugin supplies its execution callback'))
 })
 
+test('workflow status returns lossless JSON with or without state and errors', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'native-workflow-'))
+  t.after(() => rm(cwd, { recursive: true, force: true }))
+  const execution = new NativeWorkflow({}), parent = { id: 'session-a' }
+  const run = { owner: parent.id, cwd, code: null, error: '', log: '' }
+  execution.runs.set('run', run)
+  const state = { tasks: {} }
+  async function check(expectedState) {
+    const result = await execution.status(parent, 'run')
+    assert.deepEqual(result, JSON.parse(JSON.stringify(result)))
+    assert.deepEqual(result.state, expectedState)
+    assert.equal(result.error, run.error || undefined)
+    assert.equal(result.exitCode, run.code)
+  }
+  await check(undefined)
+  await mkdir(join(cwd, '.workflow'))
+  await writeFile(join(cwd, '.workflow/status.json'), JSON.stringify(state))
+  await check(state)
+  Object.assign(run, { code: 0, finalState: state })
+  await check(state)
+  Object.assign(run, { code: 1, error: 'scheduler failed', finalState: undefined })
+  await check(undefined)
+})
+
 test('Python schedules concurrent nodes, retries, verdicts and dependencies through native DSH activations', { timeout: 20000, skip: posixOnly }, async t => {
   const spec = await fixture(t), parent = { id: 'session-a' }, calls = [], finished = new Set()
   let active = 0, maxActive = 0, failed = false, disposed = 0
