@@ -63,10 +63,14 @@ nodes:
       - "RUN: prepare_case_sets.py validate-request succeeds for the recorded request and its SHA matches HANDOFF; authorization, scope, mode and stopping policy match the original request."
       - "RUN: workflow_state.py verify succeeds for $WORK_DIR/perf-optimize/run/workflow-state.json; HANDOFF records the same status and reason. The Skill's completion contract is satisfied before reporting optimization complete."
       - >-
-        RUN: final functional/performance evidence covers the frozen inventories and matches the delivered
-        source/build/loaded-binary identities under the Skill's acceptance and reuse gates; rerun only missing or invalidated coverage.
+        RUN: the final delivered source tree compiles cleanly with exit 0 via the project's actual build entry
+        (verifier independently confirms the final source builds without compilation/link errors, never accepting
+        pre-edit PASS reports over a broken final build), and final functional/performance evidence covers the
+        frozen inventories and matches the delivered source/build/loaded-binary identities under the Skill's
+        acceptance and reuse gates; rerun only missing or invalidated coverage.
         For each frozen positive TTK suite, the verifier runs the installed blackbox-tester Skill's
         `parse_result.py <actual result CSV> --expect-total <frozen suite data-row count>` on its raw results
+        (produced after the final build or proven identical by source/build/loaded-binary digest)
         and requires exit 0 with total>0, pass==total and fail==skip==0.
         HANDOFF records per-case final performance against the frozen targets, the report and any unresolved requirements.
       - "Frozen inputs are unchanged, integration stayed within the authorized source scope, and $WORK_DIR/.workflow/status.json was not edited. A skip leaves no request, run, profiling or source changes."
