@@ -24,6 +24,20 @@ import type { ContentCatalog, ContentPlugin, ContentSkill, ContentStatus, Workfl
 
 interface Installed { id: string; package: string; version: string; integrity: string; directory: string; installedAt: string; dependency?: boolean }
 interface Index { schemaVersion: 1; catalogVersion?: string; entries: WorkflowEntry[]; records: Record<string, Installed>; history: Record<string, Installed[]>; pinned: string[] }
+const MANIFEST_CHECK_CONCURRENCY = 4
+async function mapWithConcurrency<T, R>(items: T[], limit: number, worker: (item: T) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length)
+  let next = 0
+  const run = async () => {
+    for (;;) {
+      const index = next++
+      if (index >= items.length) return
+      results[index] = await worker(items[index])
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, run))
+  return results
+}
 function inside(root: string, path: string) {
   const value = resolve(root, path), diff = relative(resolve(root), value)
   if (diff === '..' || diff.startsWith(`..${sep}`) || isAbsolute(diff)) throw new Error('Workflow resource escapes its package')
@@ -76,7 +90,8 @@ export class ContentManager {
   private options() { return { registry: this.registry, cache: join(this.root, 'npm-cache'), ignoreScripts: true, fullMetadata: true, preferOnline: true, fetchRetries: 0, fetchTimeout: 15000 } }
   private async manifest(spec: string) {
     let last: unknown
-    for (const registry of [this.registry, this.registry === REGISTRY ? MIRROR : REGISTRY]) {
+    const preferred = this.registry
+    for (const registry of [preferred, preferred === REGISTRY ? MIRROR : REGISTRY]) {
       try { const value = await this.fetcher.manifest(spec, { ...this.options(), registry }); this.registry = registry; return value }
       catch (error) { last = error }
     }
@@ -97,8 +112,8 @@ export class ContentManager {
       catch (error) { await rm(fresh, { recursive: true, force: true }).catch(() => {}); throw error }
     }
   }
-  private descriptor(record: Installed): WorkflowDescriptor {
-    const entry = this.index.entries.find(item => item.id === record.id)
+  private descriptor(record: Installed, entries: WorkflowEntry[] = this.index.entries): WorkflowDescriptor {
+    const entry = entries.find(item => item.id === record.id)
     if (!entry || record.package !== entry.package || !validVersion(record.version)) throw new Error('Invalid installed workflow identity')
     const root = inside(this.root, record.directory), manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as PackageManifest
     const data = JSON.parse(readFileSync(join(root, 'workflow.json'), 'utf8')) as WorkflowDescriptor
@@ -120,14 +135,14 @@ export class ContentManager {
     else if (data.initialization?.kind !== 'skill-native') throw new Error('Unsupported workflow initializer')
     return data
   }
-  private compose() {
+  private buildCatalog(index: Index): { catalog: ContentCatalog; descriptors: Map<string, WorkflowDescriptor> } {
     const plugins: ContentPlugin[] = [], exposedSkills: ContentSkill[] = [], winners = new Map<string, { hash: string; name: string }>()
-    this.descriptors.clear()
-    for (const entry of this.index.entries) {
-      const record = this.index.records[entry.id]
+    const descriptors = new Map<string, WorkflowDescriptor>()
+    for (const entry of index.entries) {
+      const record = index.records[entry.id]
       if (!record) continue
-      const data = this.descriptor(record), aliases: Record<string, string> = {}
-      this.descriptors.set(entry.id, data)
+      const data = this.descriptor(record, index.entries), aliases: Record<string, string> = {}
+      descriptors.set(entry.id, data)
       const resources = join(record.directory, 'resources')
       for (const skill of data.skills) {
         const previous = winners.get(skill.name)
@@ -140,17 +155,20 @@ export class ContentManager {
       }
       plugins.push({ id: entry.id, title: data.title, aliases, version: record.version, packageName: record.package, resourceDirectory: resources })
     }
-    const revision = createHash('sha256').update(JSON.stringify(this.index.entries.map(item => [item.id, this.index.records[item.id]?.version, this.index.records[item.id]?.integrity]))).digest('hex')
-    this.catalog = { revision, plugins, exposedSkills }
+    const revision = createHash('sha256').update(JSON.stringify(index.entries.map(item => [item.id, index.records[item.id]?.version, index.records[item.id]?.integrity]))).digest('hex')
+    return { catalog: { revision, plugins, exposedSkills }, descriptors }
   }
   private reload() {
     const file = join(this.root, 'active.json'), stat = statSync(file), stamp = `${stat.mtimeMs}:${stat.size}`
     if (stamp === this.stamp) return
-    const previous = this.index, parsed = JSON.parse(readFileSync(file, 'utf8')) as Index
+    const parsed = JSON.parse(readFileSync(file, 'utf8')) as Index
     if (parsed.schemaVersion !== 1 || !Array.isArray(parsed.entries) || !parsed.records || !parsed.history || !Array.isArray(parsed.pinned)) throw new Error('Invalid workflow index')
     parsed.entries.forEach(checkedEntry)
+    const built = this.buildCatalog(parsed)
     this.index = parsed
-    try { this.compose(); this.stamp = stamp } catch (error) { this.index = previous; this.compose(); throw error }
+    this.catalog = built.catalog
+    this.descriptors = built.descriptors
+    this.stamp = stamp
   }
   private refresh() {
     const before = this.catalog.revision
@@ -168,13 +186,17 @@ export class ContentManager {
     return { ...this.state, plugins: this.catalog.plugins, workflows, fallback: !this.catalog.plugins.length, busy: !!this.pending || !!this.jobs.size, catalogVersion: this.index.catalogVersion }
   }
   private async save(next: Index) {
-    const previous = this.index
-    this.index = next
-    try { this.compose() } finally { this.index = previous; this.compose() }
+    const built = this.buildCatalog(next)
     await mkdir(this.root, { recursive: true })
+    const file = join(this.root, 'active.json')
     const temporary = join(this.root, `active-${randomUUID()}.json`)
-    try { await writeFile(temporary, JSON.stringify(next), { mode: 0o600 }); await rename(temporary, join(this.root, 'active.json')); this.stamp = '' ; this.reload() }
-    catch (error) { this.index = previous; this.compose(); throw error }
+    await writeFile(temporary, JSON.stringify(next), { mode: 0o600 })
+    await rename(temporary, file)
+    const stat = statSync(file)
+    this.index = next
+    this.catalog = built.catalog
+    this.descriptors = built.descriptors
+    this.stamp = `${stat.mtimeMs}:${stat.size}`
     this.publish({})
   }
   private operation(key: string, action: () => Promise<void>): Promise<void> {
@@ -219,8 +241,7 @@ export class ContentManager {
         const integrity = identity
         const record: Installed = { id: entry.id, package: entry.package, version: manifest.version, integrity, directory: relative(this.root, directory).split(sep).join('/'), installedAt: new Date().toISOString(), dependency: true }
         // Validate against the incoming catalog without exposing a partial installation.
-        const previous = this.index
-        try { this.index = next; this.descriptor(record) } finally { this.index = previous }
+        this.descriptor(record, next.entries)
         if (!replaceFromSource && current) next.history[entry.id] = [current, ...(next.history[entry.id] ?? []).filter(item => item.version !== current.version)]
         next.records[entry.id] = record
         if (replaceFromSource) next.pinned = next.pinned.filter(id => id !== entry.id)
@@ -242,12 +263,18 @@ export class ContentManager {
     for (const old of this.index.entries) if (this.shipped.has(old.id) && this.index.records[old.id] && !entries.some(item => item.id === old.id)) entries.push(old)
     await this.save({ ...this.index, entries, catalogVersion: catalog.version })
     this.errors.clear()
-    for (const entry of entries) {
+    const checks = await mapWithConcurrency(entries, MANIFEST_CHECK_CONCURRENCY, async entry => {
       try {
         const manifest = await this.manifest(`${entry.package}@latest`)
         this.validateManifest(entry, manifest)
-        this.latest.set(entry.id, manifest)
-      } catch (error) { this.latest.delete(entry.id); this.errors.set(entry.id, String((error as Error).message).slice(-300)) }
+        return { id: entry.id, manifest }
+      } catch (error) {
+        return { id: entry.id, error: String((error as Error).message).slice(-300) }
+      }
+    })
+    for (const check of checks) {
+      if ('manifest' in check) this.latest.set(check.id, check.manifest)
+      else { this.latest.delete(check.id); this.errors.set(check.id, check.error) }
     }
     this.publish({ phase: 'ready', message: 'Workflow versions checked.' })
   }
