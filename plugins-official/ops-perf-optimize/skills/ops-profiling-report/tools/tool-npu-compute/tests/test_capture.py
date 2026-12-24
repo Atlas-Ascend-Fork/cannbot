@@ -170,3 +170,70 @@ def test_capture_rejects_non_delta_before_launch(setup, override):
     cfg.write_text(json.dumps(json.loads(cfg.read_text()) | override))
     rc, result = invoke(setup, "run", "capture", "--context", cfg)
     assert rc == 2 and not result["actions"]
+
+
+def test_native_sections_without_context(setup):
+    """Native acquisition is independent of the existing supplemental report scope."""
+    rc, run = invoke(
+        setup,
+        "native",
+        "native",
+        "--section",
+        "PmSampling",
+        "--section",
+        "ArithmeticUtilization",
+        "--section",
+        "PmSampling",
+        "--",
+        "runner",
+        "--section",
+        "application-flag",
+    )
+    assert rc == 0
+    assert run["sections"] == ["PmSampling", "ArithmeticUtilization"]
+    assert run["conditions"]["device_binding"]["application_device"] == 0
+    args = run["actions"][1]["argv"]
+    assert args[-4:] == ["--", "runner", "--section", "application-flag"]
+    assert args[1:5] == [
+        "--section",
+        "PmSampling",
+        "--section",
+        "ArithmeticUtilization",
+    ]
+    rc, missing = invoke(
+        setup, "unavailable", "native", "--section", "Missing", "--", "runner"
+    )
+    assert rc and len(missing["actions"]) == 1 and "PmSampling" in missing["reason"]
+    rc, empty = invoke(setup, "empty", "native", "--section", "PmSampling", "--")
+    assert rc and not empty["actions"]
+
+
+def test_native_application_replay(setup):
+    tool, _, _ = setup
+    tool.write_text(tool.read_text().replace("ArithmeticUtilization", "Communication"))
+    rc, result = invoke(
+        setup,
+        "comm",
+        "native",
+        "--section",
+        "Communication",
+        "--application-device",
+        "1",
+        "--",
+        "./run",
+    )
+    assert rc == 0 and result["protocol"]["replay_mode"] == "application"
+    assert "--cache-control" not in result["actions"][1]["argv"]
+    assert result["conditions"]["device_binding"]["application_device"] == 1
+    rc, mixed = invoke(
+        setup,
+        "mixed",
+        "native",
+        "--section",
+        "Communication",
+        "--section",
+        "PmSampling",
+        "--",
+        "runner",
+    )
+    assert rc == 2 and len(mixed["actions"]) == 1

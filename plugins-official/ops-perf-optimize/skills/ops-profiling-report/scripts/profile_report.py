@@ -12,18 +12,34 @@
 """Consolidate specialist reports without importing tool usage or parsing raw formats."""
 
 import argparse
-from collections import Counter, defaultdict
 import json
+import sys
+from collections import Counter, defaultdict
 from pathlib import Path
+
+if __name__ == "__main__" and sys.flags.isolated:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import report_contract
 from report_common import (
     check_receipt,
     positive,
     read_json_with_receipt,
+    report_reuse,
     require,
+    selection_lines,
     write_report_files,
 )
+
+
+def alignment_scope(row):
+    # A single report can span independent captures that happened to reuse a PID.
+    return (
+        row["specialist_report"]["path"],
+        row.get("capture"),
+        row.get("pid"),
+        row.get("device"),
+    )
 
 
 def observed_alignment(request, inventory, index):
@@ -38,7 +54,8 @@ def observed_alignment(request, inventory, index):
         "alignment needs a basis",
     )
     require(
-        len({(g["device"], g["pid"]) for g in inventory["kernels"]}) <= 1,
+        len({(g.get("capture"), g["device"], g["pid"]) for g in inventory["kernels"]})
+        <= 1,
         "scope runtime-name alignment to one process and device",
     )
     candidates = []
@@ -46,10 +63,7 @@ def observed_alignment(request, inventory, index):
         aliases = group.get("runtime_names", {})
         name = next(iter(aliases)) if len(aliases) == 1 else None
         detail = index.get((case, dst, name), [])
-        scopes = {
-            (r["specialist_report"]["path"], r.get("pid"), r.get("device"))
-            for r in detail
-        }
+        scopes = {alignment_scope(r) for r in detail}
         matched = (
             name
             and aliases[name]["launches"] == group["launches"]
@@ -93,14 +107,7 @@ def alignment_sources(case, names, index, assigned):
             assigned.add(key)
         matches = index.get(key, [])
         require(
-            matches
-            and len(
-                {
-                    (r["specialist_report"]["path"], r.get("pid"), r.get("device"))
-                    for r in matches
-                }
-            )
-            == 1,
+            matches and len({alignment_scope(r) for r in matches}) == 1,
             f"alignment name missing or ambiguous in {case}/{provider}: {name}",
         )
         first = matches[0]
@@ -279,11 +286,130 @@ def consolidated_result(
         "findings": assessment.get("findings", []),
         "recommendations": assessment.get("recommendations", []),
         "limitations": list(dict.fromkeys(str(value) for value in limitations)),
-        "aggregation": "sum within each selected invocation; keep tool protocols and launches separate",
+        "aggregation": "sum of selected kernel durations per report, excluding gaps and without adjusting for overlap",
     }
     if "kernel_alignment" in assessment:
         result["kernel_alignment"] = align_kernels(alignment, measurements, inventory)
     return result
+
+
+def row_key(row):
+    """One verified CSV location. Equal bytes alone do not identify a launch."""
+    ref = row.get("evidence") or row.get("source")
+    if not isinstance(ref, dict) or not isinstance(row.get("line"), int):
+        return None
+    if ref.get("path") and ref.get("sha256"):
+        return ref["path"], ref["sha256"], row["line"]
+    return None
+
+
+def selected_keys(child, rows):
+    if child.get("invocation"):
+        records = child["invocation"]["records"]
+    elif child["provider"] != "msopprof":
+        return set()
+    elif child.get("device_evidence"):
+        # Earlier bound reports predate invocation. The adapter already checked
+        # this record against the frozen attempt, including its original line.
+        records = [child["selected_record"]]
+    elif child.get("selection") or (child.get("timing") and len(rows) == 1):
+        # File/line selection narrows the offline CSV records without creating
+        # a bound invocation. Use the rows, not the possibly truncated preview.
+        records = rows
+    else:
+        return set()
+    return {key for row in records if (key := row_key(row)) is not None}
+
+
+def reference_overlap(children, groups):
+    """Preserve every view and count common locations separately from samples."""
+    reports = defaultdict(list)
+    report_paths = defaultdict(set)
+    csv_paths = defaultdict(set)
+    locations = defaultdict(list)
+    selected = defaultdict(list)
+    total = unlocated = 0
+    for number, (child, rows) in enumerate(zip(children, groups), 1):
+        report = child["report"]
+        reports[report["path"]].append(number)
+        report_paths[report["sha256"]].add(report["path"])
+        for row in rows:
+            total += 1
+            key = row_key(row)
+            if key is None:
+                unlocated += 1
+                continue
+            path, digest, _ = key
+            csv_paths[digest].add(path)
+            locations[key].append(number)
+            if row.get("selected"):
+                selected[key].append(number)
+
+    def copies(paths):
+        return [
+            {"sha256": digest, "paths": sorted(files)}
+            for digest, files in paths.items()
+            if len(files) > 1
+        ]
+
+    return {
+        "report_refs": len(children),
+        "distinct_reports": len(reports),
+        "duplicate_reports": [
+            {"path": path, "reports": refs}
+            for path, refs in reports.items()
+            if len(refs) > 1
+        ],
+        "possible_report_copies": copies(report_paths),
+        "possible_source_copies": copies(csv_paths),
+        "measurement_refs": total,
+        "unlocated_measurement_refs": unlocated,
+        "distinct_measurement_rows": len(locations),
+        "selected_refs": sum(len(refs) for refs in selected.values()),
+        "distinct_selected_rows": len(selected),
+        "shared_rows": [
+            {
+                "path": key[0],
+                "line": key[2],
+                "reports": refs,
+                "selected_by": selected.get(key, []),
+            }
+            for key, refs in locations.items()
+            if len(refs) > 1
+        ],
+    }
+
+
+def overlap_lines(info):
+    if info["report_refs"] < 2:
+        return []
+    lines = [
+        "## 来源交叠",
+        "",
+        (
+            f"输入 {info['report_refs']} 份，报告路径 {info['distinct_reports']} 个。"
+            f"测量引用 {info['measurement_refs']} 条，可定位到 {info['distinct_measurement_rows']} 个不同原件行。"
+            f"选中引用 {info['selected_refs']} 条，涉及 {info['distinct_selected_rows']} 个不同原件行。"
+        ),
+        "按原件路径、摘要和行号统计，保留各份报告的选择。行数不能代表独立采样次数。",
+    ]
+    if info["unlocated_measurement_refs"]:
+        lines.append(f"缺少行定位的测量引用 {info['unlocated_measurement_refs']} 条。")
+    for item in info["duplicate_reports"]:
+        lines.append(f"- 重复输入（从 1 编号）{item['reports']} · {item['path']}")
+    for label, key in (
+        ("报告", "possible_report_copies"),
+        ("原件", "possible_source_copies"),
+    ):
+        if info[key]:
+            lines.append(
+                f"- {label}有 {len(info[key])} 组不同路径内容相同，可能是副本。"
+            )
+    if info["shared_rows"]:
+        lines.append(
+            f"- 有 {len(info['shared_rows'])} 条原件行被重复引用，详见 JSON 的 overlap.shared_rows。"
+        )
+    return [*lines, ""]
 
 
 def measurement_lines(invocations, measurements):
@@ -292,7 +418,7 @@ def measurement_lines(invocations, measurements):
         return lines
     if invocations:
         lines += [
-            "| 工具 | case | 目标 launch 数 | Σkernel (us) |",
+            "| 工具 | case | 所选 launch 数 | Σkernel (us) |",
             "|---|---|---:|---:|",
         ]
         lines += [
@@ -300,15 +426,23 @@ def measurement_lines(invocations, measurements):
             for r in invocations
         ]
         lines.append("")
+        for row in invocations:
+            if "selection_summary" in row:
+                lines += [f"### {row['provider']} · {row['case_id']}", ""]
+                lines += selection_lines(row["selection_summary"])
     lines += [
-        "| 工具 | case / kernel | 应用 device | 报告 device | 耗时(us) |",
-        "|---|---|---:|---:|---:|",
+        "| 工具 | case / kernel | 应用 device | 报告 device | 耗时(us) | 选中 | 原件 |",
+        "|---|---|---:|---:|---:|---|---|",
     ]
     for row in measurements:
         label = str(row.get("kernel", "unknown")).replace("|", "\\|").replace("\n", " ")
+        key = row_key(row)
+        source = f"[L{key[2]}](<{key[0]}>)" if key else "—"
+        mark = "✓" if row.get("selected") else ""
         lines.append(
             f"| {row['provider']} | {row.get('case_id')} / {label} | "
-            f"{row.get('application_device', '—')} | {row.get('device')} | {row.get('duration_us')} |"
+            f"{row.get('application_device', '—')} | {row.get('device')} | "
+            f"{row.get('duration_us')} | {mark} | {source} |"
         )
     return lines
 
@@ -399,8 +533,14 @@ def consolidate(reports, out, analysis=None, *, context=None):
     tools = report_contract.registrations(context)
     inventory = None
     diagnostic_actions = []
+    groups = []
     for source in reports:
         child, bound = read_json_with_receipt(source)
+        require(
+            isinstance(child, dict) and isinstance(child.get("provider"), str),
+            f"{source} needs a specialist report with provider. "
+            "Initialization and consolidated reports cannot be used as --report.",
+        )
         if alignment is not None:
             require(
                 all(c["report"] != bound for c in children),
@@ -431,9 +571,24 @@ def consolidate(reports, out, analysis=None, *, context=None):
             "protocol": child.get("protocol", {}),
             "specialist_report": bound,
         }
-        measurements.extend({**row, **common} for row in rows)
+        selected = selected_keys(child, rows)
+        group = [
+            {**row, **common, "selected": row_key(row) in selected} for row in rows
+        ]
+        capture = getattr(adapter, "alignment_capture", None)
+        if alignment is not None and capture and not diagnostic:
+            # These adapters validate the exact normalized row order.
+            for index, row in enumerate(group):
+                row["capture"] = capture(child["records"][index])
+        groups.append(group)
+        measurements.extend(group)
         if child.get("invocation"):
-            invocations.append({**child["invocation"], **common})
+            entry = {**child["invocation"], **common}
+            summarize = getattr(adapter, "selection_summary", None)
+            if summarize:
+                # Older child reports contain the records but no summary.
+                entry["selection_summary"] = summarize(entry.get("records"))
+            invocations.append(entry)
         children.append(
             child_entry(child, bound, provider, validation, diagnostic, details)
         )
@@ -442,7 +597,9 @@ def consolidate(reports, out, analysis=None, *, context=None):
     result = consolidated_result(
         children, measurements, invocations, limitations, assessment, inventory
     )
+    result["overlap"] = reference_overlap(children, groups)
     lines = measurement_lines(invocations, measurements)
+    lines.extend(overlap_lines(result["overlap"]))
     lines.extend(alignment_lines(result.get("kernel_alignment")))
     lines.extend(footer_lines(result, children, diagnostic_actions))
     write_report_files(out, result, lines)
@@ -463,12 +620,22 @@ def main():
         type=Path,
         help="Agent's evidence-based findings and design/optimization recommendations",
     )
-    parser.add_argument("--context", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument(
+        "--context",
+        type=Path,
+        help="original task context for explicitly requested tools",
+    )
+    parser.add_argument(
+        "--reuse",
+        action="store_true",
+        help="reuse intact and equivalent Markdown and JSON outputs",
+    )
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     try:
         analysis = json.loads(args.analysis.read_bytes()) if args.analysis else None
-        result = consolidate(args.report, args.out, analysis, context=args.context)
+        with report_reuse(args.reuse) as publication:
+            result = consolidate(args.report, args.out, analysis, context=args.context)
     except (OSError, ValueError, KeyError, TypeError) as error:
         print(json.dumps({"status": "failed", "reason": str(error)}))
         return 2
@@ -476,6 +643,7 @@ def main():
         json.dumps(
             {
                 "status": result["status"],
+                **({"publication": publication} if args.reuse else {}),
                 "report": str(args.out.resolve() / "profile-report.json"),
             }
         )

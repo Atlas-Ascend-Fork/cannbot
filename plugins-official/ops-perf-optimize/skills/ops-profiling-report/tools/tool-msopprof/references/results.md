@@ -29,7 +29,13 @@ python "$TOOL_SCRIPT" blocks "$DIR/visualize_data.bin" --type 12 | jq '.op_detai
 
 ## visualize_data.bin
 
-可导入 MindStudio Insight，或用 `blocks 文件 --type N` 流式输出该类型全部原件，跳过其他内容。[Linux 格式][bin]按 12 字节头和填充长度定位。1 号块为源代码文本，其余已知块为 JSON，按 [type][types] 选择。
+`python scripts/prof.py inspect "$DIR" --view pc --table --limit 5` 按 4 号块查指令，等待热点和指令各预览至多 5 行。`--address 0x120` 可筛 PC，汇总仍覆盖整份输入。传目录可按同报告的 `dump/pc_start_addr.txt` 算偏移，单传 bin 保留原始地址。
+
+- 950 PCSampling 的 `Stall Sampling(Not Issue).Details` 在 3/4 号块按源码行或 PC 计等待样本 `wait`。八类为 `IBuf_Empty,Nop_Cycles,Scoreboard_Not_Ready,Register_bank_conflict,Resource_conflict,Warp_Level_Sync,Divergence_Stack_Spill,Others`。
+- `Stall Sampling(All Samples)` 含同一批等待与成功发射样本 `Active`，两表不能相加。`Percent` 分别以已映射等待样本、全部已映射样本为分母（0–1）。样本数不能换算为精确周期或活跃线程数，也不能单凭等待原因判定分支发散。
+- 上板 `Instructions Executed` 按核组给基本块执行次数。`Process Bytes` 是 MemoryDetail 的逻辑 GM 搬运字节，-1 表示不可用。950 寄存器状态依赖 SIMT 调试信息。
+
+原件可导入 MindStudio Insight，或用 `blocks 文件 --type N` 流式输出该类型全部原件，跳过其他内容。[Linux 格式][bin]按 12 字节头和填充长度定位。1 号块为源代码文本，其余已知块为 JSON，按 [type][types] 选择。
 
 | N | 内容和查询路径 |
 |---|---|
@@ -42,10 +48,6 @@ python "$TOOL_SCRIPT" blocks "$DIR/visualize_data.bin" --type 12 | jq '.op_detai
 | 13 | Roofline 的 `multiple_rooflines[].rooflines[]`，`point` 为 Ops/Byte、TOps/s，`computility,bw,ratio` 及 `advice` 定位瓶颈 |
 | 14 | A2/A3 的 `Cacheline Records[]`，按 `Cacheline Id` 查 `Hit,Miss` 的 `Value,Address Range`，行/指令 `L2Cache Hit Rate` 为模拟值 |
 | 15 | 950 的 `top_stall_reason_table`，八类 Warp 等待采样汇总 |
-
-上板 GM 搬运量 `Process Bytes` 依赖 MemoryDetail，-1 表示无可用值。950 的寄存器状态依赖 SIMT 调试信息。
-
-950 PCSampling 在 3/4 号块按行或 PC 读 `Stall Sampling(Not Issue).Details` 的 `IBuf_Empty,Nop_Cycles,Scoreboard_Not_Ready,Register_bank_conflict,Resource_conflict,Warp_Level_Sync,Divergence_Stack_Spill,Others`。`Stall Sampling(All Samples)` 另含成功发射样本 `Active`。`Percent` 是该行或 PC 占对应总样本的比例 (0–1)。样本数不能换算为精确周期或活跃线程数。
 
 ## 上板流水
 
@@ -83,9 +85,7 @@ python "$TOOL_SCRIPT" blocks "$DIR/visualize_data.bin" --type 12 | jq '.op_detai
 
 ## 计时接口
 
-`env` 查上板 CLI，`command --output "$OUT" -- ./app` 仅生成 argv，额外选项用 `--option=--name=value` 或 context 的 `extra_options`。适配器默认 BasicInfo、kernel replay、预热 3、采 1 个 launch。
-
-`report "$DIR" --case-id ID --out "$OUT"` 从计时 CSV 生成诊断报告，可加 `--op-name`、`--device`（原始编号）、`--basic-info "$CSV" --line N`。正式报告用 `report "$DIR" --plan "$PLAN" --attempt "$ATTEMPT" --out "$OUT"`。采集过滤用 `protocol.kernel_filter`，报告用 `report_op_name` 精确匹配 `Op Name`，可按 `block_dim,mix_block_dim,occurrence`（从 0）选择。已隔离的唯一 launch 可用 `{"kernels":"all"}`。
+[离线选取、原件定位和正式计时](timing.md)
 
 [csv]: https://gitcode.com/Ascend/msopprof/blob/c58b84d631202e0f619dd57c68ee04b0d733c0c4/docs/zh/user_guide/msopprof_performance_data.md
 [simcsv]: https://gitcode.com/Ascend/msopprof/blob/c58b84d631202e0f619dd57c68ee04b0d733c0c4/docs/zh/user_guide/msopprof_simulator_performance_data.md

@@ -2,24 +2,37 @@
   "tools": [
     {
       "id": "msopprof",
+      "aliases": ["msprof op"],
+      "summary": "常规单 kernel 采集通常用 msopprof 即可，涵盖计时、PMU、访存、流水、源码和 PCSampling。旧平台可仿真。",
+      "outputs": ["OPPROF_*", "OpBasicInfo*.csv", "trace.json", "visualize_data.bin"],
+      "context_fields": ["application_device", "multi_process", "tool", "warmup", "launch_count", "kernel_filter", "aic_metrics", "replay_mode", "set", "extra_options", "target_soc", "purpose"],
       "guide": "tools/tool-msopprof/TOOL.md",
       "adapter": "tools/tool-msopprof/scripts/adapter.py",
       "measurement": "kernel_timing"
     },
     {
       "id": "msprof",
+      "summary": "任务链、整次调用计时、Host、通信与 BIU 流水。",
+      "outputs": ["PROF_*", "op_summary*.csv", "host/info.json", "trace", "SQLite"],
+      "context_fields": ["application_device", "multi_process", "tool", "options"],
       "guide": "tools/tool-msprof/TOOL.md",
       "adapter": "tools/tool-msprof/scripts/adapter.py",
       "measurement": "invocation_timing"
     },
     {
       "id": "npu-compute",
+      "summary": "Ascend 950 SIMT 指令效率专项。可按需加载 tool-npu-compute，查看逐 PC 活跃线程、GM 访存合并、共享 UB Bank 冲突最大值和 Warp 活动。",
+      "outputs": [".npu-rep", "summary.jsonl", "summary.db", "SimtWarpOccupancy.json"],
+      "context_fields": ["sections", "cache_control"],
       "guide": "tools/tool-npu-compute/TOOL.md",
       "kind": "diagnostic",
       "report_adapter": "tools/tool-npu-compute/scripts/adapter.py"
     },
     {
       "id": "npusim",
+      "summary": "Ascend 950 及后续单卡仿真。CA 时序、指令和同步，PV 功能。",
+      "outputs": ["record/*.db", "summary.json", "trace_core*.json[.gz]", ".npu-rep"],
+      "context_fields": ["target_soc", "chip", "purpose", "case_dir", "ktest"],
       "guide": "tools/tool-npusim/TOOL.md",
       "kind": "diagnostic",
       "report_adapter": "tools/tool-npusim/scripts/adapter.py"
@@ -28,9 +41,15 @@
   "on_user_request": [
     {
       "id": "compiler-report",
+      "summary": "按用户明确请求分析编译器输出与机器码。",
+      "outputs": ["JSONL", "v3 compiler report"],
       "kind": "diagnostic",
       "guide": "tools/tool-compiler-report/TOOL.md",
       "report_adapter": "tools/tool-compiler-report/scripts/diagnostic.py"
     }
-  ]
+  ],
+  "related_skills": {
+    "tool-npu-compute": "SIMT 指令效率、GM 访存合并、UB Bank 冲突、Warp 活动。补充说明见 tools/tool-npu-compute/TOOL.md。",
+    "tool-npu-objdump": "设备 ELF 提取、指令反汇编、PC 定位。补充说明见 tools/tool-npu-objdump/TOOL.md。"
+  }
 }

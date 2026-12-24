@@ -2,7 +2,7 @@
 
 `msopprof` 也可从 `msprof op` 进入。按当前 SoC 和版本查 `-h` / `--help`、`-V` / `--version`、`--list-sets`。以下按 [GitCode 上板指南][board]，950 指 PR/DT 系列。
 
-**950 及后续平台的新仿真只用 [npusim](../../tool-npusim/TOOL.md)**。`msopprof simulator`、`TimelineDetail` 和 `--config` 的 `ca` 模式见[旧平台与历史原件](#旧平台仿真与历史原件)。以下命令分别采集 950 上板指令流水和 SIMT 等待样本。
+950 及后续平台仿真见 [npusim](../../tool-npusim/TOOL.md)。`msopprof simulator`、`TimelineDetail` 和 `--config` 的 `ca` 模式见[旧平台与历史原件](#旧平台仿真与历史原件)。以下命令分别采集 950 上板指令流水和 SIMT 等待样本。
 
 ```bash
 msopprof --output="$OUT" --kernel-name='add*' --launch-count=1 --aic-metrics=InstrTimeline --instr-timeline-pipe='mte2|vector|mte3' ./app
@@ -33,7 +33,7 @@ msopprof --output="$OUT" --kernel-name='add*|mul*' --launch-count=2 --aic-metric
 
 `--replay-mode=kernel` 默认逐 kernel 重放。`application` 重启整个程序，不主动清 L2，多卡多算子不支持，部分可视化需补 Default。`range` 以同流、成对且不交叉的 `--mstx=true` 区间重放，保留区间内算子间缓存关系。kernel / range 在重放前尝试清 L2，检查告警，预热次数不代表清理次数。`--warm-up=N` 默认 5，0–500，range 至少 1。application、基于 AICPU 通信的 MC2 和 LCCL 不按该次数预跑目标 kernel。
 
-`--set` 与 `--aic-metrics` 互斥，均省略时按 default。`default` 为七组 PMU，`detailed` 增加 Occupancy、Roofline、950 PipeTimeline。`full` 在 default 上增加 Occupancy、Roofline、MemoryDetail、Source，950 再加 PCSampling 和 InstrTimeline。range 与 set、kill、MemoryDetail、TimelineDetail、Source、AICPU 通信 MC2、LCCL 不兼容，950 还排除 PCSampling、Roofline 和两种上板 Pipe/指令流水。
+`--set` 与 `--aic-metrics` 互斥，均省略时按 default。`default` 为七组 PMU，`detailed` 增加 Occupancy、Roofline、950 PipeTimeline。`full` 在 default 上增加 Occupancy、Roofline、MemoryDetail、Source，950 再加 PCSampling 和 InstrTimeline。950 的 full 未包含 detailed 中的 PipeTimeline，实际预设展开见当前环境的 `msopprof --list-sets`。range 与 set、kill、MemoryDetail、TimelineDetail、Source、AICPU 通信 MC2、LCCL 不兼容，950 还排除 PCSampling、Roofline 和两种上板 Pipe/指令流水。
 
 set、range、KernelScale、Occupancy、MemoryDetail、Source 适用于 A2/A3 和 950。
 

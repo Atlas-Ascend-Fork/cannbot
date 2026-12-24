@@ -11,7 +11,8 @@
   "dependencies": [
     "ops-perf-optimize-skills",
     "gitcode-toolkit-skill",
-    "tool-npu-compute-skill"
+    "tool-npu-compute-skill",
+    "tool-npu-objdump-skill"
   ],
   "agents": [
     "./AGENTS.md"

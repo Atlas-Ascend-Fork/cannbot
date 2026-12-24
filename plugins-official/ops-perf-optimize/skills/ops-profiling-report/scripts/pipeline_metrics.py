@@ -16,7 +16,7 @@ from collections import Counter, defaultdict
 from contextlib import closing
 from decimal import Decimal, InvalidOperation
 import gzip
-from itertools import combinations
+from itertools import combinations, islice
 import json
 import math
 from pathlib import Path
@@ -40,6 +40,9 @@ ALIASES = {
 }
 UNITS = {"cubecore": "AIC", "cubecore0": "AIC", "veccore0": "AIV0", "veccore1": "AIV1"}
 BIU = ("SCALAR", "VECTOR", "CUBE", "MTE1", "MTE2", "MTE3", "FIXP")
+BIU_PAYLOAD_BYTES = 2**21
+BIU_BLOCK_BYTES = 8 + BIU_PAYLOAD_BYTES
+BIU_END_MARKER = tuple(range(0xD88, 0xE00, 0x11))
 CORE = re.compile(r"core(\d+)\.(cubecore0?|veccore[01])", re.I)
 SHARD = re.compile(
     r"(trace_core(\d+)(?:_smart_pipe)?|core_(\d+)_(?:tracing|smart_pipe)_report)(?:_(\d+))?\.json(?:\.gz)?"
@@ -77,13 +80,13 @@ def merge(intervals):
     return merged
 
 
-def _length(intervals):
+def interval_length(intervals):
     return sum(end - start for start, end in intervals)
 
 
 def _overlap(a, b):
     """Inputs are already merged. Each coverage uses its own busy denominator."""
-    left, right = _length(a), _length(b)
+    left, right = interval_length(a), interval_length(b)
     i = j = both = 0
     while i < len(a) and j < len(b):
         both += max(0, min(a[i][1], b[j][1]) - max(a[i][0], b[j][0]))
@@ -125,14 +128,14 @@ def trace_parts(path):
     return [part for _, part in sorted(parts.items())]
 
 
-def load_trace(paths):
+def load_trace(paths, *, parse_float=None):
     data = None
     events = []
     for path in paths:
         with (gzip.open if path.suffix == ".gz" else open)(
             path, "rt", encoding="utf-8"
         ) as stream:
-            part = json.load(stream)
+            part = json.load(stream, parse_float=parse_float)
         batch = part.get("traceEvents") if isinstance(part, dict) else part
         if not isinstance(batch, list) or not all(isinstance(e, dict) for e in batch):
             raise ValueError("expected Chrome trace events")
@@ -154,6 +157,11 @@ def _detail(value):
 def _pipe(value):
     label = str(value).split(" (", 1)[0].upper()
     return ALIASES.get(label, label)
+
+
+def normalize_pipe(value):
+    """Resolve a query's anchor using the same aliases as recorded events."""
+    return _pipe(value)
 
 
 def _msop_core(value):
@@ -355,33 +363,95 @@ def _db_rows(conn):
         )
 
 
+def _biu_prefix(parts):
+    """Stop at the first gap or torn block. Missing bytes cannot be estimated."""
+    used = 0
+    for index, part in enumerate(parts):
+        expected = f"timeline.bin.{index}"
+        end = part.stat().st_size
+        if part.name != expected:
+            reason, offset = "missing_fragment", 0
+        elif end == 0:
+            reason, offset = "empty_fragment", 0
+        elif end % BIU_BLOCK_BYTES:
+            tail = end % BIU_BLOCK_BYTES
+            reason = "truncated_header" if tail < 8 else "truncated_block"
+            offset = end - tail
+            used += offset
+        else:
+            used += end
+            continue
+        require(used, f"{reason} at {expected}: no complete 950 BIU block")
+        stop = index if reason == "missing_fragment" else index + 1
+        return parts[:stop], {
+            "reason": reason,
+            "fragment": expected,
+            "offset": offset,
+            "bytes_used": used,
+            "bytes_excluded": sum(p.stat().st_size for p in parts[index:]) - offset,
+        }
+    return parts, None
+
+
 def _biu_blocks(paths):
     for path in paths:
         with path.open("rb") as stream:
             while header := stream.read(8):
                 require(len(header) == 8, "truncated BIU header")
                 core, channel, size = struct.unpack("<HHI", header)
-                raw = stream.read(2**21)
+                raw = stream.read(BIU_PAYLOAD_BYTES)
                 require(
                     core < 6
                     and channel < 3
-                    and len(raw) == 2**21
+                    and len(raw) == BIU_PAYLOAD_BYTES
                     and size <= len(raw)
                     and size % 4 == 0,
                     "invalid 950 BIU block",
                 )
                 yield core, channel, memoryview(raw)[:size]
+            require(stream.tell() or path == paths[-1], "empty BIU fragment")
 
 
-def _pipe_fragments(paths, issues):
+def _trailer_stamp(key, ident, active, pending, ended):
+    # The eight DFX ids can span records with state changes between stamps.
+    # Replay buffered spans on mismatch, or discard the entire trailer.
+    if key in pending:
+        index, before, spans = pending.pop(key)
+        if ident == BIU_END_MARKER[index]:
+            if index + 1 == len(BIU_END_MARKER):
+                active[key] = before
+                ended.add(key)
+            else:
+                pending[key] = (index + 1, before, spans)
+            return
+        yield from spans
+    if ident == BIU_END_MARKER[0]:
+        pending[key] = (1, active[key].copy(), [])
+
+
+def _state_spans(key, word, clock, busy, pending):
+    core, unit = key
+    for bit, pipe in enumerate(BIU):
+        if word & (1 << bit):
+            busy.setdefault(pipe, clock)
+        elif pipe in busy:
+            start = busy.pop(pipe)
+            event = {"name": pipe, "ts": start, "dur": clock - start}
+            span = (core, unit, pipe, event, {}, False)
+            if key in pending:
+                pending[key][2].append(span)
+            else:
+                yield span
+
+
+def pipe_fragments(blocks, issues):
     """Read only closed PipeTimeline spans before the 950 BIU end sequence."""
     issues.append("仅恢复 timeline.bin 中闭合的 Pipe 状态区间，未核实完整性。")
     clocks = Counter()
     active = defaultdict(dict)
     ended = set()
-    marker = tuple(range(0xD88, 0xE00, 0x11))
     pending = {}
-    for core, channel, raw in _biu_blocks(paths):
+    for core, channel, raw in blocks:
         unit = SUBCORES[channel + 1]
         key = core, unit
         busy = active[key]
@@ -394,34 +464,12 @@ def _pipe_fragments(paths, issues):
                 continue  # profiler trailer
             require(ctrl in (0, 1, 2, 3, 4, 5, 10, 15), "unknown BIU control")
             clocks[key] += delta
-            if ctrl != 15:
-                # Look for eight DFX ids. State changes can occur between
-                # stamps, even across records. Discard the entire trailer.
-                ident = word & 0xFFF
-                if key in pending:
-                    index, before, spans = pending.pop(key)
-                    if ident == marker[index]:
-                        if index + 1 == len(marker):
-                            active[key] = before
-                            ended.add(key)
-                            break
-                        pending[key] = (index + 1, before, spans)
-                        continue
-                    yield from spans
-                if ident == marker[0]:
-                    pending[key] = (1, busy.copy(), [])
+            if ctrl == 15:
+                yield from _state_spans(key, word, clocks[key], busy, pending)
                 continue
-            for bit, pipe in enumerate(BIU):
-                if word & (1 << bit):
-                    busy.setdefault(pipe, clocks[key])
-                elif pipe in busy:
-                    start = busy.pop(pipe)
-                    event = dict(name=pipe, ts=start, dur=clocks[key] - start)
-                    span = (core, unit, pipe, event, {}, False)
-                    if key in pending:
-                        pending[key][2].append(span)
-                    else:
-                        yield span
+            yield from _trailer_stamp(key, word & 0xFFF, active, pending, ended)
+            if key in ended:
+                break
     if set(active) != ended:
         issues.append("部分通道没有完整结束标记。")
     count = sum(len(p) for p in active.values())
@@ -463,6 +511,14 @@ def _biu_rows(conn, issues):
                 )
 
 
+def database_rows(conn, kind, issues):
+    """Return pipeline rows, their source and the observed clock unit."""
+    if kind == "msprof":
+        return _biu_rows(conn, issues), "Board", "syscnt"
+    require(kind == "npusim", "msopprof requires a trace")
+    return _db_rows(conn), "Simulation", "ticks"
+
+
 def _marker(name, pipe, args):
     if pipe == "REPLAY":
         return "warp_replay"
@@ -490,7 +546,7 @@ def _sample(name, start, duration, args):
     return sample
 
 
-def _pairs(lanes, aligned):
+def _pairs(lanes, aligned, local_only=()):
     grouped = defaultdict(list)
     for (core, unit, pipe), intervals in lanes.items():
         if pipe.startswith(("RVEC", "WARP_")):
@@ -503,10 +559,10 @@ def _pairs(lanes, aligned):
     for (core, unit, pipe), intervals in grouped.items():
         cores[core].append((unit, pipe, merge(intervals)))
     for core, members in cores.items():
+        shared_clock = aligned and core is not None and core not in local_only
         for (unit_a, a, first), (unit_b, b, second) in combinations(sorted(members), 2):
-            if unit_a != unit_b:
-                if not aligned or core is None or (a, b) != ("CUBE", "VECTOR"):
-                    continue
+            if unit_a != unit_b and (not shared_clock or (a, b) != ("CUBE", "VECTOR")):
+                continue
             yield dict(
                 core=core,
                 left=f"{unit_a}.{a}",
@@ -515,7 +571,7 @@ def _pairs(lanes, aligned):
             )
 
 
-class _PipelineMeasurement:
+class PipelineMeasurement:
     """Streaming interval aggregation for one launch."""
 
     def __init__(self, kind, source, window, render):
@@ -578,7 +634,7 @@ class _PipelineMeasurement:
             self.aligned &= clock_ok
         self._add_interval(key, name, start, duration, args)
 
-    def summary(self, time_unit, issues):
+    def summary(self, time_unit, issues, *, local_only=()):
         limitations = self._limitations(issues)
         stats = self._lane_stats()
         count = sum(self.counts.values())
@@ -602,7 +658,7 @@ class _PipelineMeasurement:
             synchronization_counts=dict(self.sync_counts),
             marker_samples=self.marks,
             pipelines=stats,
-            overlaps=list(_pairs(self.lanes, self.aligned)),
+            overlaps=list(_pairs(self.lanes, self.aligned, local_only)),
             limitations=limitations,
         )
         if self.kind == "msprof":
@@ -700,7 +756,7 @@ class _PipelineMeasurement:
         for (core, unit, pipe), intervals in self.lanes.items():
             active = merge(intervals)
             self.lanes[core, unit, pipe] = active
-            busy = _length(active)
+            busy = interval_length(active)
             start, end = active[0][0], active[-1][1]
             stats.append(
                 dict(
@@ -721,14 +777,13 @@ class _PipelineMeasurement:
 
 
 def _measure(rows, kind, source, time_unit, issues, window=None, render=None):
-    measurement = _PipelineMeasurement(kind, source, window, render)
+    measurement = PipelineMeasurement(kind, source, window, render)
     for row in rows:
         measurement.add(*row)
     return measurement.summary(time_unit, issues)
 
 
-def measure_trace(path, events, kind, window=None, render=None):
-    issues = []
+def trace_simulation(path, events, kind):
     simulation = kind == "npusim" or (kind == "msopprof" and _simulation(path, events))
     if kind == "msprof":
         pids = set()
@@ -739,6 +794,41 @@ def measure_trace(path, events, kind, window=None, render=None):
                 pids.add(event["pid"])
         if len(pids) > 1:
             raise ValueError("select one Biu Perf process before analysis")
+    return simulation
+
+
+def fragment_input(path, partial, issues):
+    parts = sorted(
+        (p for p in path.parent.glob("timeline.bin.*") if p.suffix[1:].isdigit()),
+        key=lambda p: int(p.suffix[1:]),
+    )
+    require(parts and parts[0] == path, "missing BIU fragment 0")
+    recovery = None
+    if partial:
+        require(
+            all(p.name == f"timeline.bin.{int(p.suffix[1:])}" for p in parts),
+            "ambiguous BIU fragment numbering",
+        )
+        parts, recovery = _biu_prefix(parts)
+    else:
+        require(
+            all(p.name == f"timeline.bin.{i}" for i, p in enumerate(parts)),
+            "missing BIU fragment",
+        )
+    blocks = _biu_blocks(parts)
+    if recovery:
+        blocks = islice(blocks, recovery["bytes_used"] // BIU_BLOCK_BYTES)
+        issues.append(
+            f"{recovery['fragment']} 偏移 {recovery['offset']} 字节处中止"
+            f"（{recovery['reason']}），只读连续前缀 {recovery['bytes_used']} 字节，"
+            f"已存在分卷中排除 {recovery['bytes_excluded']} 字节。"
+        )
+    return parts, blocks, recovery
+
+
+def measure_trace(path, events, kind, window=None, render=None):
+    issues = []
+    simulation = trace_simulation(path, events, kind)
     return _measure(
         trace_rows(path, events, kind, simulation, issues),
         kind,
@@ -750,45 +840,41 @@ def measure_trace(path, events, kind, window=None, render=None):
     )
 
 
-def analyze(path, kind="npusim", *, window=None):
+def _analyze_db(path, kind, issues, window):
+    require(kind != "msopprof", "msopprof requires a trace")
+    with closing(
+        sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+    ) as conn:
+        conn.row_factory = sqlite3.Row
+        rows, source, time_unit = database_rows(conn, kind, issues)
+        return _measure(rows, kind, source, time_unit, issues, window)
+
+
+def analyze(path, kind="npusim", *, window=None, partial=False):
     """Summarize one launch. Coverage denominators are observed busy intervals."""
     path = Path(path)
     if kind not in ("npusim", "msopprof", "msprof"):
         raise ValueError("unknown pipeline provider")
     issues = []
     is_db = path.suffix.lower() in (".db", ".sqlite", ".sqlite3")
-    if kind == "msopprof" and path.name == "timeline.bin.0":
-        parts = sorted(
-            (p for p in path.parent.glob("timeline.bin.*") if p.suffix[1:].isdigit()),
-            key=lambda p: int(p.suffix[1:]),
-        )
-        require(
-            parts and all(p.name == f"timeline.bin.{i}" for i, p in enumerate(parts)),
-            "missing BIU fragment",
-        )
+    fragments = kind == "msopprof" and path.name == "timeline.bin.0"
+    require(
+        not partial or fragments, "partial recovery requires msopprof timeline.bin.0"
+    )
+    if fragments:
+        parts, blocks, recovery = fragment_input(path, partial, issues)
         result = _measure(
-            _pipe_fragments(parts, issues), kind, "Board", "cycles", issues, window
+            pipe_fragments(blocks, issues), kind, "Board", "cycles", issues, window
         )
+        if recovery:
+            result["recovery"] = recovery
         result["evidence"] = [receipt(p) for p in parts]
         return result
     paths = [path] if is_db else trace_parts(path)
     evidence = [receipt(item) for item in paths]
     try:
         if is_db:
-            if kind == "msopprof":
-                raise ValueError("msopprof requires a trace")
-            with closing(
-                sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
-            ) as conn:
-                conn.row_factory = sqlite3.Row
-                if kind == "npusim":
-                    result = _measure(
-                        _db_rows(conn), kind, "Simulation", "ticks", issues, window
-                    )
-                else:
-                    result = _measure(
-                        _biu_rows(conn, issues), kind, "Board", "syscnt", issues, window
-                    )
+            result = _analyze_db(path, kind, issues, window)
         else:
             _, events = load_trace(paths)
             result = measure_trace(path, events, kind, window)
@@ -810,7 +896,8 @@ def analyze(path, kind="npusim", *, window=None):
 def ms_pipeline_report(path, kind, case_id, window=None, partial=False):
     """Publish only lane statistics, even when the capture also contains timing CSVs."""
     require(kind in ("msopprof", "msprof"), "use npusim_tools.py report for NPUSim")
-    data = analyze(path, kind, window=window)
+    fragments = kind == "msopprof" and Path(path).name == "timeline.bin.0"
+    data = analyze(path, kind, window=window, partial=partial and fragments)
     notes = list(data["limitations"])
     if partial:
         notes.append("采集已中断，仅显示可识别区间。")
@@ -865,7 +952,7 @@ def main(argv=None):
     parser.add_argument(
         "--partial",
         action="store_true",
-        help="Keep interrupted MS capture diagnostic-only",
+        help="Mark an interrupted MS report, or read the intact prefix of msopprof timeline.bin.0",
     )
     args = parser.parse_args(argv)
     try:
@@ -891,11 +978,10 @@ def main(argv=None):
                 }
             )
             return 0 if child["status"] == "diagnostic_valid" else 2
-        require(
-            not args.partial and not args.case_id,
-            "--partial and --case-id require --report-dir",
+        require(not args.case_id, "--case-id requires --report-dir")
+        result = analyze(
+            args.input, args.kind, window=args.window, partial=args.partial
         )
-        result = analyze(args.input, args.kind, window=args.window)
         options = dict(ensure_ascii=False, indent=2, allow_nan=False)
         if args.out:
             payload = json.dumps(result, **options)

@@ -19,12 +19,13 @@ import os
 from pathlib import Path
 import re
 import shutil
-import struct
 import subprocess
 import sys
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+from prof_launches import basic_location, basic_scope, basic_view, capture_path
+from prof_msop_blocks import iter_blocks
 from report_common import (
     measurements as measurements,
     add_brief_option,
@@ -186,39 +187,16 @@ def visualize_blocks(path, selected=None):
     """Read msopprof's Linux BinaryBlockHeader. Stream only the requested payloads."""
     found = False
     with path.open("rb") as stream:
-        end = os.fstat(stream.fileno()).st_size
-        while header := stream.read(12):
-            if len(header) != 12 or header[-1] != 0x5A:
-                raise ValueError("unsupported or truncated visualize_data.bin header")
-            size, tag, pad, version, _ = struct.unpack("<QBBBB", header)
-            # CodeWriter appends char filePath[PATH_MAX] before the padded source.
-            start = stream.tell() + (4096 if tag == 1 else 0)
-            valid_padding = pad <= 3 and size > pad
-            if not valid_padding or size % 4 or start + size > end:
-                raise ValueError("invalid or truncated visualize_data.bin block")
+        for block, chunks in iter_blocks(stream):
             if selected is None:
-                print(
-                    json.dumps(
-                        {
-                            "type": tag,
-                            "version": version,
-                            "offset": start,
-                            "bytes": size - pad,
-                        }
-                    )
-                )
-            elif tag == selected:
-                stream.seek(start)
-                remaining = size - pad
-                while remaining:
-                    chunk = stream.read(min(remaining, 65536))
-                    if not chunk:
-                        raise ValueError("truncated visualize_data.bin payload")
+                print(json.dumps(block))
+            elif block["type"] == selected:
+                for chunk in chunks:
                     sys.stdout.buffer.write(chunk)
-                    remaining -= len(chunk)
                 sys.stdout.buffer.write(b"\n")
-            found |= selected is None or tag == selected
-            stream.seek(start + size)
+            else:
+                continue
+            found = True
     if not found:
         raise ValueError("no matching visualize_data.bin blocks")
 
@@ -244,6 +222,7 @@ def inspect_collection(
     if chosen and chosen not in paths:
         raise ValueError("selected BasicInfo file is outside this collection")
     files, records, warnings = [], [], []
+    names = {}
     metrics_only = not (chosen or op_names or device is not None)
     for path in paths:
         source = receipt(path)
@@ -302,6 +281,8 @@ def inspect_collection(
             continue
         for index, row in enumerate(rows, 2):
             if op_names and row["Op Name"] not in op_names:
+                if len(names) < 20:
+                    names.setdefault(row["Op Name"], [str(path), index])
                 continue
             current_device = number(row.get("Device Id"), True)
             if device is not None and current_device != device:
@@ -337,9 +318,130 @@ def inspect_collection(
         "records": records,
         "csv_files": files,
         "missing_op_names": missing,
+        **({"name_candidates": names} if missing and names else {}),
         "warnings": warnings,
         "aggregation": "none; each kernel/launch remains a separate record",
     }
+
+
+def select_offline(data, occurrence=None, capture=None, line=None, *, op_names=None):
+    """Apply selectors after the raw CSV read, without mutating its records array."""
+    root = data["collection_root"]
+    records = data["records"]
+    if capture is not None:
+        folder = capture_path(root, capture)
+        records = [r for r in records if basic_scope(r)[0] == folder]
+    if line is not None:
+        records = [r for r in records if r["line"] == line]
+    # Filtering a valid input can remove one of several explicitly requested names.
+    # A precise selector cannot silently return a different launch. A broader
+    # capture remains useful, with its missing names and partial status intact.
+    missing = sorted(set(op_names or []) - {r["op_name"] for r in records})
+    if missing and (occurrence is not None or line is not None):
+        raise ValueError(
+            f"Exact Op Name required, missing {missing}. "
+            f"Candidates (CSV and line): {data.get('name_candidates', {})}"
+        )
+    if line is not None and len(records) != 1:
+        raise ValueError("selected CSV line does not match the requested launch")
+    if missing or (capture is not None and not records):
+        data = {**data, "status": "incomplete", "missing_op_names": missing}
+        if capture is not None and not records:
+            data["warnings"] = [
+                *data["warnings"],
+                {
+                    "path": str(folder),
+                    "reason": "No matching launch in this capture. Use inspect --launches to list candidates.",
+                },
+            ]
+    if occurrence is not None:
+        if line is not None:
+            raise ValueError("Choose a CSV line or an occurrence")
+        view = basic_view({**data, "records": records}, occurrence=occurrence)
+        if "selected" not in view:
+            raise ValueError(
+                "No unique launch. "
+                + " ".join(view["issues"])
+                + f" Candidates: {view['launches'][:4]}"
+            )
+        item = view["selected"]
+        records = [
+            r
+            for r in records
+            if r["source"]["path"] == item["source"] and r["line"] == item["line"]
+        ]
+    return {**data, "records": records}
+
+
+def offline_records(
+    root,
+    *,
+    op_names=None,
+    device=None,
+    basic_info=None,
+    line=None,
+    occurrence=None,
+    capture=None,
+    include_data=False,
+):
+    """Record every filter needed to repeat selection from the input CSVs."""
+    if line is not None and not basic_info and not Path(root).is_file():
+        raise ValueError("--line needs a single CSV or --basic-info")
+    data = inspect_collection(root, op_names, device, basic_info, include_data)
+    selected = select_offline(data, occurrence, capture, line, op_names=op_names)
+    filters = {
+        "op_names": list(op_names) if op_names else None,
+        "device": device,
+        "basic_info": str(Path(basic_info).resolve()) if basic_info else None,
+        "capture": str(capture) if capture is not None else None,
+        "occurrence": occurrence,
+        "line": line,
+    }
+    selector = {key: value for key, value in filters.items() if value is not None}
+    if selector or len(selected["records"]) == 1:
+        selected["selector"] = selector
+        selected["selection"] = selection_view(selected)
+    return selected
+
+
+def selection_view(data):
+    records = data["records"]
+    available = sum(
+        f.get("row_count", 0)
+        for f in data["csv_files"]
+        if Path(f["path"]).name.startswith("OpBasicInfo")
+    )
+    if data.get("device_evidence"):
+        records = [data["selected_record"]]
+        selector = data["identity"]
+    else:
+        selector = data.get("selector", {})
+    locations = [basic_location(r) for r in records[:20]]
+    if "occurrence" in selector and len(locations) == 1:
+        locations[0]["occurrence"] = selector["occurrence"]
+    return {
+        "available": available,
+        "selected": len(records),
+        "locations": locations,
+        "truncated": len(records) > len(locations),
+    }
+
+
+def overview(data):
+    result = kernel_overview(data)
+    captures = {}
+    for row in data["records"]:
+        captures.setdefault(str(basic_scope(row)[0]), []).append(row)
+    if len(captures) > 1:
+        result["kernels"] = [
+            {**group, "capture": capture}
+            for capture, rows in captures.items()
+            for group in kernel_overview({**data, "records": rows})["kernels"]
+        ]
+    for key in ("selector", "name_candidates", "selection", "selection_note"):
+        if key in data:
+            result[key] = data[key]
+    return result
 
 
 def build_report(
@@ -354,20 +456,31 @@ def build_report(
     conditions=None,
     publish=True,
     line=None,
+    occurrence=None,
+    capture=None,
 ):
     root, out = Path(root).resolve(), Path(out).resolve()
     if out == root or out.is_relative_to(root):
         raise ValueError("write reports outside immutable collection files")
-    data = inspect_collection(root, op_names, device, basic_info)
-    if line is not None:
-        if not basic_info and not root.is_file():
-            raise ValueError("--line needs a single CSV or --basic-info")
-        data["records"] = [r for r in data["records"] if r["line"] == line]
-        if len(data["records"]) != 1 or set(op_names or []) - {
-            data["records"][0]["op_name"]
-        }:
-            raise ValueError("selected CSV line does not match the requested launch")
+    data = offline_records(
+        root,
+        op_names=op_names,
+        device=device,
+        basic_info=basic_info,
+        line=line,
+        occurrence=occurrence,
+        capture=capture,
+    )
     result = report_from_data(data, case_id, identity, protocol, conditions)
+    if (
+        not result.get("diagnostic_only")
+        and isinstance(identity, dict)
+        and {"occurrence", "report_op_name"} & identity.keys()
+    ):
+        result["selection_note"] = (
+            "Offline --identity is metadata. Use --occurrence and --op-name "
+            "or --basic-info and --line to select rows."
+        )
     if publish:
         write_report(result, out)
     return result
@@ -445,8 +558,32 @@ def write_report(result, out):
     ]
     if result.get("diagnostic_only"):
         lines = lines[:4] + [f"- {item}" for item in result["observations"]]
+    if "selection" in result:
+        sel = result["selection"]
+        info = [
+            f"选中 {sel['selected']} 条，输入有 {sel['available']} 条 BasicInfo 记录。"
+        ]
+        if sel["selected"] == 1:
+            item = sel["locations"][0]
+            index = (
+                f"组内序号 {item['occurrence']}（从 0 起），"
+                if "occurrence" in item
+                else ""
+            )
+            info.append(
+                f"{index}耗时 {item['duration_us']} µs，原件 `{item['source']}:{item['line']}`。"
+            )
+        if result.get("missing_op_names"):
+            info.append(f"未命中完整 Op Name `{result['missing_op_names']}`。")
+        if result.get("name_candidates"):
+            info.append(f"精确名称候选及位置 `{result['name_candidates']}`")
+        lines[4:4] = [*info, ""]
+    if "selection_note" in result:
+        lines[4:4] = [result["selection_note"], ""]
     for row in result["records"]:
         name = row["op_name"].replace("|", "\\|").replace("\n", " ")
+        if row == result.get("selected_record"):
+            name = f"**{name}（选中）**"
         lines.append(
             f"| {name} | {row['device_id']} | {row['pid']} | {row['duration_us']} | "
             f"{row['current_frequency_mhz']}/{row['rated_frequency_mhz']} | "
@@ -495,8 +632,28 @@ def main():
         action.add_argument("root", type=Path)
         action.add_argument("--op-name", action="append")
         action.add_argument("--device", type=int)
+        action.add_argument(
+            "--capture", help="Exact capture directory, absolute or relative to root"
+        )
+        action.add_argument(
+            "--occurrence",
+            type=int,
+            help="Zero-based ordinal within a single launch group",
+        )
         action.add_argument("--basic-info", type=Path)
         action.add_argument("--out", type=Path, required=action is report)
+    inspect.add_argument(
+        "--launches", action="store_true", help="List local ordinals with evidence"
+    )
+    inspect.add_argument("--name", help="Search candidates by name or runtime symbol")
+    inspect.add_argument(
+        "--limit", type=int, default=20, help="Maximum launch search results"
+    )
+    report.add_argument(
+        "--reuse",
+        action="store_true",
+        help="Reuse equivalent reports without overwriting",
+    )
     inspect.add_argument(
         "--include-data", action="store_true", help="include original metric CSV rows"
     )
@@ -505,7 +662,11 @@ def main():
         "--line", type=int, help="select one raw CSV record in a diagnostic report"
     )
     report.add_argument("--protocol", type=Path)
-    report.add_argument("--identity", type=Path)
+    report.add_argument(
+        "--identity",
+        type=Path,
+        help="Metadata only; use --op-name/--occurrence to select",
+    )
     report.add_argument(
         "--plan", type=Path, help="Frozen plan for a device-bound report"
     )
@@ -545,69 +706,117 @@ def main():
                 )
             }
         elif args.action == "report":
-            conditions = (
-                json.loads(args.conditions.read_text()) if args.conditions else None
-            )
-            if args.plan or args.attempt:
-                if not (args.plan and args.attempt):
-                    raise ValueError("--plan and --attempt must be provided together")
-                unbound = (
-                    args.case_id,
-                    args.protocol,
-                    args.identity,
+            from report_common import report_reuse
+
+            with report_reuse(args.reuse, args) as reuse:
+                conditions = (
+                    json.loads(args.conditions.read_text()) if args.conditions else None
+                )
+                if args.plan or args.attempt:
+                    if not (args.plan and args.attempt):
+                        raise ValueError(
+                            "--plan and --attempt must be provided together"
+                        )
+                    unbound = (
+                        args.case_id,
+                        args.protocol,
+                        args.identity,
+                        args.device,
+                        args.basic_info,
+                        args.op_name,
+                        args.line,
+                        args.occurrence,
+                        args.capture,
+                    )
+                    if any(value is not None for value in unbound):
+                        raise ValueError(
+                            "bound reports take identity, selection and protocol from the plan"
+                        )
+                    import report_contract
+
+                    adapter = report_contract.backend({"provider": "msopprof"})
+                    attempt = json.loads(args.attempt.read_text())
+                    if args.root.resolve() != adapter.output_path(attempt):
+                        raise ValueError("report root differs from the bound capture")
+                    result = adapter.build_bound_report(
+                        args.plan, args.attempt, args.out, conditions
+                    )
+                else:
+                    if not args.case_id:
+                        raise ValueError(
+                            "--case-id is required for an unbound diagnostic report"
+                        )
+                    protocol = (
+                        json.loads(args.protocol.read_text()) if args.protocol else None
+                    )
+                    if protocol and "protocol" in protocol:
+                        protocol = protocol["protocol"]
+                    result = build_report(
+                        args.root,
+                        args.case_id,
+                        args.op_name,
+                        args.out,
+                        protocol=protocol,
+                        identity=(
+                            json.loads(args.identity.read_text())
+                            if args.identity
+                            else None
+                        ),
+                        conditions=conditions,
+                        basic_info=args.basic_info,
+                        device=args.device,
+                        line=args.line,
+                        occurrence=args.occurrence,
+                        capture=args.capture,
+                    )
+        else:
+            if args.launches or args.name:
+                data = inspect_collection(
+                    args.root,
+                    args.op_name,
                     args.device,
                     args.basic_info,
-                    args.op_name,
-                    args.line,
                 )
-                if any(value is not None for value in unbound):
-                    raise ValueError(
-                        "bound reports take identity, selection and protocol from the plan"
+                if args.capture is not None:
+                    data = select_offline(
+                        data, capture=args.capture, op_names=args.op_name
                     )
-                import report_contract
-
-                adapter = report_contract.backend({"provider": "msopprof"})
-                attempt = json.loads(args.attempt.read_text())
-                if args.root.resolve() != adapter.output_path(attempt):
-                    raise ValueError("report root differs from the bound capture")
-                result = adapter.build_bound_report(
-                    args.plan, args.attempt, args.out, conditions
+                result = basic_view(
+                    data,
+                    name=args.name,
+                    occurrence=args.occurrence,
+                    capture=args.capture,
+                    limit=args.limit,
+                )
+            elif args.occurrence is not None or args.capture is not None:
+                result = offline_records(
+                    args.root,
+                    op_names=args.op_name,
+                    device=args.device,
+                    basic_info=args.basic_info,
+                    occurrence=args.occurrence,
+                    capture=args.capture,
+                    include_data=args.include_data,
                 )
             else:
-                if not args.case_id:
-                    raise ValueError(
-                        "--case-id is required for an unbound diagnostic report"
-                    )
-                protocol = (
-                    json.loads(args.protocol.read_text()) if args.protocol else None
-                )
-                if protocol and "protocol" in protocol:
-                    protocol = protocol["protocol"]
-                result = build_report(
+                result = inspect_collection(
                     args.root,
-                    args.case_id,
                     args.op_name,
-                    args.out,
-                    protocol=protocol,
-                    identity=(
-                        json.loads(args.identity.read_text()) if args.identity else None
-                    ),
-                    conditions=conditions,
-                    basic_info=args.basic_info,
-                    device=args.device,
-                    line=args.line,
+                    args.device,
+                    args.basic_info,
+                    args.include_data,
                 )
-        else:
-            result = inspect_collection(
-                args.root, args.op_name, args.device, args.basic_info, args.include_data
-            )
         if args.action == "inspect" and args.out:
             with args.out.open("x") as stream:
                 json.dump(result, stream, ensure_ascii=False, indent=2, allow_nan=False)
         brief = getattr(args, "brief", False)
+        if brief and "records" in result:
+            result = overview(result)
+        if args.action == "report" and args.reuse:
+            result["publication"] = reuse
         print(
             json.dumps(
-                kernel_overview(result) if brief else result,
+                result,
                 ensure_ascii=False,
                 indent=None if brief else 2,
                 allow_nan=False,

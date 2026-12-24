@@ -23,6 +23,13 @@ from npu_compute_tools import (
 )
 
 
+UPSTREAM_HINT = (
+    "分析需要 npu-compute 时，可按需加载 cannbot-skills 的完整 tool-npu-compute Skill"
+    "（upstream_skill），查询采集选项、指标定义、报告解包和高级诊断。"
+    "本地 TOOL.md 介绍 prof 封装。"
+)
+
+
 def prepare(context=None):
     capture_sections(context or {})
     root = tool_dir()
@@ -35,5 +42,6 @@ def prepare(context=None):
             "tool_script": str(root / "scripts/npu_compute_tools.py"),
             "capture_script": str(root / "scripts/capture.py"),
             "upstream_skill": str(upstream_skill()),
+            "upstream_hint": UPSTREAM_HINT,
         },
     }

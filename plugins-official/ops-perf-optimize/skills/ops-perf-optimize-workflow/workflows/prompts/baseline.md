@@ -1,6 +1,6 @@
 # 基线评估任务模板
 
-完成工作区准备、原实现构建、功能基线与采集。先用一个代表例做 msprof l0 快速首采，核对目标、准备和无关任务，后续沿用同一调用边界。
+完成工作区准备、原实现构建、功能基线与采集。按[正式采集协议](../../../ops-perf-acceptance-criteria/references/performance-collection.md)核对目标、准备和无关任务，调用边界未变时沿用已有清单。
 
 ```text
 ROLE: baseline

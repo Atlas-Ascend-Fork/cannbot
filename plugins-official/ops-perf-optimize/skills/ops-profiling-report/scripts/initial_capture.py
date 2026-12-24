@@ -10,24 +10,25 @@
 
 """First-task capture using the existing profiler CLIs and raw parsers."""
 
-from collections import Counter, defaultdict
 import fcntl
 import json
 import os
-from pathlib import Path
 import subprocess
 import time
+from collections import Counter, defaultdict
+from contextlib import contextmanager
+from pathlib import Path
 
 import device_context
 import device_lease
 from report_common import (
     account,
-    timed,
-    kernel_family,
     check_receipt,
+    kernel_family,
     positive,
     receipt,
     require,
+    timed,
 )
 
 
@@ -37,31 +38,105 @@ def save(path, value):
     tmp.replace(path)
 
 
-def capture(folder, argv, cwd, runner, device=None):
+def _recovery_hint(folder):
+    recovery = folder if folder.name == "recovered" else folder / "recovered"
+    return f"inspect {folder}/run.log, import {recovery}/ or capture in a new directory"
+
+
+def _parse_status(folder, status, **details):
+    # The acquisition command is frozen evidence. Parsing can be repeated.
+    save(
+        folder / "parse-status.json",
+        dict(command=receipt(folder / "command.json"), status=status, **details),
+    )
+
+
+class _MissingOutput(ValueError):
+    """A required export has no rows, even though the profiler exited normally."""
+
+
+def _check_output(folder):
+    if not any(
+        p.is_file() and p.stat().st_size for p in (folder / "raw").rglob("*.csv")
+    ):
+        reason = "profiler exited 0 without CSV output"
+        _parse_status(folder, "missing_output", reason=reason)
+        raise ValueError(f"missing_output: {reason}. {_recovery_hint(folder)}")
+
+
+@contextmanager
+def _parse_stage(folder, pattern):
+    try:
+        with timed("parse_seconds"):
+            yield
+    except (OSError, ValueError, KeyError) as error:
+        missing = isinstance(error, _MissingOutput) or not any(
+            (folder / "raw").rglob(pattern)
+        )
+        status = "missing_output" if missing else "parse_failed"
+        _parse_status(folder, status, reason=str(error))
+        raise ValueError(f"{status}: {error}. {_recovery_hint(folder)}") from error
+    _parse_status(folder, "parsed")
+
+
+def _check_recovery(manual, argv, cwd, runner):
+    recovered = manual.parent
+    # A manual repair may use an equivalent file-based launcher, for example
+    # when a profiler mishandles python -c. Preserve the acquisition options.
+    cmd = json.loads(manual.read_text())
+    prefix = [
+        f"--output={recovered / 'raw'}" if arg.startswith("--output=") else arg
+        for arg in argv[: -len(runner)]
+    ]
+    actual = cmd.get("argv", [])
+    require(
+        cmd.get("returncode") == 0
+        and cmd.get("cwd") == str(cwd)
+        and cmd.get("basis")
+        and isinstance(actual, list)
+        and all(isinstance(a, str) and a for a in actual)
+        and actual[: len(prefix)] == prefix
+        and len(actual) > len(prefix)
+        and not actual[len(prefix)].startswith("-")
+        and (recovered / "run.log").is_file()
+        and (recovered / "raw").is_dir(),
+        f"invalid recovered stage: {manual}",
+    )
+
+
+def _launch(state, argv, cwd, device):
+    folder = state.parent
+    with device_lease.lease(device, folder.parent / "device.jsonl"):
+        command = {"argv": argv, "cwd": str(cwd)}
+        save(state, command)
+        log = folder / "run.log"
+        start = time.monotonic()
+        account(capture_count=1)
+        try:
+            with log.open("x") as stream:
+                command["returncode"] = subprocess.run(
+                    argv, cwd=cwd, stdout=stream, stderr=subprocess.STDOUT
+                ).returncode
+        except (OSError, ValueError) as error:
+            command["launch_error"] = str(error)
+            raise ValueError(
+                f"launch failed: {error}. {_recovery_hint(folder)}"
+            ) from error
+        finally:
+            elapsed = time.monotonic() - start
+            account(capture_seconds=elapsed, tool_elapsed_seconds=elapsed)
+            save(state, dict(command, capture_seconds=elapsed))
+    code = command["returncode"]
+    require(code == 0, f"{folder.name} failed ({code}); see {log} and {state}")
+
+
+def capture(folder, argv, cwd, runner, device=None, *, expect_csv=True):
     recovered = folder / "recovered"
     manual = recovered / "command.json"
     if manual.is_file():
-        # A manual repair may use an equivalent file-based launcher, for example
-        # when a profiler mishandles python -c. Preserve the acquisition options.
-        cmd = json.loads(manual.read_text())
-        prefix = [
-            f"--output={recovered / 'raw'}" if arg.startswith("--output=") else arg
-            for arg in argv[: -len(runner)]
-        ]
-        actual = cmd.get("argv", [])
-        require(
-            cmd.get("returncode") == 0
-            and cmd.get("cwd") == str(cwd)
-            and cmd.get("basis")
-            and isinstance(actual, list)
-            and all(isinstance(a, str) and a for a in actual)
-            and actual[: len(prefix)] == prefix
-            and len(actual) > len(prefix)
-            and not actual[len(prefix)].startswith("-")
-            and (recovered / "run.log").is_file()
-            and (recovered / "raw").is_dir(),
-            f"invalid recovered stage: {manual}",
-        )
+        _check_recovery(manual, argv, cwd, runner)
+        if expect_csv:
+            _check_output(recovered)
         account(reused_count=1)
         return recovered
     folder.mkdir(exist_ok=True)
@@ -69,7 +144,13 @@ def capture(folder, argv, cwd, runner, device=None):
     if state.exists():
         old = json.loads(state.read_text())
         require(old["argv"] == argv, f"command changed: {state}")
+        if "launch_error" in old:
+            raise ValueError(
+                f"launch failed: {old['launch_error']}. {_recovery_hint(folder)}"
+            )
         if old.get("returncode") == 0:
+            if expect_csv:
+                _check_output(folder)
             account(reused_count=1)
             return folder
         require(
@@ -85,27 +166,9 @@ def capture(folder, argv, cwd, runner, device=None):
         account(retry_count=1)
         folder.rename(archived)
         folder.mkdir()
-    with device_lease.lease(device, folder.parent / "device.jsonl"):
-        save(state, {"argv": argv, "cwd": str(cwd)})
-        log = folder / "run.log"
-        start = time.monotonic()
-        account(capture_count=1)
-        with log.open("w") as stream:
-            code = subprocess.run(
-                argv, cwd=cwd, stdout=stream, stderr=subprocess.STDOUT
-            ).returncode
-        elapsed = time.monotonic() - start
-        account(capture_seconds=elapsed, tool_elapsed_seconds=elapsed)
-        save(
-            state,
-            {
-                "argv": argv,
-                "cwd": str(cwd),
-                "returncode": code,
-                "capture_seconds": elapsed,
-            },
-        )
-    require(code == 0, f"{folder.name} failed ({code}); see {log} and {state}")
+    _launch(state, argv, cwd, device)
+    if expect_csv:
+        _check_output(folder)
     return folder
 
 
@@ -300,6 +363,8 @@ def capture_details(op, tasks, ctx, root, device, runner, cwd):
             None,
         ):
             expected[symbol] += 1
+    # Only a purely AI CPU inventory can lack all AI Core BasicInfo rows.
+    need_basic = not tasks or any(kernel_family(t["type"]) != "AI_CPU" for t in tasks)
     previous_missing = None
     while True:
         second = root / f"msopprof-{window}"
@@ -312,20 +377,22 @@ def capture_details(op, tasks, ctx, root, device, runner, cwd):
             replay_mode="kernel",
             launch_count=window,
         )
-        second = capture(second, argv, cwd, runner, device)
-        with timed("parse_seconds"):
-            data = op.inspect_collection(second / "raw")
-        records = data["records"]
-        require(
-            len({r["pid"] for r in records}) <= 1,
-            f"multiple profiled processes: {second}",
-        )
-        require(
-            all(r["device_id"] == device for r in records),
-            f"unexpected device: {second}",
-        )
-        log = (second / "run.log").read_text(errors="replace")
-        rows = align(tasks, records, op.analysis_blocks(log))
+        second = capture(second, argv, cwd, runner, device, expect_csv=need_basic)
+        with _parse_stage(second, "OpBasicInfo*.csv"):
+            raw = second / "raw"
+            records = op.inspect_collection(raw)["records"] if raw.is_dir() else []
+            if need_basic and not records:
+                raise _MissingOutput("msopprof exported no BasicInfo rows")
+            require(
+                len({r["pid"] for r in records}) <= 1,
+                f"multiple profiled processes: {second}",
+            )
+            require(
+                all(r["device_id"] == device for r in records),
+                f"unexpected device: {second}",
+            )
+            log = (second / "run.log").read_text(errors="replace")
+            rows = align(tasks, records, op.analysis_blocks(log))
         marker = f"Start profiling on device {device}, kernel: "
         started = [
             line.split(marker, 1)[1].strip()
@@ -447,9 +514,10 @@ def _capture_inventory(backend, root, runner, cwd, device, evidence):
         runner,
         device,
     )
-    with timed("parse_seconds"):
+    with _parse_stage(first, "task_time*.csv"):
         tasks = prof.launch_inventory(first / "raw", device)
-    require(tasks, f"msprof found no kernel launches: {first}")
+        if not tasks:
+            raise _MissingOutput(f"msprof found no kernel launches: {first}")
     evidence.update([first / "run.log", first / "command.json"])
     evidence.update(Path(t["source"]) for t in tasks)
     evidence.update((first / "raw").rglob("op_summary*.csv"))
@@ -492,9 +560,12 @@ def run(ctx, root, backend, analysis, *, inventory_only=False):
         "inventory discovery cannot assume a known target",
     )
     inventory = root / "kernel-inventory.json"
+    inventory_reviewed = None
     if inventory.exists():
-        for item in json.loads(inventory.read_text())["evidence"]:
+        saved = json.loads(inventory.read_text())
+        for item in saved["evidence"]:
             check_receipt(item)
+        inventory_reviewed = saved.get("reviewed")
     tasks, evidence = [], set()
     if known is None:
         tasks, first = _capture_inventory(backend, root, runner, cwd, device, evidence)
@@ -537,13 +608,9 @@ def run(ctx, root, backend, analysis, *, inventory_only=False):
     evidence.update([second / "run.log", second / "command.json"])
     evidence.update(Path(r["source"]["path"]) for r in records)
     evidence = [receipt(p) for p in sorted(evidence)]
-    if published:
-        if (
-            not analysis
-            and published.get("reviewed")
-            and published.get("evidence") == evidence
-        ):
-            return {"status": published["status"], "report": str(previous)}
+    # Keep any partial role assignments when re-reading the same evidence.
+    if not analysis and published.get("evidence") == evidence:
+        return _detail_receipt(published, previous, inventory_reviewed)
     if analysis:
         require(known is None, "use full discovery to change target attribution")
         rows = apply_review(rows, analysis)
@@ -558,9 +625,21 @@ def run(ctx, root, backend, analysis, *, inventory_only=False):
         kernel_alignment=rows,
         detail_log=str(second / "run.log"),
         performance_eligible=False,
-        reviewed=bool(analysis or known),
+        reviewed=any(row["scope"] == "target" for row in rows)
+        and all(row["scope"] != "unassigned" for row in rows),
         evidence=evidence,
     )
     write_alignment_table(root, rows)
     save(root / "profile-report.json", report)
-    return {"status": report["status"], "report": str(root / "profile-report.json")}
+    return _detail_receipt(report, previous, inventory_reviewed)
+
+
+def _detail_receipt(report, path, inventory_reviewed):
+    # Reviewing the l0 inventory does not review a later BasicInfo alignment.
+    return {
+        "status": report["status"],
+        "report": str(path),
+        "reviewed": report.get("reviewed", False),
+        "inventory_reviewed": inventory_reviewed,
+        "performance_eligible": False,
+    }

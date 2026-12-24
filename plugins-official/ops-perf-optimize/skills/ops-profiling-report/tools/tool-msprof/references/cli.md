@@ -67,8 +67,4 @@
 
 ## 工作流计时
 
-`TOOL_SCRIPT` 取 `report_context.tool_script`。`env` 查帮助，`command --output "$OUT" -- "$APP"` 只生成 argv，默认 `--task-time=l0 --ai-core=off --ascendcl=off --sys-lp=off`。重复 `--option=--名=值` 或 context 的 `options` 会整组替换。
-
-`inspect "$PROF" --brief` 读 `op_summary*.csv` 与 `host/info.json`，去掉 `--brief` 看 `records[].raw` 全列。`report "$PROF" --case-id "$CASE" --out "$REPORT"` 可加 `--conditions 文件`、`--identity 文件`。例如 `{"kernels":[{"name":"A","occurrence":0},{"name":"B"},{"name":"A","occurrence":1}]}` 按 Op Name 精确选取，同名按开始时间从 0 计。隔离好的一次调用可用 `{"kernels":"all"}`，省略 identity 只展示明细。
-
-绑定报告用 `report "$PROF" --plan "$PLAN" --attempt "$ATTEMPT" --out "$REPORT"`。按[设备契约](../../../references/device-context.md)匹配物理设备和真实 PID，累加一次目标调用各 launch 的 Task Duration（µs）。自然缓存，无额外预热或清 L2。CSV 不提供额定与实时频率对，`frequency_policy=record_only`。计时脚本解析数值型 Stream/Task ID，含 N/A 的通信汇总可直接查原始表或 DB。
+[离线选取、原件定位和正式计时](timing.md)

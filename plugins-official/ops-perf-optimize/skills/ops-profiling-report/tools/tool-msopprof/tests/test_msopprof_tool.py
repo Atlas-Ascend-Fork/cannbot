@@ -607,3 +607,79 @@ def test_isolated_sampling_requires_one_launch_before_occurrence(tmp_path):
     data["records"] *= 2
     with pytest.raises(ValueError, match="exactly one"):
         backend.select_record(data, {**identity, "occurrence": 0}, plan)
+
+
+def _numeric_launch_tool(tmp_path, width):
+    executable = fake_tool(tmp_path)
+    executable.write_text(
+        executable.read_text()
+        + f"""
+(root / 'OpBasicInfo.csv').unlink()
+for i in reversed(range(11)):
+    folder = root / 'runtimeA' / str(i).zfill({width})
+    folder.mkdir(parents=True)
+    with (folder / 'OpBasicInfo.csv').open('w', newline='') as f:
+        w = csv.writer(f)
+        w.writerow({FIELDS!r})
+        w.writerow(['A', 'mix', 10+i, physical, os.getpid(), 4+i%2, 1650, 1650])
+"""
+    )
+    return executable
+
+
+@pytest.mark.parametrize("width", [1, 3])
+def test_bound_occurrence_follows_numeric_launch_order(tmp_path, monkeypatch, width):
+    monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "0")
+    executable = _numeric_launch_tool(tmp_path, width)
+    identity = {
+        "runner": ["/unused/app"],
+        "cwd": str(tmp_path),
+        "report_op_name": "A",
+        "occurrence": 2,
+    }
+    binding = backend.prepare({"tool": str(executable), "launch_count": 11})
+    plan = _bound_capture_plan(binding, identity, monkeypatch)
+    folder = tmp_path / "attempt"
+    folder.mkdir()
+    attempt = backend.collect_attempt(plan, identity, {"slot": 0}, folder)
+    assert attempt["status"] == "valid", attempt
+    data = json.loads(Path(attempt["import_log"]["path"]).read_text())
+    before = list(data["records"])
+    for i in (0, 1, 2, 3, 10):
+        row = backend.select_record(data, {**identity, "occurrence": i}, plan)
+        assert row["duration_us"] == 10 + i
+        assert int(Path(row["source"]["path"]).parent.name) == i
+    assert data["records"] == before
+    filtered = backend.select_record(data, {**identity, "block_dim": 4}, plan)
+    assert filtered["duration_us"] == 14
+    with pytest.raises(ValueError, match="out of range"):
+        backend.select_record(data, {**identity, "occurrence": 11}, plan)
+    with pytest.raises(ValueError, match="ambiguous"):
+        backend.select_record(data, {"report_op_name": "A"}, plan)
+
+    plan_path, attempt_path = tmp_path / "plan.json", tmp_path / "attempt.json"
+    plan_path.write_text(json.dumps(plan))
+    attempt_path.write_text(json.dumps(attempt))
+    report = backend.build_bound_report(plan_path, attempt_path, tmp_path / "report")
+    assert backend.validate_screening(report)["duration_us"] == 12
+    recovery = tmp_path / "recovery"
+    recovery.mkdir()
+    restored = backend.recover_attempt(plan, identity, attempt, recovery)
+    assert restored["status"] == "valid", restored
+    selected = json.loads(Path(restored["summary"]["path"]).read_text())
+    assert selected["record"] == report["selected_record"]
+
+
+@pytest.mark.parametrize("other", ["B/1", "A/00", "A/unknown"])
+def test_ambiguous_launch_order_lists_candidate_sources(tmp_path, other):
+    for directory in ("A/0", other):
+        basic(
+            tmp_path / directory / "OpBasicInfo.csv",
+            [["A", "mix", 12, 0, 123, 4, 1650, 1650]],
+        )
+    plan = {"protocol": dict(backend.PROTOCOL)}
+    bind_plan(plan, physical=0)
+    data = tools.inspect_collection(tmp_path)
+    with pytest.raises(ValueError, match="ambiguous launch order") as error:
+        backend.select_record(data, {"report_op_name": "A", "occurrence": 0}, plan)
+    assert all(row["source"]["path"] in str(error.value) for row in data["records"])

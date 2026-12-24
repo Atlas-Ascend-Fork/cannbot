@@ -55,6 +55,7 @@ def test_install_declares_knowledge_repo_without_bundling_legacy_query() -> None
         "ops-perf-optimize-skills",
         "gitcode-toolkit-skill",
         "tool-npu-compute-skill",
+        "tool-npu-objdump-skill",
     ]
 
 
@@ -89,8 +90,12 @@ def test_perf_marketplace_matches_shared_skill_sources() -> None:
     for name in entries[ROOT.name]["dependencies"]:
         plugin = entries[name]
         source = plugin["source"]
+        assert source["source"] == "git-subdir"
         assert source["sha"] == gitlink
         assert source["url"] == "https://gitcode.com/cann/cannbot-skills.git"
+        if name.startswith("tool-npu-"):
+            assert source["path"] == "tools"
+            assert plugin["skills"] == [f"./{name.removesuffix('-skill')}"]
         expanded.extend(str(Path(source["path"]) / skill) for skill in plugin["skills"])
     assert sorted(expanded) == sorted(sources["skills"])
 

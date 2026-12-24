@@ -552,6 +552,7 @@ def main(argv=None):
             result.get("tool_elapsed_seconds"),
             summary["status"],
             soc=result.get("sim_soc"),
+            version=result.get("capabilities", {}).get("python_cannsim_version"),
             model=result.get("model"),
             cores=args.cores,
             features=result.get("features"),

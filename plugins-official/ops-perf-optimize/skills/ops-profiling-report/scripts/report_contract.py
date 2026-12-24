@@ -22,12 +22,13 @@ from pathlib import Path
 import statistics
 import subprocess
 import sys
+from typing import NamedTuple
 
 if __name__ == "__main__" and sys.flags.isolated:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import device_lease
-from report_common import operation, timed, receipt
+from report_common import operation, timed, receipt, require
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "profilers.json"
@@ -45,7 +46,8 @@ INVENTORY_FIELDS = (
 )
 
 
-def _load_tools():
+def load_registry():
+    """Read profiler entries and optional related guides without probing tools."""
     config = json.loads(CONFIG.read_text())
     entries = config["tools"]
     on_request = config.get("on_user_request", [])
@@ -59,16 +61,25 @@ def _load_tools():
     return (
         {entry["id"]: entry for entry in entries},
         {entry["id"]: entry for entry in on_request},
+        config.get("related_skills", {}),
     )
 
 
-_TOOLS, _ON_USER_REQUEST = _load_tools()
+_TOOLS, _ON_USER_REQUEST, _RELATED_SKILLS = load_registry()
 _BACKENDS = {
     name: str((ROOT / entry["adapter"]).resolve())
     for name, entry in _TOOLS.items()
     if entry.get("adapter") and entry.get("kind") != "diagnostic"
 }
 _MODULES = {}
+
+
+def catalogue_metadata(include_related):
+    """Return a copy of the public on-demand tool and guide metadata."""
+    result = {"on_user_request": list(_ON_USER_REQUEST)}
+    if include_related and _RELATED_SKILLS:
+        result["related_skills"] = dict(_RELATED_SKILLS)
+    return result
 
 
 def is_builtin(name):
@@ -209,12 +220,6 @@ def _binding_for(
     if name in _BACKENDS or diagnostic:
         if child_context is None:
             child_context = shared_context.copy()
-        if child_context.get("purpose") == "simulation":
-            provider = simulation_provider(child_context.get("target_soc"))
-            if provider != name:
-                raise ValueError(
-                    f"simulation for {child_context['target_soc']} uses {provider}"
-                )
         binding = report_adapter(name).prepare(child_context)
     else:
         report_context = (
@@ -261,15 +266,17 @@ def check_standard(plan, standard):
 
 def capabilities(tools, requested):
     """Cache CLI discovery only for the same binary, prefix and environment."""
+    executable = tools.find_tool(requested)
     cache = device_lease.probes()
     if cache is None:
-        return tools.capabilities(tools.find_tool(requested))
-    lookup = (tools.__name__, requested, tuple(sorted(os.environ.items())))
+        return tools.capabilities(executable)
+    prefix = tuple(executable) if isinstance(executable, list) else (executable,)
+    lookup = (tools.__name__, prefix, tuple(sorted(os.environ.items())))
     if lookup in cache:
         found = cache[lookup]
         if receipt(found["tool"]["path"]) == found["tool"]:
             return deepcopy(found)
-    result = tools.capabilities(tools.find_tool(requested))
+    result = tools.capabilities(executable)
     cache[lookup] = deepcopy(result)
     return result
 
@@ -279,18 +286,32 @@ def prepare(context=None):
         return _prepare(context)
 
 
-def _prepare(context=None):
-    data = read_context(context)
-    data = dict(data)
-    if data.get("batch") or any(
-        c.get("batch")
-        for c in (data.get("per_tool") or {}).values()
-        if isinstance(c, dict)
+class ResolvedRequest(NamedTuple):
+    tools: dict
+    selected: list
+    shared: dict
+    per_tool: dict
+    mode: str
+    standard: dict
+
+
+def resolve_request(context=None):
+    """Resolve the request without running any tool or probing a device."""
+    data = dict(read_context(context))
+    mode = data.pop("per_tool_mode", "replace")
+    if mode not in ("replace", "inherit"):
+        raise ValueError("per_tool_mode must be replace or inherit")
+    per_tool = data.get("per_tool", {})
+    if not isinstance(per_tool, dict) or any(
+        not isinstance(v, dict) for v in per_tool.values()
     ):
+        raise ValueError("per_tool must map tool IDs to context objects")
+    if data.get("batch") or any(c.get("batch") for c in per_tool.values()):
         raise ValueError(
             "batch timing was removed; run each case in an independent application process"
         )
     standard = data.pop("performance_standard", {})
+    require(isinstance(standard, dict), "performance_standard must be an object")
     if standard and not ("tools" in data or data.get("purpose") == "simulation"):
         if standard.get("measurement", "auto") != "auto":
             data.setdefault("measurement", standard["measurement"])
@@ -305,17 +326,50 @@ def _prepare(context=None):
             data["warmup"] = standard["warmup"]
     tools = registrations(data)
     selected = _selected_tools(data)
-    for name in selected:
-        if name not in tools:
-            raise ValueError(f"profiling tool is not configured: {name}")
-    per_tool = data.get("per_tool", {})
     shared_context = {
         key: value
         for key, value in data.items()
         if key not in ("tools", "per_tool", "user_requested_tools", "measurement")
     }
+    # Route all children before any adapter runs. A board-only adapter's field
+    # projection may drop purpose/target_soc, but must not turn a simulation into a capture.
+    for name in selected:
+        check_route(name, shared_context, per_tool.get(name), mode)
+    return ResolvedRequest(tools, selected, shared_context, per_tool, mode, standard)
+
+
+def check_route(name, shared, local, mode):
+    if name not in _TOOLS:
+        return
+    context = shared
+    if local is not None:
+        context = {**shared, **local} if mode == "inherit" else local
+    if context.get("purpose") == "simulation":
+        provider = simulation_provider(context.get("target_soc"))
+        if provider != name:
+            raise ValueError(f"simulation for {context['target_soc']} uses {provider}")
+
+
+def child_options(entry, shared, local, mode):
+    """Legacy children replace the shared context. Opt-in projection is tool-specific."""
+    if mode == "replace" or "context_fields" not in entry:
+        return local
+    inherited = {key: shared[key] for key in entry["context_fields"] if key in shared}
+    return {**inherited, **(local or {})}
+
+
+def _prepare(context=None):
+    tools, selected, shared, per_tool, mode, standard = resolve_request(context)
+    for name in selected:
+        if name not in tools:
+            raise ValueError(f"profiling tool is not configured: {name}")
     bindings = [
-        _binding_for(name, tools, shared_context, per_tool.get(name))
+        _binding_for(
+            name,
+            tools,
+            shared,
+            child_options(tools[name], shared, per_tool.get(name), mode),
+        )
         for name in selected
     ]
     if standard:
@@ -413,7 +467,7 @@ def main():
 def execute(args):
     context = read_context(args.context)
     if args.application_device is not None:
-        if "per_tool" in context:
+        if "per_tool" in context and context.get("per_tool_mode") != "inherit":
             raise ValueError("put application_device inside each per_tool context")
         context["application_device"] = args.application_device
     if args.initialize:

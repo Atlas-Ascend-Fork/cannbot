@@ -31,6 +31,7 @@ from report_common import (
     bound_capture,
 )
 import device_context
+from prof_launches import basic_scope, ordered_launches
 
 TOOL_ROOT = Path(__file__).resolve().parents[1]
 TOOL_SCRIPT = TOOL_ROOT / "scripts/msopprof_tools.py"
@@ -49,6 +50,10 @@ PROTOCOL = {
     "device_contract": device_context.CONTRACT,
     "device_id_namespace": "physical",
 }
+
+
+def alignment_capture(record):
+    return str(basic_scope(record)[0])
 
 
 def prefix(plan):
@@ -280,7 +285,7 @@ def select_record(data, identity, plan):
             type(index) is int and 0 <= index < len(matches),
             "comparison occurrence out of range",
         )
-        matches = [matches[index]]
+        matches = [ordered_launches(matches)[index]]
     require(
         len(matches) == 1,
         f"comparison target ambiguous/missing ({len(matches)} matching launches); "
@@ -489,8 +494,25 @@ def validate_report(report):
             ),
             "report scalar fields differ from the frozen selected record",
         )
-    if binding is None:
+    elif "selector" in report or "selection" in report:
+        selector = report.get("selector")
+        require(isinstance(selector, dict), "offline report lacks its selector")
+        try:
+            replay = tools.offline_records(report["collection_root"], **selector)
+        except TypeError as error:
+            raise ValueError(f"invalid offline selector: {error}") from error
+        fields = ("selector", "records", "csv_files", "missing_op_names", "selection")
+        require(
+            all(replay.get(k) == report.get(k) for k in fields),
+            "offline selection differs from raw CSVs",
+        )
+    else:
         verify_unbound_records(report["records"])
+    if "selection" in report:
+        require(
+            report["selection"] == tools.selection_view(report),
+            "selection differs from original launch locations",
+        )
     require(
         report["measurements"] == tools.measurements(report["records"], binding),
         "normalized measurements changed",
@@ -534,6 +556,7 @@ def build_bound_report(plan_path, attempt_path, out, conditions=None):
     )
     report.update(device_binding=plan["device_binding"], device_evidence=evidence)
     report.update(selected_fields(selected))
+    report["selection"] = tools.selection_view(report)
     report["evidence"].extend(evidence.values())
     tools.write_report(report, out)
     return report

@@ -155,6 +155,7 @@ def test_import_only_repaired_stage(tmp_path):
     stage = tmp_path / "msopprof-4"
     recovered = stage / "recovered"
     (recovered / "raw").mkdir(parents=True)
+    (recovered / "raw/OpBasicInfo.csv").write_text("Op Name,Task Duration(us)\nA,3\n")
     (recovered / "run.log").write_text("saved stdout")
     argv = ["msopprof", "--output=" + str(stage / "raw"), "--warm-up=3", "/app"]
     actual = [

@@ -2,7 +2,7 @@
 
 探索后暂不采用的版本，在 `selection.json` 记录源码、实际结果和原因；启用 search_policy 时使用 `search.outcome=screened`，当前基线保持不变。
 
-交付前回顾本任务的[流水证据与缺口](../../ops-profiling-report/references/pipeline.md)。
+涉及流水重叠或等待原因的判断，可对照[流水证据与覆盖范围](../../ops-profiling-report/references/pipeline.md)。
 
 ## 拟保留候选
 

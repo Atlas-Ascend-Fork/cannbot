@@ -439,7 +439,7 @@
         "source": "git-subdir",
         "url": "https://gitcode.com/cann/cannbot-skills.git",
         "path": "ops",
-        "sha": "34b3934e870055ec5b6869c0b46dd4d361730a9d"
+        "sha": "58329f820d7e00561e4bed8a29d0bc138d0b4e04"
       },
       "strict": false,
       "version": "4.1.0",
@@ -477,7 +477,7 @@
         "source": "git-subdir",
         "url": "https://gitcode.com/cann/cannbot-skills.git",
         "path": "infra",
-        "sha": "34b3934e870055ec5b6869c0b46dd4d361730a9d"
+        "sha": "58329f820d7e00561e4bed8a29d0bc138d0b4e04"
       },
       "strict": false,
       "version": "1.0.0",
@@ -494,7 +494,7 @@
         "source": "git-subdir",
         "url": "https://gitcode.com/cann/cannbot-skills.git",
         "path": "tools",
-        "sha": "34b3934e870055ec5b6869c0b46dd4d361730a9d"
+        "sha": "58329f820d7e00561e4bed8a29d0bc138d0b4e04"
       },
       "strict": false,
       "version": "1.0.0",
@@ -503,6 +503,23 @@
       },
       "category": "skills",
       "skills": ["./tool-npu-compute"]
+    },
+    {
+      "name": "tool-npu-objdump-skill",
+      "description": "使用 npu-objdump 或 msobjdump 检查算子编译产物、提取 device ELF 和反汇编，供 ops-perf-optimize 使用。",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://gitcode.com/cann/cannbot-skills.git",
+        "path": "tools",
+        "sha": "58329f820d7e00561e4bed8a29d0bc138d0b4e04"
+      },
+      "strict": false,
+      "version": "1.0.0",
+      "author": {
+        "name": "CANNBot"
+      },
+      "category": "skills",
+      "skills": ["./tool-npu-objdump"]
     },
     {
       "name": "ops-perf-optimize",
@@ -523,7 +540,8 @@
       "dependencies": [
         "ops-perf-optimize-skills",
         "gitcode-toolkit-skill",
-        "tool-npu-compute-skill"
+        "tool-npu-compute-skill",
+        "tool-npu-objdump-skill"
       ]
     },
     {

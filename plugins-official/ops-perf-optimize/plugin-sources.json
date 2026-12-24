@@ -3,6 +3,7 @@
   "skillInstallMode": "symlink",
   "skills": [
     "tools/tool-npu-compute",
+    "tools/tool-npu-objdump",
     "ops/ops-theoretical-performance-estimation",
     "ops/ascendc-perf-optimize",
     "ops/ascendc-performance-best-practices",

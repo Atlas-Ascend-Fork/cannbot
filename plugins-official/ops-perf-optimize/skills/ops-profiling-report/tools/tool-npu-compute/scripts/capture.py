@@ -9,7 +9,7 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # -----------------------------------------------------------------------------------------------------------
 
-"""Capture complementary npu-compute diagnostics or unpack an existing board archive."""
+"""Collect native sections, capture supplemental diagnostics, or unpack a report."""
 
 import argparse
 import json
@@ -23,6 +23,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).absolute().parent))
 from npu_compute_tools import PROVIDER, SECTIONS, capture_sections
+import capture_history
 import device_context
 from report_common import (
     emit_json,
@@ -77,6 +78,26 @@ def capture(context, out, result):
     data, bound = read_json_with_receipt(context)
     require(isinstance(data, dict), "capture context must be an object")
     result["evidence"].append(bound)
+    return collect(data, out, result, capture_sections(data))
+
+
+def _section_replay(out, result, sections):
+    available = out / "sections.log"
+    run(result, ["--list-sections"], out, available)
+    supported = available.read_text().split()
+    missing = set(sections).difference(supported)
+    require(
+        not missing, f"sections unavailable: {sorted(missing)}; available: {supported}"
+    )
+    communication = "Communication" in sections
+    require(
+        not communication or len(sections) == 1,
+        "Communication uses application replay. Collect kernel sections separately.",
+    )
+    return ("application", None) if communication else ("kernel", "none")
+
+
+def collect(data, out, result, sections):
     runner, case = data["runner"], data["case_id"]
     require(isinstance(case, str) and case.strip(), "capture requires case_id")
     require(
@@ -84,14 +105,10 @@ def capture(context, out, result):
         "runner must be argv",
     )
     cwd = Path(data["cwd"]).resolve(strict=True)
-    sections = capture_sections(data)
     identity = data.get("identity", {})
     require(isinstance(identity, dict), "identity must be an object")
     result["evidence"].extend(file_refs(identity))
-    available = out / "sections.log"
-    run(result, ["--list-sections"], out, available)
-    missing = set(sections).difference(available.read_text().split())
-    require(not missing, f"sections unavailable: {sorted(missing)}")
+    replay, cache_control = _section_replay(out, result, sections)
     result.update(
         case_id=case,
         identity=identity,
@@ -99,8 +116,8 @@ def capture(context, out, result):
         sections=sections,
         protocol={
             "profiler": PROVIDER,
-            "replay_mode": "kernel",
-            "cache_control": "none",
+            "replay_mode": replay,
+            "cache_control": cache_control,
         },
         conditions={
             "device_binding": device_context.probe(
@@ -113,9 +130,8 @@ def capture(context, out, result):
     command = [
         *flags,
         "--replay-mode",
-        "kernel",
-        "--cache-control",
-        "none",
+        replay,
+        *(["--cache-control", cache_control] if cache_control is not None else []),
         "--export",
         str(archive),
         "--",
@@ -177,17 +193,38 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="action", required=True)
     take = commands.add_parser("capture")
     take.add_argument("--context", type=Path, required=True)
+    native = commands.add_parser(
+        "native", help="Collect sections from --list-sections for offline inspection"
+    )
+    native.add_argument(
+        "--section",
+        action="append",
+        required=True,
+        help="Repeat to combine kernel sections",
+    )
+    native.add_argument(
+        "--application-device",
+        type=int,
+        default=0,
+        help="Application-visible index (default 0)",
+    )
+    native.add_argument(
+        "--case-id", help="Optional case label (default: executable name)"
+    )
+    native.add_argument("runner", nargs=argparse.REMAINDER, help="-- APP [ARGS ...]")
     load = commands.add_parser("import")
     load.add_argument("--archive", type=Path, required=True)
     load.add_argument("--capture-receipt", type=Path)
-    for action in (take, load):
+    for action in (take, native, load):
         action.add_argument("--out", type=Path, required=True)
         action.add_argument("--tool", default=PROVIDER)
     args = parser.parse_args(argv)
     out = args.out.resolve()
     result = {
         "schema_version": 1,
-        "kind": "npu_compute_" + args.action,
+        "kind": "npu_compute_import"
+        if args.action == "import"
+        else "npu_compute_capture",
         "provider": PROVIDER,
         "status": "ok",
         "source": "Unknown",
@@ -203,7 +240,18 @@ def main(argv=None):
         executable = shutil.which(args.tool)
         require(executable, f"executable unavailable: {args.tool}")
         result["tool"] = receipt(executable)
-        if args.action == "capture":
+        if args.action == "native":
+            runner = args.runner[1:] if args.runner[:1] == ["--"] else args.runner
+            require(runner, "specify the target after --")
+            data = {
+                "application_device": args.application_device,
+                "runner": runner,
+                "case_id": args.case_id or Path(runner[0]).name,
+                "cwd": str(Path.cwd()),
+            }
+            archive = collect(data, out, result, list(dict.fromkeys(args.section)))
+            unpack(archive, out, result)
+        elif args.action == "capture":
             unpack(capture(args.context, out, result), out, result)
         else:
             unpack(args.archive, out, result, args.capture_receipt)
@@ -218,6 +266,7 @@ def main(argv=None):
     result["tool_elapsed_seconds"] = sum(
         a.get("elapsed_s", 0) for a in result["actions"]
     )
+    capture_history.remember_compute(result)
     path = out / "capture-receipt.json"
     path.write_text(
         json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False),

@@ -1,17 +1,17 @@
 # 流水重叠与未掩盖时间
 
-先按设备、输入、构建和调用名册确定一个目标 launch。用 [pipeline_metrics.py](../scripts/pipeline_metrics.py) 离线分析已有记录，不启动应用。以下命令在本技能目录执行。
+设备、输入、构建和调用名册可帮助定位目标 launch。[相对时间、通路并集和绘图](intervals.md)可直接查询原件。用 [pipeline_metrics.py](../scripts/pipeline_metrics.py) 离线分析已有记录，不启动应用。以下命令在本技能目录执行。
 
 ```bash
 python scripts/pipeline_metrics.py --kind npusim --input "$TARGET_DB" --out "$OUT/metrics.json"
 python scripts/pipeline_metrics.py --kind npusim --input "$REPORT/core_0/trace_core0.json.gz"
 python scripts/pipeline_metrics.py --kind msopprof --input "$LAUNCH/trace.json"
-python scripts/pipeline_metrics.py --kind msopprof --input "$LAUNCH/dump/timeline.bin.0" --partial --case-id "$CASE" --report-dir "$OUT/fragment"
+python scripts/pipeline_metrics.py --kind msopprof --input "$LAUNCH/dump/timeline.bin.0" --partial
 python scripts/pipeline_metrics.py --kind msprof --input "$DEVICE/sqlite/biu_perf.db"
 python scripts/pipeline_metrics.py --kind msprof --input "$MSPROF_JSON" --window "$BEGIN_US" "$END_US"
 ```
 
-MS 流水可用 `--report-dir "$CHILD" --case-id "$CASE"` 生成可合并的诊断子报告，中断数据加 `--partial`。默认打印 JSON。输出文件必须是新文件。Python 可调用 `analyze(path, kind="npusim", window=None)`。没有可识别事件、格式错误或缺少中间分片时抛出 `ValueError`。命令行返回 0 表示本次分析有可用区间，返回 2 时查看 `incomplete` 的缺项或命令行错误。采集是否完整还须核对运行日志与目标范围。
+MS 流水可用 `--report-dir "$CHILD" --case-id "$CASE"` 生成可合并的诊断子报告，中断数据加 `--partial`。默认打印 JSON。输出文件必须是新文件。Python 可调用 `analyze(path, kind="npusim", window=None)`。没有可识别事件、格式错误或普通解析缺少中间分片时抛出 `ValueError`。命令行返回 0 表示本次分析有可用区间，返回 2 时查看 `incomplete` 的缺项或命令行错误。采集是否完整还须核对运行日志与目标范围。
 
 | 来源 | 时间单位和分组 | 覆盖边界 |
 |---|---|---|
@@ -19,7 +19,7 @@ MS 流水可用 `--report-dir "$CHILD" --case-id "$CASE"` 生成可合并的诊�
 | [msopprof](../tools/tool-msopprof/references/results.md#上板流水) | PipeTimeline、InstrTimeline 的 `us`，按 `coreN.cubecore`、`coreN.veccore0`、`coreN.veccore1` 分通道 | 板上每个 pid 有独立起点，只计算通道内部。Warp 重放区间和 Region、MarkStamp 单独作为标记。历史仿真可读 `simulator/trace.json` 或单核目录的 `trace.json`。 |
 | [msprof BIU](../tools/tool-msprof/references/data.md#biu) | `BiuInstrStatus` 表用 `syscnt`，导出的 Biu Perf 时间线用 `us` | 以 `group` 代表采样组。核对同卡同次任务、起始记录和 Block Id 才可跨子核。可按输入文件的原始单位指定 `--window START END`，只计完整落在任务窗内的闭合区间。跨边界的区间会标为缺项。保留 `time_origin`，每条记录的时间戳相对这一共同原点。 |
 
-950 PipeTimeline 中断若只剩 `dump/timeline.bin.N`，可传首卷恢复闭合的 Pipe 区间，单位为子核局部周期。按 [BIU 数据块和结束标记](https://gitcode.com/Ascend/msopprof/blob/c58b84d631202e0f619dd57c68ee04b0d733c0c4/csrc/op_profiling/profiling/device/data_visualize/biu_timeline.cpp)读取，结果始终为 incomplete。未配对的区间、尾部清理指令及 InstrTimeline 的 PC 打点不计入。
+950 PipeTimeline 中断若只剩 `dump/timeline.bin.N`，可传首卷恢复闭合的 Pipe 区间，单位为子核局部周期。按 [BIU 数据块和结束标记](https://gitcode.com/Ascend/msopprof/blob/c58b84d631202e0f619dd57c68ee04b0d733c0c4/csrc/op_profiling/profiling/device/data_visualize/biu_timeline.cpp)读取，结果始终为 incomplete。`--partial` 在缺卷、空卷或末尾截断处停止，只读连续的完整数据块。`recovery`（子报告中的 `diagnostics.recovery`）标明恢复范围和中断原因。未配对的区间、尾部清理指令及 InstrTimeline 的 PC 打点不计入。退出码 2 也可能附带部分结果，未识别出可用区间时只返回错误。
 
 ## 如何读结果
 

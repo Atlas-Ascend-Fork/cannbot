@@ -12,9 +12,9 @@ python "$REPORT_SKILL_DIR/scripts/report_contract.py" \
   --prepare --application-device 0 --out "$PREPARATION_JSON"
 ```
 
-通过 context 的 `tools` 选择工具；省略则返回所有注册工具的 bindings。将所选绑定的 `tool`、`protocol`、`report_context`、`device_binding`、`environment`、`physical_device`、`logical_device` 整组放入正式计划，再补充原有输入、身份与采样安排。`logical_device` 是保留的应用编号字段，不是 CANN 内部逻辑编号。两项编号均为绑定的只读投影，改变设备须重新准备和注册计划。
+默认计时工具、`tools` 和多工具配置见[调用接口](caller-contract.md#多工具配置)。将所选绑定的 `tool`、`protocol`、`report_context`、`device_binding`、`environment`、`physical_device`、`logical_device` 整组放入正式计划，再补充原有输入、身份与采样安排。`logical_device` 是保留的应用编号字段，不是 CANN 内部逻辑编号。两项编号均为绑定的只读投影，改变设备须重新准备和注册计划。
 
-不带 `--application-device` 的 prepare 仅查询工具能力，返回 `device_binding_status=required_for_measurement`。上下文 JSON 也可传 `application_device`；多个工具使用各自的 `per_tool` context。
+也可在 context JSON 用 `application_device` 指定可见编号。未给出设备号时，计时工具返回 `device_binding_status=required_for_measurement`。只看工具和选项可用 `python scripts/prof.py tools --probe`。
 
 设备解析在独立进程中加载当前 `ASCEND_HOME_PATH/lib64/libascendcl.so`，调用 `aclrtGetDeviceCount`、`aclrtGetLogicDevIdByUserDevId`、`aclrtGetPhyDevIdByUserDevId`，不执行 kernel。绑定保留设备选择环境的设置/未设置状态、实际映射、可见设备数、主机启动标识及运行库/解析脚本/启动解释器的文件收据。空可见列表、重复编号、非法编号或查询失败直接拒绝；未设置可见列表则依据运行时查询结果。
 

@@ -76,7 +76,7 @@ def tool_dir():
     return ROOT
 
 
-def upstream_skill(override=None):
+def upstream_skill(override=None, *, guide_only=False):
     """Resolve the installed sibling or the checkout's read-only skills repository."""
     roots = [tool_dir().parents[2] / ROOT.name]
     roots.extend(
@@ -86,11 +86,12 @@ def upstream_skill(override=None):
         roots = [Path(override)]
     for base in roots:
         skill = base if base.name == "SKILL.md" else base / "SKILL.md"
-        if (
-            skill.is_file()
-            and (skill.parent / "scripts/inspect_collection.py").is_file()
+        if skill.is_file() and (
+            guide_only or (skill.parent / "scripts/inspect_collection.py").is_file()
         ):
             return skill.resolve()
+    if guide_only:
+        raise ValueError("missing cannbot-skills/tools/tool-npu-compute/SKILL.md")
     raise ValueError(
         "missing cannbot-skills/tools/tool-npu-compute (SKILL.md and inspect_collection.py)"
     )

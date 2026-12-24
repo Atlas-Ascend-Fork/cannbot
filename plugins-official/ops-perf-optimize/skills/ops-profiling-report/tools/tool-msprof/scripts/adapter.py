@@ -36,6 +36,8 @@ TOOL_SCRIPT = TOOL_ROOT / "scripts/msprof_tools.py"
 _spec = importlib.util.spec_from_file_location("_report_msprof_tools", TOOL_SCRIPT)
 tools = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(tools)
+selection_summary = tools.selection_summary
+alignment_capture = tools.capture_path
 
 PROTOCOL = {
     "profiler": "msprof",
@@ -127,7 +129,7 @@ def validate_measurement(plan):
 
 
 def read_bound_records(root, identity, plan):
-    data = tools.inspect_collection(root)
+    data = tools.inspect_collection(root, bound=True)
     physical = device_context.for_plan(plan)["physical_device"]
     require(
         data["records"] and all(r["device_id"] == physical for r in data["records"]),
@@ -251,13 +253,26 @@ def validate_report(report):
         "report differs from raw op_summary/host metadata",
     )
     if report.get("identity"):
+        chosen = tools.select_records(data, report["identity"], offline=binding is None)
         require(
-            report.get("invocation")
-            == tools.invocation(tools.select_records(data, report["identity"])),
+            report.get("invocation") == tools.invocation(chosen),
             "invocation total/selection differs from raw records",
         )
+        if "selection_summary" in report:
+            require(
+                report["selection_summary"] == selection_summary(chosen),
+                "selection summary differs from raw records",
+            )
+        if "selection" in report:
+            require(
+                report["selection"] == tools.selection_view(data["records"], chosen),
+                "selection locations differ from raw records",
+            )
     else:
-        require("invocation" not in report, "invocation needs an explicit target")
+        require(
+            not {"invocation", "selection_summary", "selection"}.intersection(report),
+            "invocation needs an explicit target",
+        )
     require(
         report["measurements"] == tools.measurements(data["records"], binding),
         "normalized measurements changed",

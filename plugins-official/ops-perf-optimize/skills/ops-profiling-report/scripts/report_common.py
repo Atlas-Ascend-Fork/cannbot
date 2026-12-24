@@ -134,8 +134,50 @@ def _publish_file(source, target):
             raise OSError(code, os.strerror(code), os.fspath(target)) from error
 
 
+def selection_lines(summary):
+    lines = [
+        f"所选 kernel 耗时之和 {summary['duration_us']} µs"
+        f"（{summary['launches']} 次 launch，{summary['capture_count']} 份采集，"
+        f"{len(summary['pids'])} 个 PID，{len(summary['devices'])} 个设备编号）",
+        "",
+    ]
+    if len(summary["groups"]) > 1:
+        lines += [
+            "| 采集目录 | PID | Device | launch 数 | 小计 (µs) |",
+            "|---|---:|---:|---:|---:|",
+        ]
+        for group in summary["groups"]:
+            path = group["capture"].replace("|", "\\|").replace("\n", " ")
+            lines.append(
+                f"| {path} | {group['pid']} | {group['device_id']} | "
+                f"{group['launches']} | {group['duration_us']} |"
+            )
+        lines.append("")
+    return lines
+
+
+_publication = ContextVar("profiling_publication", default=None)
+
+
+@contextmanager
+def report_reuse(enabled=False, args=None):
+    """Scope CLI publication policy to this command, outside the frozen report."""
+    status = {}
+    token = _publication.set((enabled, args, status))
+    try:
+        yield status
+    finally:
+        _publication.reset(token)
+
+
 def write_report_files(out, report, lines):
     """Publish complete files without overwriting, with JSON as the last step."""
+    publication = _publication.get()
+    if publication is not None:
+        from prof_reuse import publication_marker, reuse_existing
+
+        enabled, args, status = publication
+        lines = [*lines, "", publication_marker(args)]
     files = (
         (out / os.fsdecode("性能分析报告.md".encode("utf-8")), "\n".join(lines) + "\n"),
         (
@@ -143,6 +185,9 @@ def write_report_files(out, report, lines):
             json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False),
         ),
     )
+    if publication is not None and enabled and reuse_existing(files, report):
+        status["status"] = "reused"
+        return
     for path, _ in files:
         if os.path.lexists(path):
             raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(path))
@@ -155,6 +200,8 @@ def write_report_files(out, report, lines):
             )
         for path, _ in files:
             _publish_file(staging / (path.name + ".tmp"), path)
+    if publication is not None:
+        status["status"] = "created"
 
 
 def check_report_output(report, out):
@@ -812,6 +859,7 @@ def run_capture(argv, cwd, environment, log_path):
 
 
 def collect_attempt(plan, identity, slot, attempt_dir, context=None):
+    import capture_history
     import device_context
     import report_contract
 
@@ -874,6 +922,7 @@ def collect_attempt(plan, identity, slot, attempt_dir, context=None):
         wall_seconds=end - begin,
     )
     account(parse_seconds=end - returned, tool_elapsed_seconds=end - timer)
+    capture_history.remember_attempt(plan, attempt)
     return attempt
 
 

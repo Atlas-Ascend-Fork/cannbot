@@ -450,3 +450,293 @@ def test_initial_inventory_includes_cpu_and_repeated_launches(tmp_path):
     assert [r["runtime"] for r in rows] == ["N/A", "Cast", "Qr", "Cast"]
     assert [r["op"] for r in rows] == [None, *NAMES]
     assert len({r["line"] for r in rows}) == 4
+
+
+@pytest.mark.parametrize("mode", ["pid", "device", "capture", "shard"])
+def test_offline_selection_sources(tmp_path, mode):
+    root = tmp_path / "raw"
+    first = raw_fixture(root / "a")
+    header, add, mul, exp = first.read_text().splitlines()
+    first.write_text("\n".join([header, add, mul]) + "\n")
+    if mode in ("pid", "capture"):
+        other = raw_fixture(root / "b")
+        if mode == "pid":
+            (root / "b/PROF_fixture/host/info.json").write_text('{"pid":2345}')
+    else:
+        other = first.with_name("op_summary_other.csv")
+        if mode == "device":
+            (root / "a/PROF_fixture/device_2").mkdir()
+            exp = "2" + exp[1:]
+    other.write_text("\n".join([header, exp]) + "\n")
+    targets = {"kernels": [{"name": NAMES[0]}, {"name": NAMES[2]}]}
+    mixed = tools.build_report(root, "mixed", targets)
+    summary = mixed["selection_summary"]
+    assert summary["launches"] == 2 and summary["duration_us"] == 9.878
+    assert summary["capture_count"] == (2 if mode in ("pid", "capture") else 1)
+    assert summary["devices"] == ([1, 2] if mode == "device" else [1])
+    assert summary["pids"] == ([1234, 2345] if mode == "pid" else [1234])
+    totals = [g["duration_us"] for g in summary["groups"]]
+    assert totals == ([9.878] if mode == "shard" else [5.415, 4.463])
+    assert tools.overview(mixed)["selection_summary"] == summary
+    same = tools.build_report(root, "one", {"kernels": [{"name": NAMES[0]}]})
+    assert len(same["selection_summary"]["groups"]) == 1
+    all_rows = tools.build_report(root, "all", {"kernels": "all"})
+    assert all_rows["selection_summary"]["duration_us"] == 13.063
+    if mode != "shard":
+        with pytest.raises(ValueError, match="one process and device"):
+            tools.select_records(all_rows, {"kernels": "all"})
+    tools.write_report(mixed, tmp_path / "child")
+    backend.validate_report(mixed)
+    damaged = copy.deepcopy(mixed)
+    damaged["selection_summary"]["duration_us"] = 0
+    with pytest.raises(ValueError, match="selection summary"):
+        backend.validate_report(damaged)
+    # An older saved report can be aggregated without rewriting it.
+    legacy = tmp_path / "legacy.json"
+    legacy.write_text(
+        json.dumps({k: v for k, v in mixed.items() if k != "selection_summary"})
+    )
+    combined = profile_report.consolidate([legacy], tmp_path / "combined")
+    assert combined["invocations"][0]["selection_summary"] == summary
+    for name in ("child", "combined"):
+        md = (tmp_path / name / "性能分析报告.md").read_text()
+        assert "所选 kernel 耗时之和 9.878" in md
+        assert ("小计" in md) == (mode != "shard")
+
+
+def test_same_pid_and_timestamp_keep_capture_and_runtime_scope(tmp_path):
+    sources = [raw_fixture(tmp_path / d) for d in ("one", "two")]
+    for i, source in enumerate(sources):
+        tools.task_table(source).write_text(
+            "Device_id,stream_id,task_id,task_start(us),kernel_name,kernel_type\n"
+            f"1,61,6,1794904812628183.9130,AddKernel{i},KERNEL_AIVEC\n"
+        )
+    data = tools.inspect_collection(tmp_path)
+    with pytest.raises(ValueError, match="duplicate device task"):
+        tools.inspect_collection(tmp_path, bound=True)
+    groups = tools.overview(data)["kernels"]
+    assert len(groups) == 6
+    for i, source in enumerate(sources):
+        (found,) = [
+            g
+            for g in groups
+            if g["capture"] == str(source.parents[1]) and g["name"] == NAMES[0]
+        ]
+        assert list(found["runtime_names"]) == [f"AddKernel{i}"]
+    both = tools.launch_view(data, name=NAMES[0], occurrence=0, limit=1)
+    assert both["status"] == "ambiguous" and both["matched"] == 2
+    assert both["truncated"] and "selected" not in both
+    partial = tools.launch_view(data, name="addkernel1")
+    assert partial["matched"] == 1 and "selected" not in partial
+    assert partial["launches"][0]["name"] == NAMES[0]
+    first = tools.launch_view(
+        data, capture="two/PROF_fixture", name=NAMES[0], occurrence=0
+    )
+    assert first["selected"]["runtime_type"] == "KERNEL_AIVEC"
+    assert first["selected"]["runtime"] == "AddKernel1"
+    assert first["selected"]["source"] == str(sources[1])
+    assert first["selected"]["via"][1] == 2
+    assert tools.select_records(data, first["identity"], offline=True)[0]["line"] == 2
+    with pytest.raises(ValueError, match="offline selectors"):
+        tools.select_records(data, first["identity"])
+    assert tools.launch_view(data, capture="missing")["status"] == "no_match"
+    with pytest.raises(ValueError, match=NAMES[0]):
+        tools.select_records(data, {"kernels": [{"name": "Add"}]}, offline=True)
+
+
+def test_scoped_selector_survives_adding_an_earlier_capture(tmp_path):
+    root = tmp_path / "runs"
+    a, b = [raw_fixture(root / d) for d in ("a", "b")]
+    scoped = {
+        "kernels": [
+            {"capture": "a/PROF_fixture", "name": NAMES[0], "occurrence": 0},
+            {"capture": str(b.parents[1]), "name": NAMES[1], "device": 1},
+        ]
+    }
+    legacy = {
+        "kernels": [
+            {"name": NAMES[0], "occurrence": 0},
+            {"name": NAMES[1], "occurrence": 1},
+        ]
+    }
+    original = tools.build_report(root, "run", scoped)
+    assert (
+        original["invocation"] == tools.build_report(root, "run", legacy)["invocation"]
+    )
+    older = raw_fixture(root / "earlier")
+    older.write_text(older.read_text().replace("17949048", "16949048"))
+    current = tools.build_report(root, "run", scoped)
+    assert current["invocation"] == original["invocation"]
+    assert current["selection"]["available"] == 9
+    assert current["selection"]["selected"] == 2
+    assert [r["source"] for r in current["selection"]["locations"]] == [str(a), str(b)]
+    assert (
+        current["invocation"] != tools.build_report(root, "run", legacy)["invocation"]
+    )
+    backend.validate_report(current)
+    current["selection"]["locations"][0]["line"] += 1
+    with pytest.raises(ValueError, match="selection locations"):
+        backend.validate_report(current)
+    del current["selection"]
+    backend.validate_report(current)
+
+
+def test_launch_view_interleaves_names_and_keeps_tied_candidates(tmp_path):
+    path = raw_fixture(tmp_path)
+    lines = path.read_text().splitlines()
+    last = lines[1].split(",")
+    last[2], last[8] = "9", "1794904812642000.000"
+    path.write_text("\n".join([*lines, ",".join(last)]) + "\n")
+    data = tools.inspect_collection(tmp_path)
+    data["records"].reverse()
+    view = tools.launch_view(data)
+    assert [r["occurrence"] for r in view["launches"]] == [0, 0, 0, 1]
+    assert [r["line"] for r in view["launches"]] == [2, 3, 4, 5]
+    assert tools.launch_view(data, name=NAMES[0], occurrence=1)["selected"]["line"] == 5
+    assert tools.launch_view(data, name=NAMES[0], occurrence=2)["status"] == "no_match"
+    last[8] = "1794904812628183.9130"
+    path.write_text("\n".join([*lines, ",".join(last)]) + "\n")
+    data = tools.inspect_collection(tmp_path)
+    view = tools.launch_view(data, name=NAMES[0], occurrence=0)
+    assert view["status"] == "ambiguous" and "selected" not in view
+    assert [r["occurrence"] for r in view["launches"]] == [None, None]
+    with pytest.raises(ValueError, match="equal start"):
+        tools.select_records(
+            data,
+            {
+                "kernels": [
+                    {"capture": "PROF_fixture", "name": NAMES[0], "occurrence": 1}
+                ]
+            },
+            offline=True,
+        )
+
+
+def report_command(root, case_id, out, *selectors):
+    return [
+        sys.executable,
+        tools.__file__,
+        "report",
+        root,
+        *selectors,
+        "--case-id",
+        case_id,
+        "--out",
+        out,
+    ]
+
+
+def test_local_device_selection_and_report_reuse(tmp_path):
+    root = tmp_path / "raw"
+    path = raw_fixture(root)
+    (path.parents[1] / "device_0").mkdir()
+    extra = path.with_name("op_summary_extra.csv")
+    header, add, *_ = path.read_text().splitlines()
+    extra.write_text(header + "\n0" + add[1:] + "\n")
+    ident = {
+        "kernels": [{"capture": "PROF_fixture", "name": NAMES[0], "occurrence": 0}]
+    }
+    with pytest.raises(ValueError, match="multiple sources"):
+        tools.build_report(root, "test", ident)
+    ident["kernels"][0]["device"] = 0
+    identity = tmp_path / "identity.json"
+    identity.write_text(json.dumps(ident))
+    out = tmp_path / "out"
+    args = [sys.executable, tools.__file__]
+    launches = json.loads(
+        subprocess.check_output(
+            [
+                *args,
+                "inspect",
+                root,
+                "--launches",
+                "--name",
+                NAMES[0],
+                "--limit",
+                "1",
+                "--brief",
+            ]
+        )
+    )
+    assert launches["matched"] == 2 and launches["truncated"]
+    publish = [*report_command(root, "offline", out, "--identity", identity), "--brief"]
+    first = json.loads(subprocess.check_output(publish))
+    assert first["selection"]["selected"] == 1 and first["selection"]["available"] == 4
+    assert first["selection"]["locations"][0]["device"] == 0
+    assert first["selection"]["locations"][0]["source"] == str(extra)
+    md = (out / "性能分析报告.md").read_text()
+    assert md.count("✓") == 1 and "已选 1 条，共 4 条" in md
+    again = json.loads(subprocess.check_output([*publish, "--reuse"]))
+    assert again["publication"]["status"] == "reused"
+    assert again["selection"] == first["selection"]
+
+
+def test_launch_query_rejects_invalid_metadata_and_ambiguous_duplicates(tmp_path):
+    import prof_launches
+
+    root = tmp_path / "raw"
+    source = raw_fixture(root)
+    lines = source.read_text().splitlines()
+    source.write_text(
+        "\n".join((lines[0], lines[1], lines[2].replace(NAMES[1], NAMES[0]))) + "\n"
+    )
+    other = source.with_name("op_summary_extra.csv")
+    other.write_text("\n".join(lines[:2]) + "\n")
+    view = prof_launches.query(root, name=NAMES[0], occurrence=2)
+    assert (
+        view["status"] == "partial"
+        and "selected" not in view
+        and "identity" not in view
+    )
+    assert "Duplicate device task" in str(view["issues"])
+    (root / "PROF_fixture/host/info.json").write_text("[]")
+    view = prof_launches.query(root)
+    assert view["status"] == "partial" and "host/info.json" in str(view["issues"])
+    with pytest.raises(ValueError, match="host/info.json"):
+        tools.inspect_collection(root)
+
+
+def test_offline_pick_and_inline_are_equivalent_to_file(tmp_path):
+    root = tmp_path / "raw"
+    source = raw_fixture(root)
+    rows = source.read_text().splitlines()
+    rows.append(
+        rows[1]
+        .replace(",6,61,", ",9,61,")
+        .replace("1794904812628183", "1794904812641810")
+    )
+    source.write_text("\n".join(rows) + "\n")
+    targets = [
+        {"capture": "PROF_fixture", "device": 1, "name": NAMES[0], "occurrence": i}
+        for i in (1, 0)
+    ]
+    raw = json.dumps({"kernels": targets})
+    path = tmp_path / "targets.json"
+    path.write_text(raw)
+    command = [*report_command(root, "test", tmp_path / "report"), "--reuse"]
+    picked = [
+        "--pick",
+        "PROF_fixture",
+        "1",
+        NAMES[0],
+        "1",
+        "--pick",
+        "PROF_fixture",
+        "1",
+        NAMES[0],
+        "0",
+    ]
+    for selector in (["--identity", path], ["--identity", raw], picked):
+        result = json.loads(subprocess.check_output([*command, *selector]))
+        assert result["identity"]["kernels"] == targets
+        assert [r["line"] for r in result["invocation"]["records"]] == [5, 2]
+    assert result["publication"]["status"] == "reused"
+    problem = subprocess.run(
+        [*command, *picked, "--plan", "missing", "--attempt", "missing"],
+        check=False,
+        capture_output=True,
+    )
+    assert (
+        problem.returncode == 2
+        and "bound reports" in json.loads(problem.stdout)["reason"]
+    )
