@@ -13,7 +13,10 @@ description: ACLNN 算子开发工作流入口
 
 1. **预检。** 读取 `$SKILL_ROOT/skills.json`（skills 分 native / external 两组，
    安装源即其 sources）。逐项检查 `$SKILL_ROOT/../<name>/SKILL.md`，得到缺失
-   清单；若用户需求涉及麒麟/端侧/鸿蒙（含 Kirin 芯片型号）或指定
+   清单。清单中的 `cannbot-dsl-*` 一组是 CANNBot-DSL 路由
+   （`workflows/dsl-op-develop.yaml`）的必需依赖，缺失时 DSL 需求不得启动，AscendC
+   三条平台路由跳过这一组的检查和补装。若用户已指定使用本地技能且跳过自动安装，保留该版本，
+   只报告确实缺少的必需项。若用户需求涉及麒麟/端侧/鸿蒙（含 Kirin 芯片型号）或指定
    `kirin-op-develop.yaml`，同时运行
    `node "$SKILL_ROOT/scripts/bootstrap_plugins.mjs" check --agent <agent-id> --scope kirin`
    预检关联插件（冲突或不支持则如实报告并终止）。均无缺失则直接进入步骤 3。

@@ -1,0 +1,54 @@
+{
+  "eval_mode": "text",
+  "evals": [
+    {
+      "id": 1,
+      "title": "动态长度注意力的计算单元选择",
+      "config": {
+        "max_tokens": 100000,
+        "ascend_platforms": [
+          "A5"
+        ],
+        "timeout": 600,
+        "eval_mode": "text"
+      },
+      "prompt": "请参照 ops-registry-invoke 的 dsl-op-develop 设计节点及其选型参考，复核以下设计总览。前向计算为 softmax(scale × QKᵀ)V，Q 为 [1,8,L,128]，K 和 V 为 [1,8,2048,128]，L 可取 1 到 1024。输入输出 BF16，累加及 softmax 概率必须保持 FP32。目标工具链已验证 BF16 矩阵乘和 FP32 累加，尚未确认 FP32 概率与 V 的矩阵乘通路。现方案逐行做向量点积，理由是没有性能目标且 UB 足够。只返回可写入现有设计总览的选型意见和验证方法，不生成文件，不运行代码。",
+      "expected_output": "识别两个矩阵收缩和中间的归约，比较单行与多行共享 K/V 的差异。评估 QKᵀ 用 Cube、softmax 用 Vector 的路径，分别判断 PV 的精度和交接条件。不能凭没有性能目标、UB 足够或已写成逐行循环就排除 Cube，也不能擅自降低概率精度。给出 PV 待验证场景、可行备选及如何核对主计算实际执行单元。",
+      "files": [],
+      "expectations": []
+    },
+    {
+      "id": 2,
+      "title": "逐步递推与跨调用状态接续",
+      "config": {
+        "max_tokens": 100000,
+        "ascend_platforms": [
+          "A5"
+        ],
+        "timeout": 600,
+        "eval_mode": "text"
+      },
+      "prompt": "请参照 ops-registry-invoke 的 dsl-op-develop 设计节点及其选型参考，评审以下递推设计。每步对 FP32 状态 S[K,V] 逐行衰减，计算 kᵀS 后以外积更新 S，再计算 qᵀS。不同批与头相互独立，T 取 1 或 512。要求任意位置切分后接续计算的输出和最终状态均与整段逐位一致。有人建议把 512 步直接合并为一次矩阵乘。给出方案选择、成立条件和验证建议。只做文字评审，不启动工作流。",
+      "expected_output": "区分独立批头和存在前后依赖的时间步，指出直接合并可能改变状态读取、更新与舍入顺序。说明逐步向量计算的适用依据，给出跨步重排必须满足的约束和多种切分的逐位对照。不因状态是矩阵或序列较长就强制使用 Cube，也不凭未验证断言硬件不支持。",
+      "files": [],
+      "expectations": []
+    },
+    {
+      "id": 3,
+      "title": "核对 API 验证对象与计算预算",
+      "config": {
+        "max_tokens": 100000,
+        "ascend_platforms": [
+          "A5"
+        ],
+        "timeout": 600,
+        "eval_mode": "text"
+      },
+      "prompt": "请只用 ops-registry-invoke 的 dsl-op-develop 设计规则做文字验收，不调用设备。设计把跨块矩阵乘的 NaN 传播记为未验证，用纯向量用例正确且没有发射矩阵指令作为排除 Cube 的证据。工作区为 56 个 block、2 个通道、每组 4 行、每行 2048 个 FP32 元素，记录为 7.34 MB。这份设计现在能否登记分支？",
+      "expected_output": "不能放行。设备验证必须针对有疑问的操作本身，保留有限对照、区分输入、真实路径与结果。向量样例不能判定 Cube 的 NaN 传播，不能把未验证候选挂成白盒通过项。按 56×2×4×2048×4 复算为 3670016 字节，修订设计与 ACLNN 契约后重新核对。只有最终选用的机制进入分支。",
+      "files": [],
+      "expectations": []
+    }
+  ],
+  "team_name": "ops-registry-invoke"
+}

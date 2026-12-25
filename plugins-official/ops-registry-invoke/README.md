@@ -16,6 +16,12 @@ CANNBot 的算子开发插件。你给出一条算子需求，它自动完成需
   机器型号并选择对应的开发流程。
 - **支持 Kirin 端侧平台开发。** 本插件支持 Kirin9030 等端侧芯片入图算子开发；
   需求提到 kirin/麒麟/端侧/鸿蒙时自动进入 kirin 平台分支。
+- **支持 CANNBot-DSL 算子开发。** 在需求中明确指定 CANNBot-DSL 即可启用。
+  插件使用 DSL 编写设备侧 Kernel，通过 OpKit 生成 ACLNN 直调接口，自动完成
+  编译、安装和测试，交付源码、`.run` 安装包和测试记录。该流程面向 Ascend 950
+  及后续平台，具体机型支持情况以环境预检结果为准。
+  在登记实现分支前，工作流按[设计验收规则](skills/ops-registry-invoke/references/dsl-api-review.md)
+  核对 API 和资源预算。只有影响选型的能力缺少证据时，才在目标设备上做最小验证。
 
 ## 安装
 
@@ -25,6 +31,8 @@ CANNBot 的算子开发插件。你给出一条算子需求，它自动完成需
 - Git
 - 已安装 CANN 环境（昇腾平台需要 `asys` 命令可用；麒麟平台需要具备
   atc→omc 与 camodel sim 直调能力的 CANN 包，以及经 hdc 连接的鸿蒙设备）
+- 使用 CANNBot-DSL 开发时，需安装版本一致的 `cannbotdsl` 和 `opkit`。
+  OpKit 随 CANN Toolkit 提供。
 - 一个受支持的 AI 编程工具：Claude Code、Codex、OpenCode 或 Pi
 
 在你的工程目录执行，按提示选择你使用的工具：
@@ -65,11 +73,18 @@ node .agents/skills/ops-registry-invoke/scripts/bootstrap_plugins.mjs update --a
 
 ## 快速体验
 
-安装后，把下面这段话直接发给你的 AI 编程工具：
+安装后，把下面任意一段话直接发给你的 AI 编程工具。
+
+**AscendC 算子开发**
 
 > 使用 ops-registry-invoke：在当前机器上开发算子 AddExample——两个 float16
 > 类型的 8×2048 张量逐元素相加，输出同形状同类型；要求测试全部通过，并提供能在
 > PyTorch 中调用的用法。
+
+**CANNBot-DSL 算子开发**
+
+> 使用 ops-registry-invoke，在 Ascend 950 上用 CANNBot-DSL 开发 MyAdd 算子，
+> 实现两个同形状张量逐元素相加，支持 float16 和 float32，完成 ACLNN 直调和精度验证。
 
 首次运行会先自动补齐组件（需要联网与你的确认），随后开始开发。整个过程可以
 旁观，也可以随时介入；结束后在工作目录查看交付的算子工程与文档。

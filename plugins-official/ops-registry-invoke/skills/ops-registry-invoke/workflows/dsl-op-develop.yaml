@@ -1,0 +1,1248 @@
+# CANNBot-DSL for Ascend 950 and later (arch >= 3510). OpKit provides the ACLNN Host.
+# The design and JIT subgraphs run per branch. Installed tests share one device.
+workflow: dsl-op-develop
+max_parallel: 4
+max_rollbacks: 3
+system_prompt: >-
+  CANNBot-DSL on Ascend 950+ (arch >= 3510), one OpKit ACLNN API.
+  Read $USER_PROMPT. Preserve the full contract, frozen inputs and generated Host.
+  Stay in this run. From $WORK_DIR set
+  `SKILLS=$(python3 -c 'import json,pathlib; print(pathlib.Path(json.load(open(".workflow/status.json"))["workflow"]).resolve().parents[2])')`.
+  After env-dsl-check use env/dsl-env.json (python → PY, device_id → DEVICE, soc_version → <soc_version>).
+  Report failures as category=environment|spec|design|golden|cases|implementation|packaging|documentation, owner=<node>, retryable=true|false, id=<case>, evidence=<path>.
+  Reproduce prior failures, follow rollback advice and retest fixes.
+# Goal is visible to both roles. Share tool paths and guides only with their consumers.
+nodes:
+  - id: knowledge-preflight
+    <<: &agent {task_type: normal, executor: general-executor, verifier: general-verifier}
+    title: "Set up and query the cannbot-knowledge knowledge base"
+    depends_on: []
+    goal: ["Set up the cannbot-knowledge knowledge base at $WORK_DIR/cannbot-knowledge and query it for knowledge relevant to the operator in the task prompt; write the distilled findings to $WORK_DIR/cannbot-knowledge/artifacts/preflight.md."]
+    approach:
+      - "Follow the knowledge-preflight procedure from $SKILLS/ops-registry-invoke/workflows/op-develop.yaml, including discovery and per-topic queries. Reuse a prepared index. Respect any offline or preinstalled-only request and do not modify the system interpreter."
+      - "For each promising hit, read the full card at the returned path; follow card resource/sources links only when the card is insufficient."
+      - "Write $WORK_DIR/cannbot-knowledge/artifacts/preflight.md: per topic, the distilled facts (API contracts, platform limits, tiling and UB constraints, known pitfalls), each citing its source card path. Record zero-hit queries explicitly as 'no coverage' — do not treat them as errors."
+      - "Also check the installed cannbot-dsl-best-practice references for DSL variants. If the knowledge service or index is unavailable, state the gap and use only verifiable local references. Do not substitute a sample for an interface specification."
+    acceptance:
+      - $WORK_DIR/cannbot-knowledge/artifacts/preflight.md exists and is non-empty.
+      - "Every fact cites a knowledge card or a real DSL reference. Record unavailable sources and zero-hit queries explicitly."
+    out_of_scope:
+      - "The knowledge repository is read-only except for its own setup artifacts (indexes, downloaded resources); do not modify any knowledge card."
+      - Do not create or modify any file outside $WORK_DIR/cannbot-knowledge/.
+    max_retries: 1
+    on_exhaust: continue
+  - id: detect-npu-arch
+    <<: &retry_then_exit
+      <<: *agent
+      max_retries: 2
+      on_exhaust: exit
+    title: Detect the current platform's NPU arch
+    depends_on: []
+    goal:
+      - Run `asys info -r hardware` to query the current platform's hardware information, extract the NPU architecture, and write it to $WORK_DIR/npu-arch.json.
+      - &env_check 'Set CHECK="$SKILLS/ops-registry-invoke/scripts/dsl_check_env.py" from this installation.'
+    approach:
+      - Run `asys info -r hardware` and capture its full output.
+      - 'Identify the selected device with Arch Info and the npu-arch product mapping. Preserve raw hardware evidence in npu-arch.json. Record numeric arch and the actual product in soc. Ascend 950PR and 950DT share the 3510 compile target. Distinguish build compatibility from any explicit request to test on a specific model.'
+      - Create $WORK_DIR/ if it does not already exist, then write the architecture as JSON to $WORK_DIR/npu-arch.json.
+    acceptance:
+      - $WORK_DIR/npu-arch.json exists and parses as valid JSON.
+      - 'Require python3 "$CHECK" platform npu-arch.json to exit 0 and independently verify the raw product and architecture against the selected device. Require arch >= 3510, even when the YAML was explicitly requested.'
+      - 'Keep the measured SKU in chip_info. Report the actual device, memory and test results without inferring PR or DT from the shared architecture.'
+      - The file records the NPU architecture, and the recorded value matches what `asys info -r hardware` reports for this platform.
+    out_of_scope:
+      - Do not create or modify any file other than $WORK_DIR/npu-arch.json.
+      - Do not install, upgrade, or reconfigure anything; only read the environment.
+  - id: create-requirements-dir
+    <<: *retry_then_exit
+    title: Create the requirements analysis directory
+    depends_on: []
+    goal:
+      - Create the requirements analysis directory at $WORK_DIR/requirements/.
+    approach:
+      - Create $WORK_DIR/ if it does not already exist.
+      - Create $WORK_DIR/requirements/ under it.
+    acceptance:
+      - $WORK_DIR/requirements/ exists and is a directory.
+    out_of_scope:
+      - Do not create or modify any file other than the $WORK_DIR/requirements/ directory.
+  - id: setup-reference-repos
+    <<: *retry_then_exit
+    title: Resolve relevant operator references without bulk cloning
+    goal:
+      - Prepare traceable, task-relevant references for the requirements analysis.
+    approach:
+      - "Create $WORK_DIR/requirements/references/ if it does not already exist, then create cann/, ascend/, competitor/ subdirectories under it."
+      - "Use the setup-reference-repos repository list and paths in $SKILLS/ops-registry-invoke/workflows/op-develop.yaml. Record consulted revisions and relevant files, preinstalled sources and unavailable or inapplicable repositories in requirements/references/SOURCES.md. Reuse provided local sources and honor source restrictions."
+      - 'Resolve the operator semantics separately from the requested export name. Use ops-requirement-analysis to locate the matching CANN REG_OP, public ACLNN headers, prior implementations and framework API. For an explicitly scoped new API, restrict lookup to relevant local evidence. Record versions, paths and the supported input domain. A custom name alone does not make a known operation greenfield.'
+      - For new custom APIs with a fully specified interface, support domain and formula, use local evidence only. Verify the public name against installed ACLNN headers and the required math using a small independent CPU example from torch or numpy. Record the command, version and observed result. Stop there, no cloning or web research for this case.
+      - For a migration or an incomplete request with a missing material fact, fetch only relevant public files or a bounded shallow checkout. Use GIT_TERMINAL_PROMPT=0 and a timeout. Document inaccessible, private or irrelevant sources explicitly. Never infer absence from denied access. If the prompt requires a specific unavailable implementation, report that dependency and fail.
+    acceptance:
+      - "$WORK_DIR/requirements/references/ exists and contains cann/, ascend/, competitor/ subdirectories."
+      - requirements/references/SOURCES.md identifies the target name, the contract evidence and at least one verifiable independent math reference with a path or public URL. Each local file, checkout or API cited must resolve.
+      - Unavailable sources have a reason and a relevant alternative. No fabricated paths, empty placeholder repositories or changes to existing sources.
+    out_of_scope:
+      - Write only inside requirements/references/. No credentials, package installation or changes to reference code.
+    depends_on: [create-requirements-dir]
+  - id: setup-ops-test-kit
+    <<: *retry_then_exit
+    title: Clone the ops-test-kit repo
+    goal:
+      - Clone the ops-test-kit repository into $WORK_DIR/ops-test-kit.
+    approach:
+      - Create $WORK_DIR/ if it does not already exist.
+      - Skip the clone if $WORK_DIR/ops-test-kit already contains a .git subdirectory; otherwise run `git clone --depth 1 https://gitcode.com/cann/ops-test-kit $WORK_DIR/ops-test-kit`.
+    acceptance:
+      - $WORK_DIR/ops-test-kit exists and contains a .git subdirectory.
+    out_of_scope:
+      - Do not modify the repo's contents, checkout a different branch, or run any build inside the repo.
+      - Do not create or modify any file outside $WORK_DIR/ops-test-kit/.
+    depends_on: []
+  - id: verify-ops-test-kit
+    <<: *agent
+    title: Check the TTK ACLNN backend on the selected device
+    goal:
+      - Verify the actual test path used here before running operator suites.
+    approach:
+      - 'Use the exact PY and DEVICE recorded by env-dsl-check in $WORK_DIR/env/dsl-env.json. From $WORK_DIR/ops-test-kit save the checkout, "$PY" -m ttk --version, sys.executable, selected device and commands under $WORK_DIR/ttk-verify/. Require TTK >= 3.0.0.'
+      - 'Run "$PY" -m ttk info and "$PY" -m ttk aclnn -i examples/case_store/aclnn/cases.csv --ti=0 --device-whitelist "$DEVICE" --warmup=false --task-prof=false on the selected device. Save stdout, stderr and both exit codes. Fail here if dependencies are missing. Never switch interpreters.'
+    acceptance:
+      - 'Require the interpreter in $WORK_DIR/ttk-verify/ to match env/dsl-env.json exactly. Check the recorded version, both zero exit codes, selected device in ttk info, and a nonempty ACLNN sample with all passed and none skipped.'
+    out_of_scope:
+      - Do not edit TTK sources or samples. Do not require unrelated GEIR, ONNX or bare kernel backends for this ACLNN-only route.
+    depends_on: [setup-ops-test-kit, env-dsl-check]
+    max_retries: 1
+    on_exhaust: exit
+  - id: analyze-requirements
+    <<: *agent
+    title: Generate the requirements analysis document REQUIREMENTS.md
+    goal:
+      - "Produce $WORK_DIR/requirements/REQUIREMENTS.md for the operator described in $USER_PROMPT, covering its functional scope, inputs/outputs, and constraints, along with the research intermediates under $WORK_DIR/requirements/research/."
+      - 'Use the actual source inventory. For greenfield work distinguish the new custom API from equivalent primitives. For an existing implementation, document its call chain, capability coverage, variants and formula with paths and line numbers.'
+      - &precision 'Use the AscendC 950 gen-golden and batch-gate rules in $SKILLS/ops-registry-invoke/workflows/op-develop.yaml. Resolve mixed first, then cross_check only failed positive IDs. Preserve explicit design bounds and invariants independently.'
+    approach:
+      - First read the customer requirement from the file named by $USER_PROMPT (the user prompt); extract the operator name and any specified runtime environment, invocation, network, dtype, or shape requirements.
+      - "Load the ops-requirement-analysis skill first (mandatory) and follow its pipeline: stage 1 name resolution, stage 2 three-way research (model / competitor / CANN) with decision priority — math semantics and formula follow the competitor implementation (the primary semantic baseline and reference-oracle source); signatures, dtypes and deliverable facts follow the official IR when it hits (built-in or generation-gap operators — the only truth source against same-name ambiguity), and follow the competitor interface as the design baseline when IR misses (brand-new operators: aclnn mirrors PyTorch, GEIR mirrors TensorFlow, with the basis recorded); stage 3 requirement summary per its references/output_template.md."
+      - "Use the knowledge preflight when available. Disambiguate same-name operations by the actual inputs and outputs, including cases where the custom export name differs from the original op. Follow §8.2.1 of the requirement template for ACLNN."
+      - "Treat $WORK_DIR/requirements/references/ (cann/, ascend/, competitor/ subdirectories) as the skill's reference/ tree for empirical source search."
+      - Consult the local built-in proto at $ASCEND_OPP_PATH/built-in/op_proto/inc/ as the highest-authority CANN fact source.
+      - "Use the chip platform recorded in $WORK_DIR/npu-arch.json as the runtime-environment evidence."
+      - "Default only missing runtime and invocation to this route (detected device, ACLNN direct). Mark defaults as assumptions. Keep the explicit customer contract for a custom variant and document differences from the reference. For compatible upgrades keep the union of existing capabilities and document the new implementation subset. For a new DSL API document unsupported platform or backend cases separately, with evidence. Do not impose limits from reference examples."
+      - 'For a new operator keep all eight sections concise. Record the exact public contract, the closest reference formula, shapes, unsupported behavior, compatibility and numerical criteria. Use short, evidence-linked tables; do not copy code dumps. Apply greenfield exemptions to legacy, graph and unrequested framework items with explicit reasons.'
+      - 'In §8.2.4 classify each output by actual semantics and legal input, accumulation and output types per the AscendC 950 contract. Record exact movement, selection, conversion, discrete and arithmetic paths separately. Freeze tie, rounding, overflow, nonfinite and aggregate semantics before implementation. Distinguish finite inputs with unexpected overflow from required special-value propagation. Specify which positions are read and which outputs are defined.'
+      - 'Preserve the complete user or source comparison standard. Use ops-spec-gen defaults only to seed the spec. For unspecified runtime limits use the installed TTK mixed defaults and cross_check level, including for floating copy and selection. Justify the metric and limits per output before implementation. For low-precision results compare independent CPU calculations at high precision and the planned accumulation precision, each rounded to the output dtype. Check rounding boundaries where adjacent values can result. Never tune tolerances against kernel failures.'
+      - 'Before freezing §8.2.4, test proposed aggregate limits on the independent reference rounded once to each output dtype. For long reductions include a small number of slices with equal inputs and a large non-power-of-two length near the supported limit. Check whether rounding alone changes the aggregate.'
+      - 'Preserve explicit user limits. If one conflicts with the requested output representation, report the conflict. When no aggregate limit was specified and rounding changes a mathematical identity, compare the aggregate of device outputs to the aggregate of the rounded reference in high precision. Justify a separate error budget. Also report deviation from the ideal identity. Keep the pointwise and range checks.'
+      - 'In §8.2.1 record supported combinations and limits with their sources. Distinguish the existing public union from the new custom DSL API when the latter explicitly excludes a backend such as a CPU fallback. Cover rank, symbolic dimensions and relations, input/output dtypes and formats, optional inputs, attributes/defaults, axis and broadcast semantics, scalar and empty cases as applicable. Distinguish customer constraints from examples in §7.4. An optimized kernel may cover a subset only if the remaining legal cases have another DSL path in the same package.'
+      - 'Distinguish the reference kernel from its wrapper. Identify any conversion, contiguous copy or view writeback done by other operators. For each capability describe the equivalent DSL path and distinguish input and output constraints. For each output, state how the public inputs and attributes determine shape, dtype and layout in both JIT and the exported ACLNN entry.'
+      - 'Separate caller obligations from enforced checks. In particular, only promise rejection of storage overlap if the actual Host compares memory ranges. If the user explicitly requires an unavailable check, report the gap.'
+      - 'Determine input storage offsets independently of output layout. A contiguous input slice may start after the storage base. Preserve supported slices through each view. A template with only offset-zero examples does not establish a restriction.'
+      - 'Inspect the installed opkit/api.py::declare and compiler/frontend.py::bind_arguments and allocation_call. On OpKit 0.8.5 returned tensors are locals. Returning a Python parameter as an output is rejected as an input alias. The allocation checks the supplied descriptor against the inferred type and shape. An output slot by itself is not a readable selector for a different dtype. Do not add public parameters merely to mimic a wrapper.'
+      - 'Separate signature constraints from runtime errors. A missing required scalar or a list in a scalar slot cannot be passed through the typed ACLNN prototype. Reserve Host error codes for representable argument values that reach the API.'
+      - 'Record key workloads and any requested targets in §7.4 without promising a later tuning stage. Apply the ACLNN-only delivery scope. Do not broaden to PyTorch bindings, GE, ONNX or legacy ports by default. Keep the technical analysis proportional to the required interface; use compact traceable tables, no copied code listings.'
+      - "After the requirements document is produced, load the req-content-acceptance skill (mandatory) and execute its acceptance procedure end-to-end, including its FAIL-remediation loop (the skill defines the per-sub-item evidence rules, the RECORD path and the per-stage redo routing); do not fabricate content to pass the gate."
+      - 'Before freezing §8.2.1, read opkit_runtime_dir from env/dsl-env.json and trace the actual validation path in runtime.h and tensor.h. Record applicable rank, per-axis extent and storage/index constraints with sources. Distinguish tensor inputs from intermediate views and format-specific limits. Check whether scalar and empty inputs are legal on the reference API and justify any exclusion with evidence.'
+      - 'On rollback from generate-spec, identify the cause first. Correct requirements only for a demonstrated conflict with the original request or sources. For a local spec error, preserve the accepted requirements and document the correction needed in generate-spec. Recompute rounding examples and scalar/rank boundaries as applicable, then repeat requirements acceptance. Report irreconcilable constraints explicitly.'
+    acceptance:
+      - 'Test the proposed mapping with identical public inputs and attributes. If multiple output dtypes or layouts remain possible, trace the selector in the public signature, JIT, installed Host compiler and independent Golden before approval. A reference Cast or ViewCopy alone is insufficient. For new APIs justify the widest implementable relation. An unsupported user requirement is a blocker. Do not promise a later performance stage.'
+      - 'For each applicable aggregate verify a worked example in §8.2.4 with the unrounded value, rounded reference, observed drift and acceptance rule. A derived limit that rejects the correctly rounded reference blocks approval. Never narrow the domain to fit an assumed tolerance.'
+      - 'Verify §8.2.1 against the installed OpKit metadata checks, including kRank and kAxis where present. Memory availability alone cannot establish the legal domain. A per-axis bound is not a total element cap. Do not infer an exclusion from a sample, an intended specialization or a constant on an unrelated format path.'
+      - $WORK_DIR/requirements/REQUIREMENTS.md exists and is non-empty.
+      - 'The document has the fixed section structure (## 1 需求背景 through ## 8 需求分析总结) with all sections filled.'
+      - Supported data types, chip platform / runtime environment, and the operator formula are all traceable in the document.
+      - 'No bare COPY: directives remain; table of contents entries match the body headings.'
+      - 'Section 7.4 records representative and boundary shapes (at least four when the legal domain permits), the actual source route and any customer target without inventing numbers.'
+      - 'Cross-check §8.2.1 against the original request and cited interfaces. Reject removed parameters, missing dtype combinations and bounds justified only by example sizes, test budgets or the chosen algorithm. Identify any unsupported mandatory capability as a blocker; do not silently narrow the operator or substitute an existing kernel.'
+      - 'requirements/research/cann/ has code_walkthrough.md, code_design.md and formula.md. For greenfield use concise evidence notes with search scope, requested implementation path and formula, explicitly stating which legacy artifacts do not exist.'
+      - 'For a new operator, distinguish no native implementation found in the searched scope from unavailable sources. State greenfield scope and the independent formula source. No legacy kernel or framework registration may be fabricated.'
+      - 'Document the independent CPU oracle and how its semantics map to the requested shapes and dtypes. For an existing implementation provide walkthrough, design and formula with precise evidence. For a new operator a small reproducible oracle example suffices for the math reference.'
+      - "For each available competitor implementation, record the semantic baseline, IO and supported combinations with verifiable source locations. A custom formula with no equivalent implementation must use independent CPU evidence."
+      - 'model_research.md cites the sources actually used; when the operator is a standalone utility, record why a model-specific target is not applicable.'
+      - 'Section 8 maps requirements to the actual DSL kernel, generated ACLNN API, packaging, tests and docs. Legacy port or integration work applies only when requested.'
+      - 'For existing kernels only, extract the formula from Compute with actual line references, branches and constants. For a new op, cite the independent oracle and user formula instead.'
+      - "Variant full coverage: every tiling and kernel variant in the overview tables has its own detailed subsection (compute flow + buffer allocation + tiling strategy); no 'same as template 1' skips."
+      - 'Framework registrations are in scope only if requested. Explicitly record this limitation where applicable.'
+      - The verifier reviews the document item by item against the fixed section, COPY, numbering, TOC, research, performance, and API requirements; every check passes.
+      - 'The content acceptance is recorded at $WORK_DIR/requirements/req-content-acceptance.RECORD.md: the file exists and is non-empty (test -s), contains all 33 sub-item verdict rows, and carries an overall PASS verdict (a FAILED overall verdict fails this task); the verifier independently re-checks the RECORD''s cited evidence against REQUIREMENTS.md rather than trusting the executor-written RECORD alone.'
+    out_of_scope:
+      - Do not write spec.yaml, DESIGN.md, or any implementation code; this task produces the requirements document, its research intermediates, and the req-content-acceptance RECORD.
+    depends_on: [setup-reference-repos, detect-npu-arch, verify-ops-test-kit, env-dsl-check]
+    max_retries: 1
+    on_exhaust: exit
+  - id: generate-spec
+    <<: *agent
+    title: Generate the operator spec file spec.yaml
+    goal:
+      - 'Produce $WORK_DIR/spec/spec.yaml for the operator described in $WORK_DIR/requirements/REQUIREMENTS.md: a machine-checkable structured operator spec translated from and consistent with it, with no omission and no invented addition (every field traceable to REQUIREMENTS.md).'
+      - Use $WORK_DIR/spec/ as this task's working directory; the spec artifact is written there.
+      - *env_check
+      - *precision
+      - &dsl_scripts 'Set DSL_SCRIPTS="$SKILLS/ops-registry-invoke/scripts".'
+    approach:
+      - Load the ops-spec-gen skill first (mandatory); decide category and paradigms from its registries (category_enum.yaml, paradigm_enum.yaml, category_paradigm_map.yaml), never by intuition.
+      - Confirm $WORK_DIR/requirements/REQUIREMENTS.md exists; extract operator category/paradigms, input tensors + dtypes, output dtype/shape rules, math formula, reference oracle, numerical tolerance, boundary cases, target chips (runtime environment section), and non-tensor attributes.
+      - 'Generate the skeleton with the ops-spec-gen skill''s generator (never hand-write spec.yaml): run its scripts/generate_spec.py with --op-name <op-from-REQUIREMENTS> --category <Category> --paradigms <P1,P2> --inputs "n1:dt1,dt2;n2:..." --outputs <out> --description "..." --output-dir $WORK_DIR/spec'
+      - 'Capture the actual generator command, output path and exit status in spec/generate.log. Log only that invocation, without environment dumps. Use --complete-support-contract when supported and specify the actual formats and chips.'
+      - 'Select the conditional generator options per the skill''s rule table: for Reduction categories choose --axis-source (attribute / fixed / implicit_all / input_tensor) by the operator''s interface; add --paradigm-groups combination when the operator has mode-switch attributes; add --format-variants when computation differs by data layout.'
+      - 'Hand-fill the required TODO fields per the skill: math_semantics.formula, reference_oracle.api, dtype_policy.supported_combinations, numerical_tolerance.per_dtype, op.platform_constraints.supported_chips, outputs[].shape_rule/dtype_rule, and determinism (accumulation_order / bitwise_reproducible); for VariableOutput/DynamicShape operators declare outputs[].shape_rule_kind: data_dependent with shape_rule_description + shape_bounds.max_elements instead of a shape_rule expression; review boundary_conditions / extreme_inputs / format_variants as needed. The formula form must match the ''core formula'' row in REQUIREMENTS section 6 step by step.'
+      - 'Declare numerical_tolerance.output_semantics for each output (copy, select, cast, index, predicate, quantize, exact, compute, accumulate or dequantize). Keep design thresholds in per_dtype. Use cross_check.level from the spec, or numerical_tolerance.cross_check.level when the schema forbids a root field. Record the TTK default L1 when unspecified. Never infer a level from the suite name.'
+      - 'Run "$PY" "$DSL_SCRIPTS/dsl_check_precision.py" --policy-only --spec spec/spec.yaml. Check every output and dtype against §8.2.4. Record separately required checks that the two TTK passes cannot express.'
+      - 'Encode each separately specified numerical invariant in math_semantics.invariants. For an equality or reduction with its own limit, set tolerance_override.atol and tolerance_override.rtol explicitly (zero for an unused bound). Do not infer row-sum or invariance limits from the pointwise threshold. Carry properties without a registry kind in the spec notes for device testing.'
+      - 'In math_semantics preserve every specified intermediate dtype, conversion point and reduction order, including state carried across steps. Record the expected NaN positions and infinity signs when defined. State the target of each comparison and preserve the proven rounding policy. Do not apply a pointwise tolerance to an aggregate by default. Check that generated defaults and machine constraints respect required scalars and every legal rank, including rank zero.'
+      - "Use ops-spec-gen to record rank ranges, symbolic relations, optionality, input domains, dtype promotion and supported combinations in the existing schema. Distinguish variable input dimensions from genuinely data-dependent output shapes. Preserve public attribute semantics when lowering to the DSL."
+      - 'Run the ops-spec-gen skill''s scripts/validate_spec.py on $WORK_DIR/spec/spec.yaml; fix and rerun on any FAIL until overall: PASS (exit 0); a stage SKIP (e.g. stage 9 without torch, stage 10 with unreachable oracle) counts as pass.'
+      - 'Correct local spec errors here. For a contradictory requirement give both source locations and a minimal counterexample in the failure verdict for analyze-requirements. Distinguish a validator limitation from a requirement error.'
+      - 'Use registry IDs in supported_chips. For arch 3510, either Ascend950PR or Ascend950DT covers the Ascend 950 family for compilation, including SKU suffixes. Preserve requested targets. For later platforms verify the exact device and SDK support. Only claim execution on the measured model.'
+      - 'Carry the runtime limits established in §8.2.1 into the shape constraints. Use the existing schema to describe variable rank and legal attributes, including negative axes when applicable. Never turn the maximum of a tile or an example into a tensor limit.'
+    acceptance:
+      - '$WORK_DIR/spec/spec.yaml exists, is non-empty, and parses as YAML: python3 -c "import yaml; yaml.safe_load(open(''$WORK_DIR/spec/spec.yaml''))" exits 0.'
+      - 'All stages of the installed spec validator run: the ops-spec-gen skill''s scripts/validate_spec.py on $WORK_DIR/spec/spec.yaml ends with overall: PASS (exit 0).'
+      - 'No TODO or placeholder residue: ! grep -qiE ''TODO|<[A-Z_]+>'' $WORK_DIR/spec/spec.yaml.'
+      - "Apply the SPEC review criteria from ops-spec-gen for the installed version. Match every supported combination, output inference rule and input constraint to its source; require an overall PASS. List skipped checks separately."
+      - 'Verify every supported output can be selected using the declared inputs and attributes. For mixed precision, identify the rule or selector rather than taking a Cartesian product of dtype lists. Do not equate input dtype, accumulation precision and output dtype.'
+      - 'Check spec/generate.log for a successful generate_spec.py invocation for this operator and path. Verify the final YAML and validator output directly. Do not infer command history from partial session searches.'
+      - 'Check both directions against REQUIREMENTS.md §8.2.1 and the original request. Preserve every supported combination, rank range, dimension relation, attribute domain and boundary behavior. Reject unexplained constants, a single sample promoted to a fixed dimension, missing combinations or unsupported expansion. Verify the requested name against the initialized project when available.'
+      - 'Verify every output_semantics choice against the actual formula, including reductions that select unmodified values, discrete outputs of floating calculations, and Cast. Verify non-default limits against sources and CPU evidence. Ignore defaults inferred solely from an operator suffix.'
+      - 'Require "$PY" "$DSL_SCRIPTS/dsl_check_precision.py" --policy-only --spec spec/spec.yaml to pass. Check per_dtype coverage, output semantics and cross_check level against requirements.'
+      - 'Check separate reductions and other explicit numerical bounds against the requirement. Confirm that the installed evaluator honors an explicit tolerance_override with one value inside and one outside the bound. If unsupported, record the gap and require explicit checks on device output, with the original limits.'
+      - 'For each aggregate, reproduce the rounding example using the actual output dtype. Check the declared comparison accepts the rounded reference and detects a perturbation beyond the bound. A formula note alone cannot validate an executable check.'
+      - 'Require "$PY" "$CHECK" platform npu-arch.json --env env/dsl-env.json --spec spec/spec.yaml to exit 0. Do not add the local model to a request targeting a different device to make this pass.'
+      - 'The specification covers only verified architecture IDs >= 3510 and op.name uses the snake_case module stem for the requested operator. Compare to env/dsl-package-init.json when available. Stages skipped by the validator must be listed with reasons, never reported as executed.'
+    out_of_scope: ['Write only $WORK_DIR/spec/spec.yaml and $WORK_DIR/spec/generate.log. Do not create or modify any other file — including $WORK_DIR/requirements/REQUIREMENTS.md, the `LOG.md` and `LOG.json` files (logging is handled by the workflow runner), or any implementation code.']
+    depends_on: [analyze-requirements]
+    max_retries: 1
+    on_exhaust: rollback
+    rollback_to: analyze-requirements
+  - id: validate-precision
+    <<: *agent
+    title: Verify the ACLNN comparator contract before design and implementation
+    depends_on: [generate-spec]
+    goal:
+      - Verify the accepted precision standard is executable by the installed ACLNN checks.
+      - *precision
+      - *dsl_scripts
+    approach:
+      - 'Run "$PY" "$DSL_SCRIPTS/dsl_check_precision.py" --spec-only --repo "$WORK_DIR/ops-test-kit" --spec spec/spec.yaml. Require successful TTK resolution of mixed and cross_check for all declared output dtypes. Verify declared design limits separately when the native metrics differ. Block untestable explicit requirements.'
+    acceptance:
+      - 'Run "$PY" "$DSL_SCRIPTS/dsl_check_precision.py" --spec-only --repo "$WORK_DIR/ops-test-kit" --spec spec/spec.yaml. Require successful TTK resolution of mixed and cross_check for all declared output dtypes. Verify declared design limits separately when the native metrics differ. Block untestable explicit requirements.'
+    out_of_scope:
+      - Read only. Do not edit the spec, toolchain, Golden or any test.
+    max_retries: 1
+    on_exhaust: exit
+  - id: setup-xpu-server
+    <<: *retry_then_exit
+    title: Verify the independent reference for AscendC 950 cross_check
+    depends_on: [validate-precision, verify-ops-test-kit]
+    goal:
+      - 'Use the setup-xpu-server contract in $SKILLS/ops-registry-invoke/workflows/op-develop.yaml with the selected "$PY". Record the endpoint and actual provider evidence under xpu-run/.'
+    approach:
+      - 'For FP16/BF16/FP32 outputs follow the installed TTK cross_check guide. Reuse a healthy local server or start "$PY" -m ttk.remote.server.xpu_server --devices cpu with a loopback configuration and workspace storage. Use a free port on conflict. Never terminate unrelated processes.'
+      - 'Write ttk.conf.yaml for this endpoint. Exercise the required provider with a real reference request before freezing Golden. Retain the probe command. Record ownership, PID, start time from /proc, working directory and command for any server started here. Launch with a stable cwd outside the restored work tree and the absolute ops-test-kit path on PYTHONPATH. Keep storage under xpu-run/. For no eligible outputs record a dtype-based N/A.'
+    acceptance:
+      - 'Verify xpu-run/provider-preflight.json against the spec. Require a healthy local endpoint, matching ttk.conf.yaml and successful provider request for eligible outputs. A missing provider or missing independent reference blocks cross_check. Only a suite with no eligible dtype may omit the server.'
+    out_of_scope:
+      - 'Only write xpu-run/ and ttk.conf.yaml. Do not edit spec or TTK.'
+  - id: env-dsl-check
+    <<: *agent
+    title: Check the CANNBot-DSL + OpKit toolchain and record env/dsl-env.json
+    depends_on: [detect-npu-arch]
+    goal:
+      - Verify that this machine satisfies every build-time prerequisite of the CANNBot-DSL OpKit route for the detected target — the same checks references/common/build.sh performs — and record the evidence in $WORK_DIR/env/dsl-env.json.
+      - cannbotdsl and opkit must be importable by the same interpreter at the same version; the interpreter, the CANN/OPBASE paths, the nlohmann json include directory and the opkit runtime source directory are recorded so every later node uses them.
+      - *env_check
+    approach:
+      - 'Before any JIT smoke run python3 "$CHECK" platform npu-arch.json. Stop on failure. Require arch >= 3510. Verify the actual device, compiler target and SOC_VERSION against the installed SDK, DSL, OpKit and template build scripts. If the template only builds ascend950, stop on later platforms with the exact missing capability. Do not infer a target string from an architecture number.'
+      - 'Resolve the interpreter: run python3 -c ''import cannbotdsl, opkit''; when that fails, try the CANN-bundled Python under $ASCEND_HOME_PATH. Use the interpreter that imports both as PYTHON for every command below and in the later nodes; if none imports both, fail. opkit is not installable from a public index (the PyPI project named opkit is unrelated): it ships with the CANN Toolkit as <CANN_ROOT>/x86_64-linux/lib64/opkit-<ver>-cp37-abi3-linux_x86_64.whl installed into <CANN_ROOT>/python/site-packages — never pip install opkit from a public index.'
+      - 'Before JIT smoke run "$PY" "$CHECK" template "$SKILLS/ascendc-registry-invoke-template". Save stdout, stderr and exit status in env/template-check.log. Stop on failure and report the missing OpKit DSL template capabilities in ascendc-registry-invoke-template.'
+      - Record cannbotdsl.__version__ and opkit.__version__ from that interpreter and require them to be identical; the DSL side cannot be upgraded independently of CANN.
+      - 'Resolve the DirectInvoke opbase inputs exactly as references/common/build.sh does: CANN_ROOT=$ASCEND_HOME_PATH/x86_64-linux (falling back to $ASCEND_HOME_PATH when x86_64-linux/include is absent); OPBASE_INCLUDE_DIR=$CANN_ROOT/include/aclnn, which must contain opdev/direct_invoke_task.h; OPBASE_LIBRARY=$CANN_ROOT/lib64/libnnopbase.so, which must exist.'
+      - 'Resolve the nlohmann json include directory: use NLOHMANN_JSON_INCLUDE_DIR when set, otherwise probe $ASCEND_HOME_PATH/python/site-packages/pypto/lib/framework/3rd/include and $ASCEND_HOME_PATH/include for nlohmann/json.hpp; when none matches, fail and name NLOHMANN_JSON_INCLUDE_DIR.'
+      - Locate the opkit runtime sources shipped inside the wheel (opkit/resources/runtime holding CMakeLists.txt, binary.cpp, device.h, operator.cpp, runtime.h and tensor.h) and record their absolute directory. Also record opkit/bin/opkit-opt and whether it carries the executable bit — publish_opkit.py copies it to build/tool/opkit-opt and sets CANNBOT_OPKIT_OPT when it does not; do not chmod anything inside the CANN installation.
+      - Load the cannbot-dsl-env-check skill (mandatory) and run its scripts/check_env.sh with --output-dir $WORK_DIR/env, passing PYTHON=<interpreter> when needed; it writes $WORK_DIR/env/environment/environment.yaml and env_selected_soc.yaml and reports the compile gate and the execution mode.
+      - 'For JIT smoke record the selected device ID, use that device and the installed template references/add_dsl_example/op_dsl/add_dsl.py in place. A caller under env/ imports torch_npu before the DSL entry and compares a small NPU result against torch addition. Record command, actual max error and RESULT: PASS in env/jit-smoke.log only after synchronization and numeric comparison.'
+      - Write $WORK_DIR/env/dsl-env.json with python (absolute sys.executable), device_id (the selected JIT device visible to TTK), cannbotdsl_version, opkit_version, opkit_runtime_dir, opkit_opt, opkit_opt_executable, cann_root, opbase_include_dir, opbase_library, nlohmann_json_include_dir, target and soc_version (verified build target and kernel directory token, e.g. dav-3510 and ascend950 for 950), soc and arch (both copied from npu-arch.json), env_check_gate, execution_mode, jit_smoke and checked_at (UTC).
+    acceptance:
+      - 'Require python3 "$CHECK" platform npu-arch.json --env env/dsl-env.json to exit 0.'
+      - test -s $WORK_DIR/env/dsl-env.json exits 0 and the file parses as JSON.
+      - 'Check env/template-check.log against the active template. Independently rerun "$PY" "$CHECK" template "$SKILLS/ascendc-registry-invoke-template" and require exit 0 before requirements analysis.'
+      - 'The recorded device_id matches the JIT smoke log. The exact recorded interpreter imports both packages and provides torch_npu; env_check_gate is PASS and execution_mode is full.'
+      - python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["target"] and d["soc_version"]; assert d["jit_smoke"]=="PASS"; assert d["arch"]; assert d["cannbotdsl_version"]==d["opkit_version"], (d["cannbotdsl_version"], d["opkit_version"])' $WORK_DIR/env/dsl-env.json exits 0.
+      - '$WORK_DIR/env/jit-smoke.log exists, is non-empty and contains RESULT: PASS: grep -qF ''RESULT: PASS'' $WORK_DIR/env/jit-smoke.log.'
+      - $WORK_DIR/env/environment/environment.yaml exists and is non-empty, and the compile gate it records is PASS (import, translate and compile all PASS).
+      - 'The DirectInvoke opbase inputs exist: test -f <opbase_include_dir>/opdev/direct_invoke_task.h && test -f <opbase_library>, with both paths taken from $WORK_DIR/env/dsl-env.json.'
+      - 'The json include directory is usable: test -f <nlohmann_json_include_dir>/nlohmann/json.hpp.'
+      - 'The recorded opkit runtime directory exists and holds the six runtime sources: <opkit_runtime_dir>/CMakeLists.txt, binary.cpp, device.h, operator.cpp, runtime.h and tensor.h all exist.'
+    out_of_scope:
+      - Do not install, upgrade or repackage any wheel — in particular never install opkit from a public package index — and do not modify the CANN installation or any environment variable outside the current command.
+      - Do not create or modify any file outside $WORK_DIR/env/.
+      - Do not start operator development; this node only proves the environment.
+    max_retries: 1
+    on_exhaust: exit
+  - id: setup-dsl-op-package
+    <<: *retry_then_exit
+    title: Initialize the CANNBot-DSL + OpKit operator project with the template init script and prove the toolchain end to end
+    depends_on: [env-dsl-check, validate-precision]
+    goal:
+      - Create $WORK_DIR/op as a standalone CANNBot-DSL project on the OpKit route using the ascendc-registry-invoke-template skill's scripts/init_dsl_op.py, and prove the whole chain (opkit.build publish, host build, vendor staging, .run packaging, install, aclnn example) with the project's own tests/st/run.sh.
+      - 'The project carries no hand-written ACLNN host layer: the host sources are generated by opkit.build from the @opkit.aclnn entry, and the generated package is never hand-edited.'
+      - &build_env 'For build and test wrappers export PYTHON="$PY" and prepend its bin directory to PATH. Use foreground jobs and unique scratch paths inside the allowed scope.'
+    approach:
+      - Load the ascendc-registry-invoke-template skill (mandatory) and resolve its root. Require scripts/init_dsl_op.py plus references/common/{publish_opkit.py, stage_vendor.py, CMakeLists.txt} to exist there; when they are missing, fail and report that this route requires an ascendc-registry-invoke-template version with the OpKit DSL template assets — do not hand-roll a project.
+      - 'Derive <Op> exactly from the request or use the unambiguous PascalCase name for the requested math. Prefer a distinct prefix if none supplied. Require matching generated names in AOT and ACLNN, and match <stem> to op.name in the spec. If the name is ambiguous stop and report the conflict.'
+      - 'Choose --template from add, reduce, broadcast, matmul, attention for packaging only. Its signature, TensorSpec, branching, dtypes, rank and size limits do not define the new operator.'
+      - 'Run the init script with the interpreter recorded in $WORK_DIR/env/dsl-env.json: "$PY" <template-skill>/scripts/init_dsl_op.py --template <template> --name <Op> --output $WORK_DIR/op. The output directory must not exist yet; the script copies the sample files with token replacement (file names, environment-variable prefix, ACLNN API names, CSV api_name and TTK plugin class) plus the shared common/ directory.'
+      - 'Verify the generated skeleton: no op_api/ directory, op_dsl/<stem>.py declares @aot.export("<Op>") and @opkit.aclnn("<Op>") with the same name, the module does not import torch_npu, common/ holds CMakeLists.txt, publish_opkit.py, stage_vendor.py and package/pack_run.sh, examples/test_aclnn_<stem>.cpp calls aclnn<Op>GetWorkspaceSize, and every api_name in tests/ttk/cases.csv equals aclnn<Op>.'
+      - 'Preserve the placeholder compute logic. Save the original op_dsl/<stem>.py as env/placeholder-op_dsl.py before migration. On retry reuse a matching initialized project after checking its names and files; never overwrite an existing nonmatching project.'
+      - 'Prove the chain with the project''s own entry point: cd $WORK_DIR/op && mkdir -p build && PYTHON="$PY" bash tests/st/run.sh, saving the full output to $WORK_DIR/op/build/init-st.log; it runs build.sh --install and the aclnn example with --check-invalid and must print [ST] PASS with RESULT: PASS.'
+      - 'Test install and uninstall once in a separate temporary root under op/build/, recording both exit codes. Do not uninstall the vendor under build/install. Do not use a default/global install.'
+      - 'Write env/dsl-package-init.json with template, operator (PascalCase string), stem, python, init and build commands, ST result, .run path, install and uninstall exit codes and opkit version. Reuse these names for the rest of the workflow.'
+    acceptance:
+      - 'The project exists and carries no hand-written host layer: test -f $WORK_DIR/op/op_dsl/<stem>.py && test -f $WORK_DIR/op/build.sh && test -f $WORK_DIR/op/common/publish_opkit.py && test -f $WORK_DIR/op/common/stage_vendor.py && test -f $WORK_DIR/op/common/CMakeLists.txt && test -f $WORK_DIR/op/common/package/pack_run.sh && ! test -e $WORK_DIR/op/op_api.'
+      - 'The OpKit declarations are present and consistent: grep -q ''@aot.export("<Op>")'' $WORK_DIR/op/op_dsl/<stem>.py && grep -q ''@opkit.aclnn("<Op>")'' $WORK_DIR/op/op_dsl/<stem>.py, and the module does not import torch_npu: ! grep -qE ''^[[:space:]]*(import|from)[[:space:]]+torch_npu'' $WORK_DIR/op/op_dsl/<stem>.py.'
+      - 'The aclnn surface matches the operator: grep -qF ''aclnn<Op>GetWorkspaceSize'' $WORK_DIR/op/examples/test_aclnn_<stem>.cpp, and every api_name in $WORK_DIR/op/tests/ttk/cases.csv equals aclnn<Op>.'
+      - 'Check the selected template, not a hardcoded name. Verify file basenames, operator and vendor variables, aclnn API, both decorators and TTK class ("aclnn"+operator).capitalize()+"TestSpec" against the exact target. A target containing the old name is legal.'
+      - 'The toolchain works end to end: $WORK_DIR/op/build/init-st.log is non-empty, contains both [ST] PASS and RESULT: PASS, and the run exited 0.'
+      - 'The package was produced and its lifecycle works: a .run exists under $WORK_DIR/op/build/output/, and $WORK_DIR/env/dsl-package-init.json records install and uninstall exit codes both 0.'
+      - test -s $WORK_DIR/env/dsl-package-init.json exits 0 and records the template, the operator name, the stem, interpreter and opkit version; test -s $WORK_DIR/env/placeholder-op_dsl.py exits 0.
+    out_of_scope:
+      - Do not write the real operator kernel, design documents, spec, or test suites here; the template's compute logic stays as a placeholder.
+      - 'Do not author, copy or hand-edit any host-layer source: the ACLNN host layer comes from opkit.build only.'
+      - Do not modify the template skill, do not install opkit from a public index, and do not enable opkit's native mode.
+      - Do not create or modify any file outside $WORK_DIR/op/ and the two $WORK_DIR/env/ files named above.
+  - id: init-design-dir
+    <<: *retry_then_exit
+    title: "Initialize the design document directory structure"
+    goal: ["Create design/ and design/branches/ plus design/INDEX.md listing all common and DSL design documents."]
+    approach:
+      - "OP_NAME=$(python3 -c \"import yaml; print(yaml.safe_load(open('$WORK_DIR/spec/spec.yaml'))['op']['name'])\")"
+      - mkdir -p $WORK_DIR/design/branches
+      - "Use design-template/templates/design/INDEX.md.templ for navigation. Substitute the OpKit design set for the native C++ files: Overview.md, Interface.md, InferShapeDtype.md, Validation.md, DESIGN.md, ACLNN-CONTRACT.md, API.md, BranchRoute.md, BranchCatalog.md and WhiteboxPlan.md. Use the actual operator name. BranchCatalog.md owns the per-branch links."
+    acceptance:
+      - $WORK_DIR/design/ and $WORK_DIR/design/branches/ exist and are directories.
+      - "$WORK_DIR/design/INDEX.md exists and is non-empty."
+      - 'No placeholder residue: ! grep -qF ''{OP}'' $WORK_DIR/design/INDEX.md.'
+      - "INDEX.md links each of those ten files exactly once, including API.md. OpKit generates Host metadata, so do not invent HostTiling.md, TilingKey.md or TilingData.md."
+    out_of_scope:
+      - Do not create any design document other than INDEX.md; the remaining design files are produced by later tasks.
+      - Do not create or modify any file outside $WORK_DIR/design/.
+    depends_on: [validate-precision]
+  - id: write-design-overview
+    <<: *retry_then_exit
+    title: Write the design document Overview.md
+    goal: ["Produce $WORK_DIR/design/Overview.md for the operator in $WORK_DIR/spec/spec.yaml: operator function, natural-language definition, LaTeX math formula, and special-value / numerical-stability semantics, all traceable to $WORK_DIR/requirements/REQUIREMENTS.md and $WORK_DIR/spec/spec.yaml."]
+    approach:
+      - "Load the ops-design-paradigms skill first (mandatory)."
+      - "Render the design-template skill's templates/design/Overview.md.templ to $WORK_DIR/design/Overview.md (this template carries no {OP} placeholder; do not introduce one)."
+      - "Read $WORK_DIR/requirements/REQUIREMENTS.md and $WORK_DIR/spec/spec.yaml, then fill the four sections from them: ## 算子功能 (one sentence), ## 算子定义(自然语言) (exact computation semantics: input relationships and attr effect), ## 数学公式(LaTeX) (a strict LaTeX formula — the single semantic source for every branch kernel and golden), ## 特殊值与数值稳定性 (NaN/+Inf/-Inf/0/negative behaviour aligned with golden; overflow/underflow/divide-by-zero and saturation/clamp; the precision-sensitive step and whether high-precision accumulation is required)."
+      - "Replace every `>` lead-in line with actual design content; keep the four section headings; do not touch any other design file."
+    acceptance:
+      - "$WORK_DIR/design/Overview.md exists and is non-empty: test -s $WORK_DIR/design/Overview.md."
+      - "No placeholder residue: ! grep -qF '{OP}' $WORK_DIR/design/Overview.md."
+      - "All four section headings remain: grep -qF '## 算子功能' $WORK_DIR/design/Overview.md && grep -qF '## 算子定义(自然语言)' $WORK_DIR/design/Overview.md && grep -qF '## 数学公式(LaTeX)' $WORK_DIR/design/Overview.md && grep -qF '## 特殊值与数值稳定性' $WORK_DIR/design/Overview.md."
+      - "Every `>` lead-in has been replaced with real content: ! grep -qE '^>' $WORK_DIR/design/Overview.md; the ## 数学公式(LaTeX) section contains a LaTeX formula, and the content is traceable to $WORK_DIR/requirements/REQUIREMENTS.md / $WORK_DIR/spec/spec.yaml."
+      - "No unexpected file under $WORK_DIR/design/: ! find $WORK_DIR/design -maxdepth 1 -type f | grep -vE '/(INDEX|Overview|Interface|InferShapeDtype|Validation|DESIGN|ACLNN-CONTRACT|API|BranchRoute|BranchCatalog|WhiteboxPlan)[.]md$' | grep -q ."
+    out_of_scope:
+      - "Write only $WORK_DIR/design/Overview.md; do not create or modify any other file."
+      - "Do not write kernel code, modify the engineering project, or run builds."
+    depends_on: [init-design-dir]
+  - id: write-design-interface
+    <<: *retry_then_exit
+    title: Write the design document Interface.md
+    goal: ["Produce $WORK_DIR/design/Interface.md for the operator in $WORK_DIR/spec/spec.yaml: the operator prototype (ATen IR + Inputs/Outputs/Attrs), the supported dtype combination table, data format support, and constraints/limitations, all traceable to $WORK_DIR/requirements/REQUIREMENTS.md and $WORK_DIR/spec/spec.yaml."]
+    approach:
+      - "Load the ops-design-paradigms skill first (mandatory)."
+      - "Render the design-template skill's templates/design/Interface.md.templ to $WORK_DIR/design/Interface.md (this template carries no {OP} placeholder; do not introduce one)."
+      - "Read $WORK_DIR/requirements/REQUIREMENTS.md and $WORK_DIR/spec/spec.yaml, then fill the sections from them: ## 算子原型 (ATen IR, any public interface specified in REQUIREMENTS.md, and separate internal Inputs/Outputs/Attrs with name, semantics, shape contract, optionality and defaults), ## 算子规格(受支持 dtype 组合) (a table laid out by Inputs/Outputs, one row per supported combination), ## 数据 Format 支持, ## 约束与限制 (shape range / rank cap / per-axis length cap, dtype / format / attr-value constraints, alignment, broadcast rules, explicitly unsupported scenarios). Use an OpKit input/output binding table instead of the template OpDef code fragment. Distinguish public ACLNN parameters from private launch arguments. Do not write C++ OpDef."
+      - "Fill the ## 算子规格(受支持 dtype 组合) table row by row from spec.yaml: its rows/content must match spec.yaml exactly (no placeholder rows, no `<...>` residue in that table)."
+      - "Replace every `>` lead-in line with actual design content; keep the section headings; do not touch any other design file."
+    acceptance:
+      - "$WORK_DIR/design/Interface.md exists and is non-empty: test -s $WORK_DIR/design/Interface.md."
+      - "No operator-name placeholder residue: ! grep -qF '{OP}' $WORK_DIR/design/Interface.md."
+      - "No `<...>` placeholder residue in the OpKit binding / dtype table: ! grep -qE '<(Op|op|in[0-9]*|out[0-9]*|optional_in|attr|req_attr|bool_attr|default|soc)>' $WORK_DIR/design/Interface.md."
+      - "Every `>` lead-in has been replaced with real content: ! grep -qE '^>' $WORK_DIR/design/Interface.md."
+      - "The ## 算子规格(受支持 dtype 组合) table has no placeholder rows and its rows/content match $WORK_DIR/spec/spec.yaml's supported combinations exactly."
+      - "If $WORK_DIR/requirements/REQUIREMENTS.md specifies a public interface, Interface.md preserves its symbol names, parameter count/order/types and caller-visible semantics. Internal OpKit inputs/attributes and fixed bindings are identified separately; reject contradictory prose that treats a renamed or expanded API as the requested interface. Where no public signature was specified, document the chosen default without inventing a customer requirement."
+      - "No unexpected file under $WORK_DIR/design/: ! find $WORK_DIR/design -maxdepth 1 -type f | grep -vE '/(INDEX|Overview|Interface|InferShapeDtype|Validation|DESIGN|ACLNN-CONTRACT|API|BranchRoute|BranchCatalog|WhiteboxPlan)[.]md$' | grep -q ."
+      - "Check the complete legal domain against REQUIREMENTS.md §8.2.1. Every fixed size, dtype restriction and excluded scenario needs a source. User examples alone cannot define a restriction."
+    out_of_scope:
+      - "Write only $WORK_DIR/design/Interface.md; do not create or modify any other file."
+      - "Do not write kernel code, modify the engineering project, or run builds."
+    depends_on: [init-design-dir]
+  - id: write-design-infershape-dtype
+    <<: *retry_then_exit
+    title: Write the design document InferShapeDtype.md
+    goal: ["Produce $WORK_DIR/design/InferShapeDtype.md for the operator in $WORK_DIR/spec/spec.yaml: the InferShape and InferDataType derivation rules (how outputs are derived from inputs), traceable to $WORK_DIR/requirements/REQUIREMENTS.md and $WORK_DIR/spec/spec.yaml."]
+    approach:
+      - "Load the ops-design-paradigms skill first (mandatory)."
+      - "Render the design-template skill's templates/design/InferShapeDtype.md.templ to $WORK_DIR/design/InferShapeDtype.md (this template carries no {OP} placeholder; do not introduce one)."
+      - "Read $WORK_DIR/requirements/REQUIREMENTS.md and $WORK_DIR/spec/spec.yaml, then fill the two sections: ## InferShape (per-output shape derivation; broadcast alignment rule and per-dim output size; DynamicShape value/attr-driven derivation logic when applicable; empty/scalar/rank-mismatch edge cases) and ## InferDataType (per-output dtype source and any dtype promotion; the consistency check point against Interface.md's 算子规格 table)."
+      - "Replace every `>` lead-in line with actual derivation rules consistent with $WORK_DIR/spec/spec.yaml's supported_combinations; keep the section headings; do not touch any other design file."
+    acceptance:
+      - "$WORK_DIR/design/InferShapeDtype.md exists and is non-empty: test -s $WORK_DIR/design/InferShapeDtype.md."
+      - "No operator-name placeholder residue: ! grep -qF '{OP}' $WORK_DIR/design/InferShapeDtype.md."
+      - "Every `>` lead-in has been replaced with actual derivation rules: ! grep -qE '^>' $WORK_DIR/design/InferShapeDtype.md; the rules are consistent with $WORK_DIR/spec/spec.yaml's supported_combinations."
+      - "No unexpected file under $WORK_DIR/design/: ! find $WORK_DIR/design -maxdepth 1 -type f | grep -vE '/(INDEX|Overview|Interface|InferShapeDtype|Validation|DESIGN|ACLNN-CONTRACT|API|BranchRoute|BranchCatalog|WhiteboxPlan)[.]md$' | grep -q ."
+    out_of_scope:
+      - "Write only $WORK_DIR/design/InferShapeDtype.md; do not create or modify any other file."
+      - "Do not write kernel code, modify the engineering project, or run builds."
+    depends_on: [init-design-dir]
+  - id: write-design-validation
+    <<: *retry_then_exit
+    title: Write the design document Validation.md
+    goal: ["Produce $WORK_DIR/design/Validation.md: the operator-wide end-to-end verification criteria (Golden reference, test-case matrix, per-dtype precision tolerances, performance targets), traceable to $WORK_DIR/requirements/REQUIREMENTS.md and $WORK_DIR/spec/spec.yaml.", *precision]
+    approach:
+      - "Load the ops-design-paradigms skill first (mandatory)."
+      - "Render the design-template skill's templates/design/Validation.md.templ to $WORK_DIR/design/Validation.md (this template carries no {OP} placeholder; do not introduce one)."
+      - "Read $WORK_DIR/requirements/REQUIREMENTS.md and $WORK_DIR/spec/spec.yaml, then fill: ## 参考实现 (Golden) (a PyTorch / CPU reference or formula anchored to Overview.md's math formula, independent of the kernel under test — no self-verification), ## 端到端测试用例矩阵 (shape × dtype × format matrix covering every supported dtype combination, every branch, special values, max shape, non-aligned, broadcast if supported), and ## 精度验收标准 (per-dtype design limits, mixed and cross_check behavior, independent properties and special values)."
+      - "Carry the representative key shapes and target source from REQUIREMENTS.md §7.4 into ## 性能目标. Distinguish these points from legal shape ranges. Do not invent performance numbers. Record requested targets for reference only. Do not install or run performance optimization in this workflow. Map applicable equivalence classes to verification criteria, leaving branch IDs to BranchRoute.md."
+      - "Replace every `>` lead-in line with actual content; keep the section headings; do not touch any other design file."
+    acceptance:
+      - "$WORK_DIR/design/Validation.md exists and is non-empty: test -s $WORK_DIR/design/Validation.md."
+      - "No operator-name placeholder residue: ! grep -qF '{OP}' $WORK_DIR/design/Validation.md."
+      - "Every `>` lead-in has been replaced with real content: ! grep -qE '^>' $WORK_DIR/design/Validation.md; the 参考实现 (Golden) is explicitly independent of the kernel under test, and 精度验收标准 lists design bounds per dtype and distinguishes them from TTK adjudication."
+      - "The shape × dtype × format matrix covers all supported combinations, applicable boundary behavior and key shapes. Every precision limit and target is traceable to REQUIREMENTS.md and spec.yaml."
+      - "No unexpected file under $WORK_DIR/design/: ! find $WORK_DIR/design -maxdepth 1 -type f | grep -vE '/(INDEX|Overview|Interface|InferShapeDtype|Validation|DESIGN|ACLNN-CONTRACT|API|BranchRoute|BranchCatalog|WhiteboxPlan)[.]md$' | grep -q ."
+    out_of_scope:
+      - "Write only $WORK_DIR/design/Validation.md; do not create or modify any other file."
+      - "Do not write kernel code, modify the engineering project, or run builds."
+    depends_on: [init-design-dir]
+  - id: write-design-dsl-overview
+    <<: *retry_then_exit
+    title: Write the DSL design document DESIGN.md
+    depends_on: [write-design-overview, write-design-interface, write-design-infershape-dtype, write-design-validation]
+    goal:
+      - >-
+        Produce $WORK_DIR/design/DESIGN.md from spec/spec.yaml. In 算法与数据流 compare execution
+        units before tiling or selecting SIMD/SIMT for vector stages. Use
+        $SKILLS/cannbot-dsl-op-design/references/stage-cost-model.md for cost estimates.
+      - &unit_selection >-
+        Apply $SKILLS/ops-registry-invoke/references/dsl-execution-units.md to select
+        execution units and dispatch conditions, even without a performance target.
+        Derive priorities from the comparison for each input range, independent of enumeration order.
+      - >-
+        For matrix contractions, including reusable dot products, assess Cube per stage.
+        For adjacent vector work consult $SKILLS/cannbot-dsl-best-practice/references/patterns/cv-fusion.md.
+        Check each handoff against the required intermediate precision, layout and state order.
+      - &basis 'Use BASIS="$SKILLS/ops-registry-invoke/scripts/dsl_basis.py". Only the assigned writer may record evidence.'
+      - &api_review >-
+        Follow $SKILLS/ops-registry-invoke/references/dsl-api-review.md. Preserve separate REF
+        IDs for competing mechanisms. Leave decision-critical unknowns open until write-design-api.
+      - &fa_design >-
+        When the formula combines attention scores, row normalization and weighted value aggregation,
+        follow $SKILLS/ops-design-paradigms/references/paradigms/fused_composite/fa/patterns.md
+        S1–S7. Check both contractions, stage costs, memory pools and synchronization.
+    approach:
+      - 'Add 实现参考依据表 using the table format in "$PY" "$BASIS" --help. Follow cannbot-dsl-op-design for API evidence and ops-design-paradigms for algorithm selection. Select modules from the actual algorithm, category and union of paradigms, including fusion boundaries. Cite real files and anchors. Record applicable conditions, API status and testable probes. Explain inapplicable dimensions outside the table. Use predicates before branch keys exist.'
+      - >-
+        Load cannbot-dsl-op-design and cannbot-dsl-best-practice.
+        Record the proposed units and applicable inputs in the corresponding REF rows.
+        For each UNVERIFIED capability specify a distinguishing input, a control and how
+        the observed result would change the choice.
+      - "Read spec/spec.yaml and requirements/REQUIREMENTS.md. Consume the reviewed design/{Overview,Interface,InferShapeDtype,Validation}.md. Stop on disagreement. Keep DESIGN.md focused on DSL algorithms, resource feasibility and dispatch. Distinguish the compilation target from the tested device."
+      - 'Use runtime dimensions and bounded tiles for variable shapes. Size tiles from the resource budget. Stream axes larger than on-chip capacity or dispatch them to a general path. Check index arithmetic, tails and the largest legal inputs. Explain each static dimension or maximum from the contract or a verified platform limit. Do not mistake a per-axis limit for a limit on the product of dimensions. Check intermediate views as well as external tensors.'
+      - 'Budget each used memory pool (UB, L1, L0A/B/C as applicable). Include live accumulators, temporary views needing storage, alignment and handoff buffers. State whether the budget is an estimate. Recheck the total against the implementation during review.'
+      - 'Write the fixed sections: 算法与数据流, SIMT/SIMD 选择, UB 预算, 同步与搬运策略, dtype/shape 约束 — each with an 依据 (basis) entry citing a best-practice section, a skill reference, or a sample file path.'
+      - 'Apply DSL-E06 before freezing design. Never copy a fixed device core count or environment default from a sample. For pure vector launch use block_num = get_platform_info().vector_core_num in @opkit.aclnn (optional min with a justified named cap). Pass block_num as the final private @host launch scalar with dtypes.int64 in cbd.compile, or perform the query directly inside @host if supported by the compiler. Use get_block_num() in the kernel. Do not expose this scalar in the ACLNN API. Fail on unavailable capacity, never fall back to a literal.'
+      - 'Document the launch block count and feasibility of the requested inputs, output allocation, layout, dtype combinations, attributes, bounds, shape relations and specializations under OpKit. Fail with a specific unsupported requirement if the requested interface cannot be expressed; do not silently narrow it.'
+      - 'State the OpKit module shape the design assumes: one @opkit.aclnn("<Op>") entry plus one @aot.export("<Op>") of the same name, a stateless owner class with @cbd.host methods, build_program() with TensorSpec/Dim, no torch_npu import inside the module, and runtime dispatch for shape/algorithm variants. Use distinct host symbols for verified compile specializations where required.'
+    acceptance:
+      - 'Run "$PY" "$BASIS" design --work-dir "$WORK_DIR" --skills "$SKILLS". Require exit 0. Read each cited passage. Verify the actual API, version and restrictions, distinguish documents and examples from unverified hypotheses, and reject missing mechanisms or unsupported claims.'
+      - test -s $WORK_DIR/design/DESIGN.md exits 0.
+      - 'The fixed sections are present: grep -qF ''算法与数据流'', grep -qF ''SIMT/SIMD 选择'', grep -qF ''UB 预算'', grep -qF ''同步与搬运策略'' and grep -qF ''dtype/shape 约束'' all succeed on $WORK_DIR/design/DESIGN.md.'
+      - 'Every section carries a basis: each of the sections above contains at least one 依据 entry citing a best-practice section, a skill reference or a *_dsl_example path (verifier checks section by section).'
+      - >-
+        Trace each contraction back to the untiled spec. Require a shape-specific constraint
+        or cost comparison for a Vector-only contraction. Check reuse, padding, transfers
+        and synchronization across representative sizes. A row-wise loop, available UB or
+        skipped tuning alone cannot justify the choice. Respect serial state dependencies.
+        For stages without vector work allow SIMT/SIMD 选择 to explain why it is inapplicable.
+      - The dtype/shape constraints match $WORK_DIR/spec/spec.yaml (supported dtype combinations and shape rules); no dtype or shape is claimed that the spec does not carry.
+      - 'Trace small, typical and large legal inputs through the design. Reject any gap caused by alignment, a flattened intermediate, the on-chip buffer size or a specialization guard. If a platform limit genuinely blocks mandatory coverage, report it before implementation.'
+      - 'For long floating-point reductions, require evidence that accumulation meets the stated error bounds at large extents. Check a dominant term followed by many individually sub-ULP contributions and the reversed order against an independent high precision reference. Deterministic order alone does not establish accuracy. Reject an unbounded serial accumulation error; require a numerically adequate order or compensation within the contract.'
+      - 'No placeholder residue: ! grep -qF ''{OP}'' $WORK_DIR/design/DESIGN.md.'
+      - 'Trace the launch expression back to runtime platform capacity and kernel stride to get_block_num() (DSL-E06). A fixed number alone is not acceptable.'
+      - The design states the single-entry OpKit module shape and the OpKit runtime budget it relies on (rank <= 8, per-axis extent <= 1Mi).
+    out_of_scope:
+      - Write only $WORK_DIR/design/DESIGN.md; do not create or modify any other file.
+      - Do not write kernel code, modify the operator package, or run builds.
+  - id: write-design-aclnn-contract
+    <<: *retry_then_exit
+    title: Write the ACLNN contract document ACLNN-CONTRACT.md
+    depends_on: [write-design-dsl-overview]
+    goal:
+      - 'Produce $WORK_DIR/design/ACLNN-CONTRACT.md: the host-side contract for API review — slot order, rank, dtype and attributes, the two-stage aclnn signature, the error codes, and the workspace expectation.'
+      - 'Match the proposed paths to DESIGN.md. Flag unresolved API choices for write-design-api.'
+    approach:
+      - Load the cannbot-dsl-op-design skill and derive the contract from $WORK_DIR/spec/spec.yaml (tensor order, dtypes, attributes, shape rules) and $WORK_DIR/design/DESIGN.md.
+      - 'Use the operator name and stem recorded in env/dsl-package-init.json if ready. Require a single consistent mapping from the requested PascalCase API to its snake_case spec name. Use generated headers and OpKit examples for naming conventions; the placeholder may have a different arity.'
+      - 'Write the fixed sections: 参数槽位顺序, aclnn 签名, 错误码, workspace 期望, host 参数顺序.'
+      - "Bind the public interface and output rules from design/Interface.md and design/InferShapeDtype.md to OpKit. Reference those tables directly. Specify the actual runtime guards and private parameters."
+      - 'Give the aclnn signature explicitly: aclnn<Op>GetWorkspaceSize and aclnn<Op>, with the parameter list in call order and the workspace/handle arguments.'
+      - 'Write exactly one unindented host-params: name1, name2, ... line listing the ordered argument variables of Owner().method(...) in the ACLNN entry, including allocated outputs and excluding only the method receiver. Keep an input tensor named self when it is an explicit argument. For x.flatten() record x. Keep that order across all direct @host calls, including dtype specializations. Separately state the public input and output names and the generated two-phase signatures.'
+      - 'Include any internal block_num scalar at the end of host-params. It is computed from the platform at runtime and must not appear in the public ACLNN signature.'
+      - 'When empty tensors are legal, distinguish default ACLNN strides from framework strides. Trace aclCreateTensor with nullptr strides and the actual TTK adapter. A zero inner extent can give different outer strides. Specify supported input and output descriptors, offset constraints and no-launch semantics.'
+      - 'Trace the input storage offset from aclCreateTensor through private views to the device binding. For an as_strided view of a logical input, preserve its offset. On OpKit 0.8.5 omitting storage_offset inherits it, while an explicit zero rebases to the start of storage. Check the installed frontend and runtime. Record separate rules for newly allocated outputs.'
+      - 'For compact ND outputs specify the allowed strides from each logical output shape and require zero storage offset. For aclCreateTensor defaults use the product of trailing extents, including zeros. List any additional supported conventions and how to validate them. A matching input stride is insufficient evidence of a legal layout, especially for empty or singleton axes.'
+      - 'Separate the public output descriptor from any private TensorSpec view. A zero inner extent can fail a private reshape even when the caller descriptor is correct. For zero-element results, consider a fixed-rank internal view with one leading zero and trailing ones if compatible with the operator. Preserve the actual public shape and prove that the empty path skips data access when required by the contract.'
+      - 'List the compiled TensorSpec and host symbol for each specialization. A single implementation branch can use several dtype or rank specializations. Conversely, one compiled symbol may handle several runtime paths. Record how each path selects its specialization.'
+      - 'Record the OpKit runtime budget the contract must respect: rank <= 8 and per-axis extent <= 1Mi (opkit::limits::kAxis); when the entry flattens its inputs the flattened length must stay within that budget.'
+      - 'State the entry rules: exactly one @opkit.aclnn("<Op>") plus one @aot.export("<Op>") of the same name, an ACLNN symbol prefix that does not collide with existing operators, and a distinct @host symbol name per compile specialization (opkit 0.8.3 rejects several specializations reusing one @host symbol name).'
+    acceptance:
+      - test -s $WORK_DIR/design/ACLNN-CONTRACT.md exits 0.
+      - 'The fixed sections are present: grep -qF ''参数槽位顺序'', grep -qF ''aclnn 签名'', grep -qF ''错误码'', grep -qF ''workspace 期望'' and grep -qF ''host 参数顺序'' all succeed on $WORK_DIR/design/ACLNN-CONTRACT.md.'
+      - 'The signature names match the operator: the file contains aclnn<Op>GetWorkspaceSize and aclnn<Op> for the operator in $WORK_DIR/spec/spec.yaml.'
+      - 'The caller-visible signature, optionality, defaults, supported combinations and per-output inference agree with REQUIREMENTS.md §8.2.1 and spec.yaml in both directions. No sample-only constraints or extra public tiling arguments.'
+      - 'grep -qE ''^host-params: '' $WORK_DIR/design/ACLNN-CONTRACT.md exits 0, the line lists the host parameter names in call order, and the verifier checks that this list matches the tensor and attribute order of $WORK_DIR/spec/spec.yaml.'
+      - Each compile specialization has a distinct host symbol. Every proposed path maps to a specialization with explicit assumptions.
+      - 'No placeholder residue: ! grep -qF ''{OP}'' $WORK_DIR/design/ACLNN-CONTRACT.md.'
+      - The contract records the OpKit budget (rank <= 8, per-axis extent <= 1Mi) and the entry rules (single @opkit.aclnn("<Op>") plus single @aot.export("<Op>"), non-colliding ACLNN symbol prefix, distinct @host symbol per specialization).
+    out_of_scope:
+      - Write only $WORK_DIR/design/ACLNN-CONTRACT.md; do not create or modify any other file.
+      - Do not implement the host layer, write kernel code, or run builds.
+  - id: write-design-api
+    <<: *retry_then_exit
+    title: Verify DSL APIs and resolve execution units before branch registration
+    depends_on: [write-design-aclnn-contract]
+    goal:
+      - Write design/API.md. Resolve the API and resource constraints of every REF before freezing dispatch.
+      - *basis
+      - *api_review
+      - *unit_selection
+      - *fa_design
+    approach:
+      - >-
+        Check each proposed operation against the actual DSL and OpKit versions, platform and
+        contract. Use installed sources and applicable documented constraints first.
+        Only when missing evidence can change a path, run the isolated probe described in
+        the review guide. A warning that an operation may fail is inconclusive.
+        Report a blocker if testing is prohibited or unavailable.
+      - >-
+        Reconcile DESIGN.md and ACLNN-CONTRACT.md in this task when evidence changes a decision.
+        Recompute impacted budgets, dispatch predicates and private slots. Keep the public
+        contract and rejected candidates intact. Recheck both documents before submitting.
+    acceptance:
+      - &api_check 'Run "$PY" "$BASIS" api --work-dir "$WORK_DIR" --skills "$SKILLS". Require exit 0. Only returned USE references can enter branches.'
+      - >-
+        Independently check supporting passages, recompute representative estimates from
+        the actual dimensions and compare to both design documents. Reject unresolved choices,
+        substituted execution units, and any change that narrows the legal input domain.
+        For probes inspect the exact executed source, control, raw results and device evidence.
+        A syntax check or a generic API example cannot settle a device behavior question.
+    out_of_scope:
+      - Write only design/API.md, design/probes/ and necessary corrections to design/DESIGN.md and design/ACLNN-CONTRACT.md.
+      - Do not change the spec, requirements, skills, operator, test suites or tolerances. No full builds or performance tuning.
+  - id: write-design-branch-catalog
+    <<: *retry_then_exit
+    title: Write the branch catalog BranchCatalog.md (single source of whitebox branches)
+    depends_on: [write-design-api]
+    goal:
+      - "Produce design/BranchRoute.md and design/BranchCatalog.md. BranchRoute.md owns the legal-domain partition. BranchCatalog.md lists each real DSL path once for the subgraph generator."
+      - *basis
+      - &branch_basis "Apply design/API.md. Match each branch to the applicable USE references, including the shared (*) ones. Keep EXCLUDE references out of branch IDs, case mappings and pass records."
+      - *unit_selection
+    approach:
+      - 'Register the actual implementation paths in design/BranchCatalog.md. Use unique keys of letters, digits, underscore or dash starting with a letter or digit. Group ordinary shape variations handled by the same algorithm; distinct dispatch paths need separate planned cases.'
+      - 'Partition by algorithm, execution units, data movement, layout and launch decisions. Group mechanical dtype or rank specializations with the same resource handling. Use the reviewed selection conditions in DESIGN.md and API.md, independent of candidate enumeration order. Retain test IDs for every supported dtype, dispatch path and both sides of each boundary.'
+      - 'One Markdown row per branch. Put the key in the first cell. Include 分支条件, 覆盖的 shape/dtype 类, applicable USE IDs (list every REF explicitly, including shared IDs), 对应白盒用例集, 设计文件 $WORK_DIR/design/branches/DESIGN-BRANCH-<key>.md and 原型目录 $WORK_DIR/branches/<key>/.'
+      - 'Write exactly one unindented line branch-keys: B1, B2 (replace with actual keys in registration order, no formatting or punctuation). Keep these IDs stable.'
+      - 'No empty branch: a branch with no distinguishing condition or no covered shape class must be merged away, not registered.'
+      - "Render design-template/templates/design/BranchRoute.md.templ to design/BranchRoute.md, using DSL branch keys for tiling keys and the actual Interface.md dtype rows. Give testable predicates, priority, invalid cases, and a matrix covering dtype, rank/shape, alignment, broadcast and applicable modes. A fast path must leave all remaining legal inputs routable. Keep one public ACLNN entry and distinct host symbols per compile specialization."
+    acceptance:
+      - *api_check
+      - 'Run "$PY" "$BASIS" catalog --work-dir "$WORK_DIR" --skills "$SKILLS". Require exit 0. Every REF ID in a branch row must apply to that branch.'
+      - 'Check DESIGN.md applicability predicates against every registered path. Require a feasible check for each applicable USE reference, including a control for each no-launch path.'
+      - test -s $WORK_DIR/design/BranchCatalog.md exits 0.
+      - "BranchRoute.md is nonempty. Its key set equals BranchCatalog.md exactly. Check the ordered predicates against Interface.md, InferShapeDtype.md and spec.yaml, including scalar, empty and extreme shapes when legal."
+      - 'grep -qE ''^branch-keys: '' $WORK_DIR/design/BranchCatalog.md exits 0, the line is non-empty, and every key in it appears exactly once in the catalog table.'
+      - Every table row carries a branch key, an entry condition, a covered shape/dtype class, a whitebox case-set reference, the design file path $WORK_DIR/design/branches/DESIGN-BRANCH-<key>.md and the prototype directory $WORK_DIR/branches/<key>/ (verifier checks row by row).
+      - 'No empty branch: no row leaves its condition, coverage or case-set cell blank, and no placeholder residue remains: ! grep -qF ''{OP}'' $WORK_DIR/design/BranchCatalog.md.'
+      - No registered branch requires a second ACLNN entry or a duplicated @host symbol name.
+      - 'The predicates cover the entire legal domain. Each legal class reaches exactly one implementation after priority ordering, including inputs outside fast paths. Check both sides of every dispatch boundary. Invalid inputs match none. Every supported combination and branch is represented.'
+    out_of_scope:
+      - "Write only design/BranchRoute.md and design/BranchCatalog.md. Do not write the branch design files or prototypes."
+      - Do not invent branches at runtime anywhere else in this workflow; this catalog is the only source.
+  - id: write-design-whitebox-plan
+    <<: *retry_then_exit
+    title: Write the whitebox plan WhiteboxPlan.md
+    depends_on: [write-design-branch-catalog]
+    goal:
+      - >-
+        Produce $WORK_DIR/design/WhiteboxPlan.md incrementally. Save a short outline
+        before enumerating all cases. Append each branch in a separate write, including
+        typical, boundary, tail-block and non-aligned cases with IDs under
+        $WORK_DIR/branches/<key>/whitebox/. Only the complete plan can pass.
+      - *branch_basis
+      - *precision
+      - *basis
+      - 'Give each numerical property its own case IDs, axes, reference and bound. For translation invariance verify shifts preserve stored differences, including large shifts aligned to the shifted dtype spacing. Keep aggregate bounds separate from pointwise limits.'
+    approach:
+      - 'Run "$PY" "$BASIS" catalog --work-dir "$WORK_DIR" --skills "$SKILLS" for the ordered keys and applicable REF IDs. On retry read existing sections and resume at the first missing or invalid one.'
+      - >-
+        Generate the case-ids and basis-cases JSON lines from the saved case rows with
+        inline Python. Map each USE reference to its own branch-local cases,
+        e.g. basis-cases: {"main":{"REF-01":["m1"]}}. AOT-only cases identify input classes,
+        not proof of publication. Report counts and gaps without echoing the plan.
+      - Load the cannbot-dsl-unit-planner skill (mandatory) for the unit split and the cannbot-dsl-test-generator skill for the case and golden shape; follow them as the authority for case design.
+      - Read the branch-keys block of $WORK_DIR/design/BranchCatalog.md and cover every key; per branch list at least one typical case and at least one boundary, tail-block or non-aligned case.
+      - "Use design/Validation.md and design/BranchRoute.md. Map each routing class to executable IDs. Exercise both sides of every branch and tile boundary, non-aligned tails, and each applicable mode. A fixed shape needs contract evidence."
+      - 'Map each numerical property to a case and threshold. For reductions or invariance verify representability on stored inputs.'
+      - 'Write one unindented case-ids: {"B1":["id1","id2"],"B2":["id3"]} line with real keys in catalog order and all globally unique IDs. Put representative dtype, dispatch, boundary and tail cases first. Order the CSV identically. After bringup, use no prefix for up to 20 cases, a cumulative 20% for 21 to 100, and 20% then 50% above 100. Always finish with 100%.'
+      - Give every case a unique ID and name the file it will live in under $WORK_DIR/branches/<key>/whitebox/ (cases CSV plus golden).
+      - 'State the golden source per branch: a numpy or torch reference derived from the spec formula, independent of the kernel under test — never self-verification.'
+    acceptance:
+      - 'Run "$PY" "$BASIS" plan --work-dir "$WORK_DIR" --skills "$SKILLS". Require exit 0. Verify the REF set per branch against actual predicates and planned cases. Check each mapped case targets the selected unit. Reject exclusion guards substituted for capability probes.'
+      - test -s $WORK_DIR/design/WhiteboxPlan.md exits 0.
+      - Every branch key from the branch-keys line of $WORK_DIR/design/BranchCatalog.md appears in the plan with at least one typical case and at least one boundary, tail-block or non-aligned case.
+      - "Check the coverage matrix against Validation.md, BranchRoute.md and ACLNN-CONTRACT.md. No legal class, dtype tuple or branch transition may be omitted solely because the template lacks it."
+      - 'Each numerical property has a case ID and a device-output check independent of the pointwise comparator. Include paired cases for requested invariance properties.'
+      - 'For applicable reductions, require IDs for both orders of a rounding-sensitive long-axis input and numerical evidence that the reference distinguishes a lost contribution. Do not change tolerances.'
+      - 'Check case-ids with dsl_subgraph.read_plan and branch_keys using the active scripts directory. Verify exact agreement with the plan and representative prefix ordering.'
+      - Every case carries a unique ID and a target path under $WORK_DIR/branches/<key>/whitebox/; the verifier checks that no ID is duplicated and every path stays inside its own branch directory.
+      - The golden source is stated as numpy or torch derived from the spec formula and independent of the kernel under test.
+    out_of_scope:
+      - Write only $WORK_DIR/design/WhiteboxPlan.md; do not create or modify any other file, and do not generate the case CSVs or goldens yet.
+  - id: generate-design-subgraph
+    <<: *retry_then_exit
+    title: Generate the branch design subgraph design-sub-graph.yaml
+    depends_on: [write-design-branch-catalog, write-design-whitebox-plan, write-design-aclnn-contract]
+    goal: ['Read the branch-keys line of $WORK_DIR/design/BranchCatalog.md and produce $WORK_DIR/.workflow/design-sub-graph.yaml: one branch-design task per branch key writing $WORK_DIR/design/branches/DESIGN-BRANCH-<key>.md, each node satisfying the subgraph contract and carrying depends_on: [] (branches are independent).']
+    approach:
+      - 'Read design/BranchCatalog.md, design/WhiteboxPlan.md and design/ACLNN-CONTRACT.md. Run "$PY" "$SKILLS/ops-registry-invoke/scripts/dsl_subgraph.py" design --work-dir "$WORK_DIR" to expand one independent task per registered branch. The generator writes the subgraph; do not hand-edit or execute it.'
+      - 'Check the generated task list against the branch catalog and the orchestrator schema.'
+    acceptance:
+      - 'Run "$PY" "$SKILLS/ops-registry-invoke/scripts/dsl_subgraph.py" design --work-dir "$WORK_DIR" --check and require exit 0. Use the exact generated graph. If it differs, regenerate using the same command without --check. Never manually rewrite tasks.'
+      - 'Load .workflow/design-sub-graph.yaml using workflow-orchestrator scripts/get_task.load_subgraph. Require no error and check the IDs against design/BranchCatalog.md.'
+      - 'One independent task per branch with depends_on: [] and one DESIGN-BRANCH-<key>.md output. Use general-executor/general-verifier.'
+    out_of_scope:
+      - Do not create or modify any file other than $WORK_DIR/.workflow/design-sub-graph.yaml.
+      - Do not execute the branch design tasks; do not write any branch design file.
+  - id: design-branches
+    task_type: subgraph
+    file: .workflow/design-sub-graph.yaml
+    depends_on: [generate-design-subgraph]
+  - id: gen-golden
+    <<: *retry_then_exit
+    title: Generate the TestSpec golden.py and its invariant self-check
+    goal:
+      - Produce an independent TTK TestSpec in golden.py and verify the numerical contract in golden_invariant_check.py.
+      - *precision
+      - *dsl_scripts
+      - &references >-
+        Apply the numerical self-check and reference independence rules in
+        $SKILLS/cannbot-dsl-test-generator/references/golden.md.
+        Compare the main reference and an independently computed reference at the specified working
+        precision on identical inputs. A final cast or a layout change alone does not establish
+        independence. Keep TTK mixed and cross_check as the ACLNN gates.
+    approach:
+      - "Read $WORK_DIR/spec/spec.yaml's reference_oracle and math_semantics; consult the TTK repository's `ttk-how-write-plugin` skill (under `$WORK_DIR/ops-test-kit`) for TestSpec conventions, plus $WORK_DIR/ops-test-kit/examples/plugin/."
+      - "Write $WORK_DIR/golden.py as an independent ACLNN TestSpec. Use the custom operator key aclnn<OpPascal>, exact C argument order, static golden returning a list and **kwargs, per the installed TTK plugin resolver. Keep the reference independent of op/, DSL, branch designs and tests. No GE alias is required."
+      - "Implementation path for golden.py — priority order (select the first option that is semantically equivalent to spec's math_semantics.formula, including optional input pairing and attr behavior): T1: a single equivalent PyTorch API exists — call that API directly to cover the corresponding part, promoting floating arithmetic operands to float64 (complex to complex128) only where this preserves the specified result. Never promote or normalize copied values, selected values, masks, integer data or indices. For Cast and quantization follow the specified rounding and saturation exactly; do not reimplement its internal logic using basic operators. T2: no single equivalent PyTorch API exists — implement the complete formula by composing PyTorch basic tensor operators. T3: neither of the above applies — use NumPy for the reference computation. Record the chosen path (T1/T2/T3) and the exact API(s) or operators used in golden.py's module docstring."
+      - "Caller-input isolation: golden must not modify caller-owned inputs. For in-place operators, clone the input inside golden and write back only to the clone; do not rely on float64 promotion (fp64 inputs and views share storage). Return outputs without mutating inputs."
+      - >-
+        Follow AscendC 950 gen-golden. Accumulate in float64 by default. When math_semantics specifies
+        an intermediate dtype, evaluate the affected operation in that dtype even for TTK-promoted
+        inputs. This includes partial reductions, recurrence updates, indexing, rounding and comparisons.
+        Use the same intermediate for dependent outputs. Retain a high-precision diagnostic control.
+        Never infer rounding points or reduction order from the kernel or a failed device case.
+      - 'Use "$PY" "$DSL_SCRIPTS/dsl_check_precision.py" --spec-only --repo "$WORK_DIR/ops-test-kit" --spec spec/spec.yaml as the TestSpec declaration guide. Match gen-golden in op-develop.yaml. For float16, bfloat16 and float32 declare standard cross_check and the chosen level even for movement. For other dtypes use quant for supported quantization, binary_equal for discrete or pure reorganization, mix_tolerance for arithmetic. CLI --compare mixed controls the first pass.'
+      - 'Bind third_party to the independent competitor API via the validated xpu-server for cross_check. Preserve exact attribute names and arguments. Use the checked-out TTK docs/tips/cross_check_guide.md. Omit compare and pre_compare. Do not change output data before native comparison.'
+      - "Write $WORK_DIR/golden_invariant_check.py: 3+ random legal input sets, run all spec math_semantics invariants, print PASS per invariant, exit 0 only if all pass. For in-place operators, snapshot inputs before golden and assert they remain bitwise unchanged, including an fp64 input and a storage-sharing view."
+      - 'Before freezing Golden run "$PY" "$DSL_SCRIPTS/dsl_check_precision.py" --golden-only --spec spec/spec.yaml --repo "$WORK_DIR/ops-test-kit" --operator <OpPascal> --plugin "$WORK_DIR/golden.py". Require exit 0.'
+      - 'For aggregate checks, replay the precision example from §8.2.4 through the actual Golden. Require the same check to accept the correctly rounded output and reject an intentionally perturbed copy. Report both observations. Never change the expected output of a conformance case.'
+      - 'Make golden_invariant_check.py call the actual TTK-resolved Golden on small CPU inputs for every legal dtype tuple, optional mode and branch of the output contract. Print the tuple, rule, actual shape and dtype per output. Compare against an independently computed example. Test the chosen criteria with passing and failing controls. Check separately mandated limits against the design. Do not use a published API or read op/.'
+    acceptance:
+      - 'Check TestSpec.third_party against the reference oracle and the provider preflight. Verify that --compare mixed overrides the floating declaration in phase one and --compare cross_check uses the frozen level on supported slots.'
+      - 'Independently run "$PY" "$DSL_SCRIPTS/dsl_check_precision.py" --golden-only --spec spec/spec.yaml --repo "$WORK_DIR/ops-test-kit" --operator <OpPascal> --plugin "$WORK_DIR/golden.py". Require exit 0, matching TestSpec declarations and no custom comparison hooks.'
+      - "The installed TTK resolves the correct public ACLNN api_name to the TestSpec in $WORK_DIR/golden.py. The function accepts the required parameters and produces the specified output count, shape and dtype for every supported combination."
+      - 'Require a callable Golden and executable CPU evidence for each supported tuple, including declared input/output storage types, count, shape, semantic properties and deliberate failure controls. Reject an import-only or tolerance-only pass. Repair the oracle here before case generation.'
+      - "Oracle independence: ! grep -qE 'from op|import op/' $WORK_DIR/golden.py (no kernel artifact reuse); golden math matches spec.yaml reference_oracle semantics."
+      - "Backend priority traceable: golden.py's module docstring names the implementation path taken (T1 single PyTorch API / T2 PyTorch basic-op composition / T3 NumPy) and the exact API(s) or operators used; for every skipped earlier path it states why."
+      - >-
+        Verify float64 accumulation unless math_semantics specifies the intermediate dtype.
+        For each sensitive operation, test both declared-dtype and float64-promoted inputs on a
+        distinguishing boundary and a finite control. Check every defined output, including NaN
+        locations and infinity signs. Confirm that a perturbed classification fails. Check third_party
+        uses the documented competitor arithmetic independently of the Golden.
+      - "Input isolation: golden treats caller inputs as read-only; in-place operators clone first, and golden_invariant_check.py proves inputs are bitwise unchanged (fp64/view probe)."
+      - "$WORK_DIR/golden_invariant_check.py exists and \"$PY\" \"$WORK_DIR/golden_invariant_check.py\" exits 0 with every invariant PASS — deleting or relaxing invariants to force green is forbidden."
+      - "Check three or more reproducible legal samples. Require a real check per specified invariant, including independent bounds. For no applicable invariants, check the declared output structure and independent reference values and state why. Missing tests, non-finite mismatches and altered caller inputs fail."
+      - 'Verify the aggregate check with both controls where applicable. For a long low-precision reduction include a legal non-power-of-two length with measurable reference rounding. Run the actual invariant function on CPU, including any check implemented outside the registry. Device execution belongs to the whitebox stage.'
+    out_of_scope: ["Create only $WORK_DIR/golden.py and $WORK_DIR/golden_invariant_check.py; do not modify spec.yaml, design docs, or anything under $WORK_DIR/op/."]
+    depends_on: [validate-precision, setup-xpu-server]
+  - id: blackbox-gen
+    <<: *retry_then_exit
+    title: Generate independent ACLNN blackbox cases and freeze the reviewed Golden
+    depends_on: [gen-golden, verify-ops-test-kit]
+    goal:
+      - "Produce blackbox/blackbox_l0.csv, blackbox_l1.csv, blackbox_l2_neg.csv, a frozen copy of golden.py and COVERAGE.md independently from requirements/REQUIREMENTS.md §8.2.1 and spec/spec.yaml. A conflict that changes legality or expected results blocks generation. Do not read design, kernel, whitebox or template case sets."
+      - Use the public interface facts and check them against the generated header and plan at dsl-blackbox-preflight. Keep case generation independent of implementation choices.
+      - *references
+      - &numerical_qa >-
+        Follow ascendc-st-design/references/correlated-inputs.md and cannbot-dsl-test-generator/references/cases.md.
+        Before freezing, reconstruct the final rows by ID, seed, distribution and input recipe.
+        Run the references on all directed cases and feasible random cases. Check actual ranges after
+        casting, cross-input constraints and output representability. For long reductions and recurrences
+        check partial sums and state growth at the actual lengths. If ordinary cases produce unintended
+        overflow, underflow or ambiguous comparisons, adjust the value ranges or correlations here,
+        then repeat the reference checks. Preserve logical coverage and the full supported domain.
+        Keep deliberate overflow and NaN/Inf cases with their finite controls and explicit expected
+        behavior. For masked inputs compare paired cases differing only in ignored positions.
+      - *precision
+      - *dsl_scripts
+    approach:
+      - "Load ascendc-st-design first. Follow its ACLNN factor modeling, constraint, case generation, QA and review procedure, including the correlated-input route when applicable. Put design evidence under blackbox/design/ and final CSVs under blackbox/. Use cannbot-dsl-test-generator for DSL-specific input recipes and blackbox-tester/references/ttk-aclnn-guide.md for the checked-out TTK schema. Retain the reproducible generator, seeds, coverage evidence and unlanded scenarios."
+      - 'L0 covers each supported dtype combination, single factors and boundaries. L1 follows ascendc-st-design §8 pairwise and dynamic-shape sampling, including varied axis proportions, ranks, tails, attributes and broadcast classes. Use the skill''s scale where feasible, record constraints on smaller domains and keep necessary same-shape numerical controls. L2 violates one contract rule at a time with valid TTK encodings and an explicit invalid factor and positive control. Use unique IDs and the exact ACLNN name.'
+      - 'Freeze blackbox/negative-factors.csv with testcase_name,invalid_factor,control_id per L2 row. Pair each with a valid L0/L1 control differing only in that factor and required backing storage. Use zero-based factors such as tensor_view_strides[2], tensor_dtypes[0][1] for list members or attributes.dim for a unique attribute. Do not infer expected failures from test output.'
+      - 'Copy the reviewed $WORK_DIR/golden.py byte-for-byte to blackbox/golden.py. Finish generation and all checks before freezing. Never alter the oracle or weaken criteria to pass.'
+      - 'When the output contract requires compact storage, include a padded output stride and a nonzero output offset separately in negative probes wherever those layouts are representable. Use legal input views, allocate enough backing storage, and keep the same logical output shape. Plan a passing control for each. Confirm actual Host rejection during E2E.'
+      - 'For ordinary inputs supporting compact slices, add L0 positives with nonzero input offsets. Vary one input at a time. Specify compact tensor_view_strides, positive tensor_view_offsets and larger tensor_storage_shapes with enough space. Keep outputs canonical. Compare the actual logical values with the independent Golden. Use distinct values so an ignored offset changes the answer.'
+      - 'Leave precision_tolerances and absolute_precision empty. Verify effective settings with the installed TTK resolver for both CLI modes. Keep Golden and the selection of third_party frozen.'
+      - 'Use valid TTK encodings. For custom tensors include output slots explicitly; for non-contiguous tests supply matching tensor_view_strides, tensor_view_offsets and tensor_storage_shapes. Exercise empty, out-of-bound, illegal dtype and cross-input shape errors where the contract requires them. Keep each case feasible in host memory.'
+      - &empty_outputs >-
+        Derive output strides from the requirements for each output independently.
+        ACL default strides multiply trailing extents including zeros. When a positive output requires
+        products of max(extent,1) instead, supply tensor_view_strides, tensor_view_offsets and
+        tensor_storage_shapes for all slots. For an inner zero use zero output offset and a distinct
+        backing shape such as (1,) so TTK passes the explicit strides. Preserve the logical shape.
+        For these contracts run "$PY" "$DSL_SCRIPTS/dsl_shape_coverage.py" <positive.csv>
+        --compact-empty-outputs <absolute output tensor slots> on every positive suite.
+        Keep default descriptor probes separate and judge them by the documented layout contract.
+      - 'Apply the same oversized isolation as AscendC before freezing. Put rows over 256 Mi elements per tensor or 512 MiB total into per-suite *_oversized.csv side tables. Preserve their coverage, record counts and resource reasons, and select safe executable representatives. Never shrink the legal domain or count unexecuted rows as passes.'
+      - 'Estimate peak memory and work before allocating any candidate. Trace actual Golden and third-party operations, promoted dtypes, simultaneously live temporaries, backing storage and device workspace. For example, a dense attention oracle can allocate multiple [B,H,L,S] tensors even for a streaming kernel. Check the container memory limit, free memory and TTK timeout with headroom. Bound expensive dimensions jointly and exercise each extreme separately with small companion dimensions.'
+      - 'Generate blackbox/resource-estimates.csv (testcase_name,host_peak_bytes) for every executable L0/L1/L2 row from the same generator. Use positive integer bytes for the worst host path. Record reproducible formulas, limits, measured small controls and peak cases in COVERAGE.md. Quarantine infeasible rows before freezing, preserving their original IDs, shapes and reasons outside the executable set. Generate distinct feasible replacements for their factors and controls.'
+      - 'Follow ascendc-st-design generate_test_cases.py L1 selection, then complete_case. Its default --target-count is 500. For broad dynamic domains, use this target even with a custom generator. Vary legal dimensions, tails, alignments and payload sizes beyond pairwise coverage. Preserve specific numeric controls. Never pad the count by repeating equivalent cases.'
+      - 'For reductions with a required scalar axis, include small nonempty inputs covering each supported rank and legal axis position. Use extent > 1 on the reduced axis. Normalize negative axes and vary other dimensions. First/middle/last sampling can miss specialized dispatch paths.'
+      - 'Record row counts, factor and pairwise coverage, seeds, actual capacity distribution, unsupported cases and case IDs by contract class in blackbox/COVERAGE.md. Run "$PY" "$DSL_SCRIPTS/dsl_shape_coverage.py" blackbox/blackbox_l1.csv from the work directory. For a variable input-shape domain add --require-variation. Report distinct input shapes and largest group, explain necessary repeats and regenerate unjustified concentration.'
+      - "Write blackbox/WORKFLOW_PROVENANCE.json following the 950 blackbox-gen evidence contract. List both fact sources, skill versions, artifact paths, generator and QA outcomes, counts per main and oversized table, thresholds, exclusions and unresolved conflicts. If the installed skill uses different filenames or correlated inputs, identify its actual equivalent artifacts."
+      - 'Before freezing run "$PY" "$DSL_SCRIPTS/dsl_check_generated.py" --work-dir "$WORK_DIR" --operator <Op>. Use the installed TTK reader without a vendor to validate all three CSVs and actual positive comparator settings. Independently check every row against spec constraints on CPU, including the sole violation per negative. Run Golden on small positives per dtype combination, attribute mode and boundary class. Record commands and results in COVERAGE.md. Regenerate defective cases here. Never inspect the concurrently built op/ or assume generated Host metadata.'
+      - >-
+        From $WORK_DIR obtain the exact run settings with
+        PYTHONPATH="$DSL_SCRIPTS" "$PY" -c 'from pathlib import Path; from dsl_preflight import execution; print(execution(Path.cwd()))'.
+        Reuse the checked-out TTK per-name seeding and generator. Record the settings, replay
+        command, checked IDs, input digests, extrema and resource exclusions in WORKFLOW_PROVENANCE.json.
+        Separate ordinary and deliberate special-value cases. Report unchecked rows explicitly.
+      - 'After QA passes freeze blackbox_l0.csv, blackbox_l1.csv, blackbox_l2_neg.csv, negative-factors.csv, golden.py, resource-estimates.csv, WORKFLOW_PROVENANCE.json and generation.json with relative paths in blackbox/SHA256SUMS. Require sha256sum -c SHA256SUMS from blackbox/.'
+      - 'Write nothing under $WORK_DIR/op/: the operator package is initialized in parallel by setup-dsl-op-package and must not be touched here.'
+    acceptance:
+      - 'The three suites exist and are non-empty: test -s $WORK_DIR/blackbox/blackbox_l0.csv && test -s $WORK_DIR/blackbox/blackbox_l1.csv && test -s $WORK_DIR/blackbox/blackbox_l2_neg.csv.'
+      - 'Each CSV follows the TTK ACLNN contract with nonempty unique testcase_name values and exact api_name. Confirm input and output slots, dtype, shapes and row-specific negative expectations against spec. sha256sum -c SHA256SUMS succeeds in blackbox/.'
+      - 'Recompute "$PY" "$DSL_SCRIPTS/dsl_check_generated.py" --work-dir "$WORK_DIR" --operator <Op> --check without writing. Require exit 0 and verify all frozen digests. Check the CPU legality audit covers each positive ID and the single violated constraint for every L2 ID. Require actual Golden calls on representative small legal cases per input/output type tuple and boundary class. Do not depend on an installed operator.'
+      - 'Independently recompute worst-case temporary sizes from the actual reference code and CSV shapes. Reject missing intermediates, infeasible memory or runtime, lost coverage and unsafe control pairs. Do not execute oversized cases to prove an estimate.'
+      - 'dsl_check_generated.py verifies negative/control pairs. Require fully expanded slots and list members in each pair including output slots. For scalar factors freeze scalar_count from the public signature.'
+      - 'Verify a bijection of negative-factors.csv to L2 IDs, positive IDs are unique across L0 and L1, each control exists in the positive suites, and the corresponding inputs isolate the claimed factor.'
+      - 'Verify generation.json records both resolved comparison methods per output and the cross_check level for applicable dtypes. No CSV tolerance overrides.'
+      - 'Independently replay the longest feasible reduction or recurrence, every extreme-value class and a finite control. Check the generator against dsl_preflight.execution, materialized input digests and both reference results. Reject unexpected nonfinite values, unexplained differences or missing evidence before freezing.'
+      - *empty_outputs
+      - 'The golden is independent of the kernel: test -s $WORK_DIR/blackbox/golden.py and ! grep -qE ''import cannbotdsl|from cannbotdsl'' $WORK_DIR/blackbox/golden.py.'
+      - 'Coverage is recorded and complete: $WORK_DIR/blackbox/COVERAGE.md is non-empty, records the row count of each suite, and its matrix covers every supported dtype combination and every boundary case declared in $WORK_DIR/spec/spec.yaml (verifier cross-checks against the spec).'
+      - 'Use --min-cases 500 in the L1 dsl_shape_coverage.py check for an unrestricted dynamic domain. Count only the executable main CSV. For an explicit user size or a smaller feasible domain or resource budget, record the bound and evidence in COVERAGE.md and check that target instead. Pairwise completeness alone does not justify fewer cases.'
+      - 'For supported compact slices run "$PY" "$DSL_SCRIPTS/dsl_shape_coverage.py" blackbox/blackbox_l0.csv --offset-inputs <applicable input indexes>. Number inputs from zero after excluding pure outputs. Verify the TTK adapter preserves offsets. For unsupported or unrepresentable cases record evidence and plan the corresponding native checks.'
+      - 'For each rank supporting nontrivial reductions on every axis, add --axis-attr <name> --axis-ranks <positive ranks> to the L1 dsl_shape_coverage.py check. Use --axis-input for a different input. Require every position for each listed rank. For fixed, partial, multi-axis or tensor axes document and check the actual legal set separately.'
+      - 'Run "$PY" "$DSL_SCRIPTS/dsl_shape_coverage.py" blackbox/blackbox_l1.csv --require-variation on the frozen L1 CSV for dynamic inputs. Check input shape groups, rank/axis diversity and coverage against §8.2.1, including cases beyond the examples where allowed. Changing dtype, outputs, values or seeds alone does not vary the input shape. Only a demonstrably fixed input domain may omit --require-variation.'
+      - "Compare golden.py and blackbox/golden.py byte-for-byte. Read WORKFLOW_PROVENANCE.json and the actual generation and QA evidence. Recompute the isolation thresholds on the main CSVs; no oversized row may remain. Validate each requirement scenario or its explicit exclusion using the blackbox dimensions of st-verifier."
+      - No file outside $WORK_DIR/blackbox/ was created or modified; in particular nothing under $WORK_DIR/op/ was touched.
+    out_of_scope:
+      - Do not execute any case; execution belongs to the serial blackbox nodes.
+      - Do not create or modify anything under $WORK_DIR/op/, $WORK_DIR/design/ or $WORK_DIR/spec/.
+      - "Do not modify golden.py or golden_invariant_check.py in the work root. Do not use a whitebox or a previously written case set as a blackbox design input."
+  - id: generate-whitebox-subgraph
+    <<: *retry_then_exit
+    title: Generate the whitebox branch subgraph whitebox-sub-graph.yaml (size-based cumulative checks per branch)
+    depends_on: [design-branches, write-design-whitebox-plan, write-design-aclnn-contract, setup-dsl-op-package, setup-xpu-server]
+    goal: ['Produce $WORK_DIR/.workflow/whitebox-sub-graph.yaml: per branch key of the branch-keys line of $WORK_DIR/design/BranchCatalog.md chained nodes — whitebox-gen, proto-bringup, optional prefixes, whitebox-100pct — each writing only under $WORK_DIR/branches/<key>/, with no dependency edge between branches.']
+    approach:
+      - 'Read design/BranchCatalog.md and the branch plans. Run "$PY" "$SKILLS/ops-registry-invoke/scripts/dsl_subgraph.py" whitebox --work-dir "$WORK_DIR". Keep the generated file intact. The generator creates a branch-local cases -> prototype -> complete replay chain per branch.'
+      - 'Confirm coverage, ordering, isolation and the recorded runner interface against design/WhiteboxPlan.md and design/ACLNN-CONTRACT.md. Do not execute the subtasks.'
+    acceptance:
+      - 'Run "$PY" "$SKILLS/ops-registry-invoke/scripts/dsl_subgraph.py" whitebox --work-dir "$WORK_DIR" --check and require exit 0. Use the exact generated graph. If it differs, regenerate using the same command without --check. Never manually rewrite tasks.'
+      - 'Load .workflow/whitebox-sub-graph.yaml using workflow-orchestrator scripts/get_task.load_subgraph. Require no error and check the IDs against design/BranchCatalog.md.'
+      - 'Each branch has exactly whitebox-gen -> proto-bringup -> size-based prefixes -> whitebox-100pct. No cross-branch edges. Check write isolation in out_of_scope. The prototype uses one OpKit entry and a caller-side JIT runner with --module FILE and one CASE_PASS line per passed case_id. No AOT publication.'
+    out_of_scope:
+      - Do not create or modify any file other than $WORK_DIR/.workflow/whitebox-sub-graph.yaml.
+      - Do not execute the branch tasks; do not write any prototype, case CSV, golden or report.
+  - id: whitebox-branches
+    task_type: subgraph
+    file: .workflow/whitebox-sub-graph.yaml
+    depends_on: [generate-whitebox-subgraph]
+  - id: migrate-prototype-to-aot
+    <<: *retry_then_exit
+    title: Merge JIT prototypes and prepare the ACLNN example without building
+    depends_on: [whitebox-branches, setup-dsl-op-package, blackbox-gen]
+    goal:
+      - "Merge JIT prototypes and prepare the ACLNN example without building"
+      - &entry 'Set CHECK="$SKILLS/ops-registry-invoke/scripts/dsl_check_entry.py".'
+      - *basis
+      - *build_env
+      - 'On rollback use the latest archived sources from this run. Keep local retry edits and the original frozen inputs. Never restore cached builds or results.'
+    approach:
+      - 'Read each branches/<key>/evidence/implementation-evidence.json and compare the actual merged dispatch and API bindings to its REF IDs. In MIGRATION.md summarize deviations, resolved probes and the AOT checks still due by branch. Prepare the corresponding ST probes before publication.'
+      - 'For a precision rollback first read the archived diagnosis. Reproduce the failing IDs on the frozen inputs. Correct verified implementation defects at the DSL source, then republish and repeat every affected check. If the cause is a frozen specification, reference or test input, stop with the owner and counterexample. Do not republish unchanged code to repeat a known failure.'
+      - 'Before editing run "$PY" "$SKILLS/ops-registry-invoke/scripts/dsl_recovery.py" --work-dir "$WORK_DIR". Use the recovered source as the merge baseline on repeated attempts. Preserve earlier fixes and never restore installed files or test results.'
+      - 'After a rollback, repeat the provider reference request from setup-xpu-server when applicable. A restored PID file or listening socket does not establish health. Check the actual cwd, command and start time against current and archived ownership records. Restart only a verified run-owned failed server using the recorded configuration and recheck the request. Keep current process metadata under xpu-run/.'
+      - 'Inventory every branch directory under $WORK_DIR/branches/: read its whitebox REPORT.md and record converged versus unconverged branches. An unconverged branch must be listed explicitly in $WORK_DIR/op/op_dsl/MIGRATION.md with its reason — never silently dropped.'
+      - 'Merge the converged prototypes into $WORK_DIR/op/op_dsl/<stem>.py keeping the template''s module shape: the @cbd.kernel kernel, stateless owners with @cbd.host methods, build_program() with TensorSpec/Dim, the single @aot.export("<Op>") publication function and the single @opkit.aclnn("<Op>") entry (asserts, output allocation, direct call to a declared @host method). Dispatch runtime shape variants inside the kernel. Where distinct TensorSpecs are required, verify that OpKit can collect and route every specialization under this entry and give each a unique @host symbol name — opkit 0.8.3 rejects several specializations that reuse one @host symbol name.'
+      - 'When rollback advice identifies a downstream implementation defect, reproduce it from the archived evidence and correct the merged DSL declaration, implementation, caller or packaging within op/ before publication. Preserve the design, frozen cases, factors and branch inputs. Record the cause and correction in MIGRATION.md. Repeat all migration checks and let the orchestrator dispatch fresh ACLNN, E2E, review and documentation checks. For environment or downstream tooling failures recheck the prerequisite first. Preserve recovered source when the defect belongs to another stage. If a frozen test or design is wrong, report the owner and affected IDs and block publication.'
+      - Keep the host parameter order identical to the host-params line of $WORK_DIR/design/ACLNN-CONTRACT.md, and keep the module free of any torch_npu import (OpKit collects the sources with symbolic torch declarations; a real torch_npu import breaks publication).
+      - 'Expand starred arguments and match every cbd.compile slot to its @host signature, including interleaved scalars. Use the recorded interpreter to exercise any new binding before building. Check actual definitions via AST. Complete code edits before validation and put later explanatory text in MIGRATION.md.'
+      - 'Check dispatch before full replay. Every successful ACLNN path must select exactly one provider, including a no-launch path. Reject invalid inputs first and make the remaining branches exhaustive for OpKit. Keep any zero-work guard inside the selected Host method. Run "$PY" "$CHECK" --operator <Op> op/op_dsl/<stem>.py design/ACLNN-CONTRACT.md before building. Probe uncertain paths with the relevant --basic runner, leaving full replay until the installed interface checks pass.'
+      - 'Keep shape/dtype, stride and storage offset validation for each caller-owned compact output. OpKit 0.8.5 may elide layout checks on a directly returned allocation. Rebind the allocated output before using it and returning it. For example use y = y.as_strided(shape, strides, 0) with compact strides derived from the logical output shape. A same-shape view such as y = y.view(y.shape) suffices only if the expected layout is already correct. Never trust unchecked strides inherited via empty_like. Check the generated Host against ACLNN-CONTRACT.md. Preserve the public header. Finalize the module, comments, examples and build inputs before the full regression.'
+      - 'Migrate examples/test_aclnn_<stem>.cpp to the actual signature and math. Check both phases, the CPU reference, all outputs, tolerances and unexpected non-finite values. Preserve error messages "aclnn<Op> failed: %d" and "GetWorkspaceSize failed: %d" with actual status. Propagate every unexpected failure through main to a nonzero exit without a final PASS. Check initialization, allocation, copies, synchronization and readback. Remove stale fixed launch help. Document and validate any remaining override as a positive cap.'
+      - 'Follow common/examples/aclnn_sample.h and the generated two-stage API for ownership. Clean up caller-owned resources on all paths. Distinguish an executor prepared but never submitted from one consumed by CommonOpExecutorRun. Never destroy or reuse a consumed executor. Prepare a fresh executor for each independent invocation.'
+      - 'Exercise nonzero input offsets independently from output validation. For each distinct input view conversion, use a nonempty compact slice with a distinguishable prefix outside the logical view and an offset-zero control. Read aclGetViewOffset, execute and synchronize, then compare with the logical CPU result. A Host-only probe cannot detect a shifted read.'
+      - 'Check how common/examples/run.sh handles --check-invalid. If it sets CHECK_INVALID_INPUTS at compile time, enable the negative cases with that macro. Log each executed check and actual ACLNN status. Before building, include separate invalid output stride and offset probes. For supported empty results include a default call with an inner zero and one with multiple zeros. Where shapes permit, add identical padded empty strides on both sides with both offsets zero. Print the actual descriptors and preparation status for the paired probe. Synchronize successful calls.'
+      - 'Write $WORK_DIR/op/op_dsl/MIGRATION.md: per branch key, the prototype file it came from, how it was merged and all selected host symbols, plus the explicit list of unconverged branches.'
+      - 'Prepare probes here for publish-opkit-package. After rollback read each archived MIGRATION.md, CODE_REVIEW_FIX.md and advice. Compare the recovered source and file modes with op/op_dsl/RECOVERY.json. In MIGRATION.md list each exact archive name, failure ID, retained or superseded fix, rationale and regression command. Rebuild and retest downstream.'
+    acceptance:
+      - 'Run "$PY" "$BASIS" jit --work-dir "$WORK_DIR" --skills "$SKILLS". Require exit 0. Reject any unresolved applicable JIT mechanism, unverified API substitution or change in branch semantics.'
+      - 'The placeholder kernel was replaced: ! cmp -s $WORK_DIR/op/op_dsl/<stem>.py $WORK_DIR/env/placeholder-op_dsl.py.'
+      - 'On precision rollback verify the diagnosis and concrete implementation correction. An unresolved reference, design or case defect blocks publication. Preserve the failed input and report its owner.'
+      - test -s $WORK_DIR/op/op_dsl/MIGRATION.md exits 0; it maps every branch key of $WORK_DIR/design/BranchCatalog.md to its prototype and all applicable host symbols, lists unconverged branches with a reason, and no two specializations share one host symbol name.
+      - "Require \"$PY\" \"$CHECK\" --operator <Op> op/op_dsl/<stem>.py design/ACLNN-CONTRACT.md and \"$PY\" \"$SKILLS/ops-registry-invoke/scripts/dsl_recovery.py\" --work-dir \"$WORK_DIR\" --check to pass. Verify signatures, branch mappings, guards, ownership and test inputs against the design. No publication yet."
+    out_of_scope:
+      - Preserve the approved algorithm, public ACLNN contract, whitebox case sets and goldens.
+      - Do not hand-edit anything under $WORK_DIR/op/build/opkit/ — regenerate it with publish_opkit.py; do not enable opkit's native mode and do not declare a second @opkit.aclnn entry.
+      - "Write only under op/ and, for provider recovery after rollback, xpu-run/. The recovery helper alone may restore the reviewed DSL-E06 design pair design/{DESIGN,ACLNN-CONTRACT}.md from the latest docs-consistency-check archive with matching launch-design.json hashes. Branch inputs stay read-only."
+  - id: publish-opkit-package
+    <<: &retry_then_migrate
+      <<: *agent
+      max_retries: 2
+      on_exhaust: rollback
+      rollback_to: migrate-prototype-to-aot
+    title: Publish one OpKit candidate and verify its installed ST and device artifacts
+    depends_on: [migrate-prototype-to-aot]
+    goal:
+      - "Publish one OpKit candidate and verify its installed ST and device artifacts"
+      - *entry
+      - *basis
+      - *dsl_scripts
+      - *build_env
+      - &verify_build 'Verify this build from raw logs. Repeat expensive checks only when required or evidence is incomplete.'
+      - &layout 'Inspect actual ACLNN descriptors, especially empty and singleton dimensions. For compact outputs test padded stride and nonzero offset separately with valid inputs and sufficient storage. Where shapes permit, also test equal padded input/output strides with zero offsets.'
+    approach:
+      - 'After publication and installed probes write op/build/basis-aot.json as {"package_sha256":"<.run digest>","evidence":{"main/REF-01":{"status":"AOT_PASS","unit":"Host","source":"work/op/build/<log>#<observed line>","sha256":"<file digest>"}}}. Read the effective phases and unit from "$PY" "$BASIS" api --work-dir "$WORK_DIR" --skills "$SKILLS". Include every AOT row, even for contractions first checked by JIT. For Vector, Cube or CV add kernel, the installed binary index jsonPath of the actual dispatched kernel. Bind each entry to its plan or installed result. Never derive AOT success from JIT.'
+      - 'Build ONCE: mkdir -p op/build; from op/ run PYTHON="$PY" bash tests/st/run.sh >build/opkit-publish.log 2>&1 and require exit 0. ST calls build.sh --install, which publishes and verifies with common/publish_opkit.py, builds, packages and installs, then runs the example with --check-invalid. Never patch generated sources or call publish separately. Keep this .run for later verification.'
+      - 'For a legal empty result, exercise the installed ACLNN with default descriptors as TTK does. For (N,0) aclCreateTensor with nullptr strides can yield (0,1) while torch.empty uses (1,1). Check aclGetViewStrides on both sides. Trace the public output check separately from every private reshape and its compiled stride constraints. Contiguity can be vacuous for zero elements. Keep callers, case files and TTK unchanged.'
+      - 'First verify the candidate install, header, generated dispatch, plan, ST, layout probes and device artifacts below. Fail on implementation discrepancies with evidence for migration. Reuse the candidate for ACLNN tests. Never edit generated files.'
+      - "Keep the exact absolute package path as package_path and its digest as package_sha256 in op/build/opkit-build.json. Reuse a verified build on retry only for identical inputs."
+      - 'Write $WORK_DIR/op/build/opkit-build.json recording: package root, target, mode, operators and modules from package.json, the device artifact paths under build/opkit/kernel/<soc_version>/<Op>/, the verification line printed by publish_opkit.py, and the produced build/lib/libcust_opapi.so path.'
+      - 'Once opkit-build.json is written run "$PY" "$DSL_SCRIPTS/dsl_release.py" --work-dir "$WORK_DIR" --vendor "$WORK_DIR/op/build/install/vendors/<stem>" --operator <Op>. Inspect the public header and generated plan against Interface.md, InferShapeDtype.md and ACLNN-CONTRACT.md. Reject a nonconforming interface at publication, before full replay or test integration.'
+    acceptance:
+      - 'Run "$PY" "$BASIS" release --work-dir "$WORK_DIR" --skills "$SKILLS". Require exit 0. Independently verify each claimed AOT path against the installed probe and published dispatch. Missing or contradicted evidence blocks release.'
+      - &unit_evidence >-
+        For each compute path, use a representative case to match installed dispatch,
+        kernel metadata and the operations implementing each stage to DESIGN.md.
+        A mixed coreType alone cannot establish which stage uses Cube. Resolve ambiguity
+        with generated code or instruction evidence. Flag any mismatch even if precision passes.
+      - 'For compact outputs trace the generated Host check of the caller-provided strides and offset, not only shape/dtype or checks of normalized descriptors. Confirm no hardcoded launch count in the executed path.'
+      - 'For every supported input slice trace the offset into the generated device call and verify numerical evidence for the shifted view. Reject any silent reset to the storage base. If the contract excludes an offset, verify the documented rejection instead.'
+      - 'If empty tensors are supported, require an installed two-stage example or probe with nullptr strides for both input and output, including zero in a non-leading dimension and multiple zero extents wherever legal. Verify prepare, execute and synchronization. Check the actual caller strides against the contract. An explicit-stride sample alone cannot establish default ACLNN compatibility.'
+      - 'For compact outputs test the installed prepare call with identical invalid strides on both sides where shapes permit. Require rejection for a contractually invalid output. For a paired empty case with zero offsets, record actual input and output shapes, strides, offsets and the prepare status in the ST log. For example use shape (2,0) and strides (5,1) on both tensors if applicable. A case with nonzero offset or only one padded descriptor cannot cover this check. Compare with a valid compact control. Verify the negative cases actually ran in the ST log before accepting a summary PASS.'
+      - 'For a no-launch claim, trace the actual merged dispatch, selected Host guard and generated launch condition for each zero-work class. Check the evidence against a nonempty control. A module-wide kernel count or empty output alone proves nothing about launches. If a runner relied on a prototype-only assumption, identify the stale assertion and supply independent path evidence in MIGRATION.md. Fail if unresolved.'
+      - "The final build/opkit-publish.log records publication, verification, RESULT: PASS and [ST] PASS. Check migrated C++ calls and CPU formula against spec."
+      - 'Verify that the published contracts cover every intended specialization and their compile bindings match host-params. Inspect the real generated plan and all emitted device binaries. Report a missing specialization even if another one passes its smoke test.'
+      - 'Compare every generated Host guard, dispatch and TensorSpec against ACLNN-CONTRACT.md and the branch matrix. Reject a hardcoded case list, a gap outside a fast path or an unexplained limit even if every sample passed.'
+      - 'The published package has the expected shape: $WORK_DIR/op/build/opkit/package.json, $WORK_DIR/op/build/opkit/aclnn/<stem>/plan.json, $WORK_DIR/op/build/opkit/aclnn/<stem>/CMakeLists.txt and $WORK_DIR/op/build/opkit/runtime/CMakeLists.txt exist, and $WORK_DIR/op/build/opkit/kernel/<soc_version>/<Op>/ is a non-empty directory.'
+      - 'Package descriptor re-check: python3 -c "import json,sys; p=json.load(open(sys.argv[1])); assert p[\"kind\"]==\"opkit\" and p[\"target\"]==json.load(open(sys.argv[4]))[\"target\"] and p[\"mode\"]==\"all\"; assert p[\"operators\"]==[sys.argv[2]]; assert p[\"modules\"]=={sys.argv[2]: \"aclnn/\"+sys.argv[3]}, p[\"modules\"]" $WORK_DIR/op/build/opkit/package.json <Op> <stem> $WORK_DIR/env/dsl-env.json exits 0.'
+      - 'From $WORK_DIR run "$PY" "$CHECK" --operator <Op> op/op_dsl/<stem>.py design/ACLNN-CONTRACT.md --plan op/build/opkit/aclnn/<stem>/plan.json. Match kernel metadata coreType to the actual launch query: for pure VectorCore use vector_core_num, not cube_core_num. Trace runtime capacity through generated tiling and binding to the actual launch; even a valid platform query is insufficient if its value is unused. Require exit 0 for the AST checks on both decorators, no torch_npu imports, and the actual device call order. Compare the public signature and generated header with the contract separately.'
+      - 'The host library is built and exports the two-stage API: test -f $WORK_DIR/op/build/lib/libcust_opapi.so && nm -D --defined-only $WORK_DIR/op/build/lib/libcust_opapi.so | grep -q ''aclnn<Op>GetWorkspaceSize'' && nm -D --defined-only $WORK_DIR/op/build/lib/libcust_opapi.so | grep -q '' aclnn<Op>$''.'
+      - test -s $WORK_DIR/op/build/opkit-build.json exits 0, parses as JSON, and records the package root, target, mode, operators, modules and the device artifact paths under build/opkit/kernel/<soc_version>/<Op>/.
+      - 'Use readelf -d on op/build/lib/libcust_opapi.so. NEEDED must not include Python or cannbotdsl. Generated C++ helper identifiers such as cannbotdsl_pack_* are legal. Verify the .run digest against opkit-build.json.'
+      - 'Independently run "$PY" "$DSL_SCRIPTS/dsl_release.py" --work-dir "$WORK_DIR" --vendor "$WORK_DIR/op/build/install/vendors/<stem>" --operator <Op>. Require exit 0 for the installed package digest, device index and binaries, device ABI, Host library and both exported ACLNN symbols. Verify actual public parameters and return types against the approved design.'
+    out_of_scope:
+      - Preserve the approved algorithm, public ACLNN contract, whitebox case sets and goldens.
+      - Do not hand-edit anything under $WORK_DIR/op/build/opkit/ — regenerate it with publish_opkit.py; do not enable opkit's native mode and do not declare a second @opkit.aclnn entry.
+      - "Do not edit source files, frozen inputs or design. Write only build evidence and MIGRATION.md under op/."
+  - id: aclnn-impl
+    <<: *retry_then_migrate
+    title: Verify the installed ACLNN example and AOT device dependency
+    depends_on: [publish-opkit-package]
+    goal:
+      - 'Prove execution through the installed device files. Leave TTK execution to the shared blackbox stages.'
+      - *dsl_scripts
+      - *build_env
+      - *verify_build
+    approach:
+      - 'Use the .run installed by the final ST of publish-opkit-package; check its SHA256 and installed public header before use. Never rebuild here. For source or contract drift fail with evidence for rollback to migration. Record the installed example command and output from that build in op/build/aclnn-example.log.'
+      - 'Use the recorded interpreter and the project C++ example binary with installed vendor only. No other vendor may resolve this operator. Do not run build.sh --example here because it republishes.'
+      - 'Run "$PY" "$DSL_SCRIPTS/dsl_release.py" --aot --operator <Op> --work-dir "$WORK_DIR" --vendor "$WORK_DIR/op/build/install/vendors/<stem>" > "$WORK_DIR/op/tests/ttk/aot-proof.RECORD.md" 2>&1. Require exit 0. The script tests an isolated vendor copy using fresh processes and captures actual ACLNN failure, restoration and successful replay.'
+      - 'If the example prints an unexpected ACLNN error but exits successfully, fix its error propagation. Recompile the caller with examples/run.sh against the same installed vendor, then rerun the isolated proof. Do not rebuild the package or reinterpret a contradictory result as success.'
+      - 'Do not execute TTK here. Reserve the packaged runner for the standalone delivery rehearsal.'
+    acceptance:
+      - 'ST and installed example logs record RESULT: PASS. The .run matches the SHA256 from opkit-build.json. The installed library matches build/lib/libcust_opapi.so.'
+      - 'The latest ST recorded [ST] PASS for the merged implementation and binary. Do not rerun ST here: it replaces the installed package.'
+      - 'aot-proof.RECORD.md contains successful present and restored phases, a missing phase with an explicit execution-stage device failure (100000 or 561000) under the isolated missing-binary control with index and JSON metadata retained (distinct from process exit), and aot PASS. Require the restored installed example to pass. Verify the unique AOT_IDENTITY against the current operator, .run, Host, kernel tree and example by recomputing their hashes. Only aclnn-impl may regenerate this proof.'
+    out_of_scope:
+      - Do not change the kernel algorithm or the ACLNN contract; do not hand-edit $WORK_DIR/op/build/opkit/; do not edit case semantics, tolerances or the golden to force a pass.
+      - 'Do not enable native mode. Only op/ and normal runtime scratch under ops-test-kit/ may change; TTK code and original blackbox inputs stay read-only.'
+  - id: replay-merged-whitebox
+    <<: *retry_then_migrate
+    title: Replay all frozen branches on the merged source and complete the build record
+    depends_on: [aclnn-impl]
+    goal:
+      - "Replay all frozen branches on the merged source and complete the build record"
+      - *precision
+      - *verify_build
+    approach:
+      - 'Require one MODULE_PATH and one MODULE_SHA256 line from the actual imported module per branch log. Then run "$PY" "$SKILLS/ops-registry-invoke/scripts/dsl_replay.py" --work-dir "$WORK_DIR" --module "$WORK_DIR/op/op_dsl/<stem>.py" --jobs 2. Use --jobs 1 for a single branch, a serial-only device or insufficient combined memory. Only independent read-only JIT runners may overlap. This writes op/build/merged-whitebox/<key>.log and replay.json. Require exit 0 for every branch. Preserve the original runners, cases, Golden files and reports.'
+      - 'Reuse complete evidence only within this run when the inputs are unchanged and --check passes. Keep explanations in MIGRATION.md. Any change to the implementation requires another complete replay. If only the report changes, do not rebuild or rerun. Report caller-only defects to migration with the affected case.'
+      - 'Record the absolute .run path and SHA256, op_dsl source digest, installed vendor, ST and replay results in op/build/opkit-build.json together with the package metadata below. Recompute after every source fix.'
+      - "Preserve package_path and package_sha256. Never republish or reinstall here."
+    acceptance:
+      - 'Require "$PY" "$SKILLS/ops-registry-invoke/scripts/dsl_recovery.py" --work-dir "$WORK_DIR" --check to exit zero. Reconcile each archived defect and prior fix with the new source and targeted regression plan in MIGRATION.md. Verify the current ST and replay results before proceeding.'
+      - 'The final build/opkit-publish.log has published and verified <Op>, RESULT: PASS and [ST] PASS for the real operator. Check migrated C++ calls and CPU formula against spec. Verify all planned whitebox IDs passed for the merged source hash, not just the individual prototypes. Any missing or unconverged branch blocks acceptance of the package.'
+      - 'Run "$PY" "$SKILLS/ops-registry-invoke/scripts/dsl_replay.py" --work-dir "$WORK_DIR" --module "$WORK_DIR/op/op_dsl/<stem>.py" --check. Require exit 0 and verify replay.json against the actual module, complete CSVs and measured NPU logs. Inspect each runner and the raw numerical evidence independently. Reuse valid logs without executing the entire suite again.'
+      - 'Require the merged replay to show the measured result for every requested numerical property on NPU output. Pointwise precision alone cannot certify a separate aggregate bound.'
+    out_of_scope:
+      - Preserve the approved algorithm, public ACLNN contract, whitebox case sets and goldens.
+      - Do not hand-edit anything under $WORK_DIR/op/build/opkit/ — regenerate it with publish_opkit.py; do not enable opkit's native mode and do not declare a second @opkit.aclnn entry.
+      - "Do not edit source files, frozen inputs or design. Write only build evidence and MIGRATION.md under op/."
+  - id: dsl-blackbox-preflight
+    <<: *retry_then_exit
+    title: Validate the installed OpKit package and frozen DSL test inputs before TTK
+    depends_on: [replay-merged-whitebox, blackbox-gen, verify-ops-test-kit]
+    goal:
+      - 'Integrate the validated blackbox/generation.json and installed operator. Bind cases and the independent Golden to the published interface without changing either contract.'
+      - *precision
+      - &ttk 'Set DSL_SCRIPTS="$SKILLS/ops-registry-invoke/scripts". Use COMMON="$SKILLS/blackbox-tester" and ST_CHECK="$SKILLS/st-verifier/scripts/check_runtime_result.py". Follow $COMMON/SKILL.md for TTK.'
+    approach:
+      - 'Read the published installation only. Verify SHA256SUMS from blackbox/ before copying any files. Do not build, reinstall or run a device test.'
+      - 'Check blackbox/SHA256SUMS in blackbox/. Copy blackbox_l0.csv to op/tests/ttk/cases.csv, blackbox_l1.csv, blackbox_l2_neg.csv, negative-factors.csv and golden.py unchanged to that directory. Write COVERAGE.md with mappings, counts and hashes. Confirm the golden class matches the public API.'
+      - 'Before running TTK bind the frozen factors to the actual Host guards. Write op/tests/ttk/blackbox_l2_neg.rejections.csv by adding expected_reason (full guard expression without source or runtime location) to negative-factors.csv. Record its digest and guard locations in COVERAGE.md. Never learn expectations from failing rows.'
+      - 'Run "$PY" "$DSL_SCRIPTS/dsl_preflight.py" --work-dir "$WORK_DIR" --operator <Op> --vendor "$WORK_DIR/op/build/install/vendors/<stem>". Freeze env/dsl-env.json interpreter and device, a nonzero spec-derived seed and input distribution (normal if any input requests it, uniform otherwise) in preflight.json. This invokes dsl_check_precision.py with full TTK Host validation on L0/L1/L2. Compare the installed effective settings to generation.json and record precision.log and preflight.json. No kernel launch. Report drift to the producing node instead of regenerating frozen assets.'
+      - 'Run the shared preflight on each staged L0/L1/L2 CSV: "$PY" "$COMMON/preflight.py" <csv> --opp "$WORK_DIR/op/build/install" --optype <stem>. Use the real vendor directory name, not a synthesized PascalCase path. Retain the logs. If the shared literal reader cannot express a legal input such as a nonfinite attribute, verify the exact row with the installed TTK reader and documented DSL checks. Do not waive API, symbol, signature or data errors.'
+    acceptance:
+      - 'Require "$PY" "$DSL_SCRIPTS/dsl_preflight.py" --work-dir "$WORK_DIR" --operator <Op> --vendor "$WORK_DIR/op/build/install/vendors/<stem>" --check to exit 0. Verify generation.json and all five frozen files against blackbox/SHA256SUMS, the installed library, actual vendor kernel index, package digest and expected public API. Preflight does not establish device results or successful Host rejections.'
+      - 'Check shared preflight logs and independently review any literal-reader limitation. Confirm all three suites bind to the actual installed header. Do not bypass real signature or argument errors.'
+      - 'Check both TTK modes and actual settings in precision.log for every positive ID and output. Require precision PASS and exact agreement with generation.json.'
+      - 'Match cases and Golden against the actual installed header and generated plan, including public slot order, output indexes, optionality, defaults, shape relations and dtype combinations. Fail if any legal class became a rejection.'
+      - 'Check that op/tests/ttk/blackbox_l2_neg.rejections.csv binds every frozen negative-factors.csv entry without changing the control or factor. Verify the rejection map against actual Host checks and any scalar_count against the installed header before E2E. Reject missing, ambiguous or unrelated guard mappings.'
+      - 'Check the activated vendor path and real TTK slot mapping against the verified public API. Investigate any discrepancy between the independent generation report and installed settings. Do not repeat case generation, coverage design or package construction here.'
+    out_of_scope: ['Only stage files and write preflight evidence under op/tests/ttk/ plus normal TTK interpreter scratch. Keep blackbox/, spec/, design/, root Golden, TTK sources and the installed release read-only. Report faults in frozen assets with the owning stage.']
+  - id: install-clean-vendor
+    <<: *retry_then_migrate
+    title: Install the tested package in the clean E2E root
+    depends_on: [dsl-blackbox-preflight, blackbox-gen]
+    goal: ["Install the tested package in the clean E2E root", *ttk]
+    approach:
+      - 'Install the produced .run into a clean root: $WORK_DIR/op/build/e2e-install, running the .run with --install-path and recording its exit code.'
+      - Activate the vendor tree (ASCEND_CUSTOM_OPP_PATH or the vendor's bin/set_env.bash) so the aclnn two-stage API and the published device artifacts resolve from the installed package only.
+      - Record the ops-test-kit version into $WORK_DIR/op/tests/e2e/ttk-version.txt; the custom-ACLNN discovery this route relies on needs ops-test-kit >= 3.0.0.
+      - 'Before smoke recheck "$PY" "$DSL_SCRIPTS/dsl_preflight.py" --work-dir "$WORK_DIR" --operator <Op> --vendor "$WORK_DIR/op/build/install/vendors/<stem>" --check and compare the independent clean installation with that release.'
+      - 'Verify the clean vendor and input hashes against preflight.json. Set up the public blackbox-tester environment from "$COMMON/SKILL.md" with the selected device and input distribution. Export VENDOR, RUN_FILE, PY, DEVICE, and OPTYPE in op/tests/e2e/env.sh for the following phases. Only use the clean installation.'
+    acceptance:
+      - The package installs into a clean root with exit code 0, and the installed vendor tree carries op_api/include/aclnnop/aclnn_<stem>.h, op_api/lib/libcust_opapi.so, op_impl/ai_core/tbe/kernel/config/<soc_version>/binary_info_config.json and a version.info recording device_abi_version=1.
+      - $WORK_DIR/op/tests/e2e/ttk-version.txt is non-empty and records an ops-test-kit version >= 3.0.0.
+      - 'Check the clean-root Host library and all device-file digests against the preflighted ST installation. Reject changes before running smoke.'
+      - 'Verify that env.sh points at the tested package, the clean vendor and the recorded interpreter. No other vendor may be active.'
+    out_of_scope: &ttk_scope
+      - Do not modify package sources, suite CSVs, the golden, tolerances or thresholds to make a gate pass.
+      - 'Write only under op/ and TTK runtime scratch. Do not edit TTK itself.'
+  - id: blackbox-smoke
+    <<: *retry_then_migrate
+    title: Validate the installed ACLNN smoke suite
+    depends_on: [install-clean-vendor]
+    goal:
+      - Validate the installed ACLNN smoke suite
+      - &diagnose >-
+        On a failed cross_check, use ascendc-precision-debug. Reproduce by testcase name with -t
+        on the same release, seed and input distribution. Verify input digests and dump actual outputs
+        and references. Separate finite errors from NaN/Inf mismatches by output and position.
+        Trace the first divergent operation, partial sum or state update. Record a minimal reproducer,
+        failure class, owner and evidence. Keep the failure red. Do not edit frozen cases, references
+        or tolerances. For source defects return to migration and repeat all affected suites.
+      - *ttk
+      - *precision
+      - &phase 'Export WORK_DIR, PY, COMMON, DSL_SCRIPTS, ST_CHECK, DEVICE, OPTYPE (without aclnn), VENDOR, and RUN_FILE. Use absolute paths. dsl_run_phase.sh reuses the frozen --seed and --input-dist across mixed and cross_check. Verify custom generators reproduce identical inputs per ID. It records native TTK evidence in a fresh directory and updates <phase>.path only on success. Preserve failed attempts for debugging.'
+    approach:
+      - 'Generate op/tests/e2e/smoke.csv as the first frozen L0 row using csv.DictReader and DictWriter. Use one process and CANN debug logging. Run the shared check_op_binpath.py. An observed wrong path is fatal. Preserve a missing-path warning for independent origin verification in the postcheck.'
+      - 'Source op/tests/e2e/env.sh and run bash "$DSL_SCRIPTS/dsl_run_phase.sh" smoke for $WORK_DIR/op/tests/e2e/smoke.csv.'
+    acceptance:
+      - 'Check op/tests/e2e/smoke.path, inputs.sha256 and evidence.sha256. Require all IDs to pass mixed or the failed subset to pass cross_check. Reconcile both CSVs via dsl_result.py and the public parse_result.py gates. Never count SKIP or execution errors.'
+    out_of_scope: *ttk_scope
+  - id: blackbox-l0
+    <<: *retry_then_migrate
+    title: Validate the installed ACLNN l0 suite
+    depends_on: [blackbox-smoke]
+    goal: ["Validate the installed ACLNN l0 suite", *ttk, *precision, *phase, *diagnose]
+    approach:
+      - 'Source op/tests/e2e/env.sh and run bash "$DSL_SCRIPTS/dsl_run_phase.sh" l0 for $WORK_DIR/op/tests/ttk/cases.csv.'
+    acceptance:
+      - 'Check op/tests/e2e/l0.path, inputs.sha256 and evidence.sha256. Require all IDs to pass mixed or the failed subset to pass cross_check. Reconcile both CSVs via dsl_result.py and the public parse_result.py gates. Never count SKIP or execution errors.'
+    out_of_scope: *ttk_scope
+  - id: blackbox-l1
+    <<: *retry_then_migrate
+    title: Validate the installed ACLNN l1 suite
+    depends_on: [blackbox-l0]
+    goal: ["Validate the installed ACLNN l1 suite", *ttk, *precision, *phase, *diagnose]
+    approach:
+      - 'Source op/tests/e2e/env.sh and run bash "$DSL_SCRIPTS/dsl_run_phase.sh" l1 for $WORK_DIR/op/tests/ttk/blackbox_l1.csv.'
+    acceptance:
+      - 'Check op/tests/e2e/l1.path, inputs.sha256 and evidence.sha256. Require all IDs to pass mixed or the failed subset to pass cross_check. Reconcile both CSVs via dsl_result.py and the public parse_result.py gates. Never count SKIP or execution errors.'
+    out_of_scope: *ttk_scope
+  - id: blackbox-l2
+    <<: *retry_then_migrate
+    title: Validate the installed ACLNN l2 suite
+    depends_on: [blackbox-l1]
+    goal:
+      - Validate the installed ACLNN l2 suite.
+      - *ttk
+      - *phase
+      - &negative_run >-
+        When the shared run_negative.py is installed, require exit 0, result.ttk.csv and
+        observed_api_calls for each negative case. Verify the target GetWorkspaceSize rejected
+        the call before execution. Only older installations without this runner use direct TTK
+        exit 1. Always check the exact Host guard or native null evidence at postcheck.
+    approach:
+      - 'Keep the sibling rejection map unchanged. Require the shared negative gate on the complete result file. Leave Host guard attribution to e2e-blackbox.'
+      - 'Source op/tests/e2e/env.sh and run bash "$DSL_SCRIPTS/dsl_run_phase.sh" l2 for $WORK_DIR/op/tests/ttk/blackbox_l2_neg.csv.'
+    acceptance:
+      - 'Use op/tests/e2e/l2.path to verify this attempt. Check evidence.sha256 and inputs.sha256, then rerun "$COMMON/parse_result.py" on result.csv with --negative --expect-total using the exact input.csv record count. Require exit 0.'
+    out_of_scope: *ttk_scope
+  - id: blackbox-determinism
+    <<: *retry_then_migrate
+    title: Validate the installed ACLNN determinism suite
+    depends_on: [blackbox-l2]
+    goal: ["Validate the installed ACLNN determinism suite", *ttk, *precision, *phase, *diagnose]
+    approach:
+      - 'Source op/tests/e2e/env.sh and run bash "$DSL_SCRIPTS/dsl_run_phase.sh" determinism for $WORK_DIR/op/tests/ttk/cases.csv.'
+    acceptance:
+      - 'Check op/tests/e2e/determinism.path, inputs.sha256 and evidence.sha256. Require all IDs to pass mixed or the failed subset to pass cross_check. Reconcile both CSVs via dsl_result.py and the public parse_result.py gates. Never count SKIP or execution errors.'
+      - "Run \"$PY\" \"$ST_CHECK\" determinism --cases op/tests/ttk/cases.csv --attempt <result.csv> <run.log> and require ten matching outputs per L0 ID with no gaps."
+    out_of_scope: *ttk_scope
+  - id: e2e-blackbox
+    <<: *retry_then_migrate
+    title: DSL postcheck of shared TTK evidence, dispatch coverage and package lifecycle
+    depends_on: [blackbox-determinism]
+    goal:
+      - Reconcile serial E2E results, dispatch coverage and install lifecycle.
+      - *precision
+      - *ttk
+      - *verify_build
+      - &null_proof >-
+        For an explicit single null tensor rejected by the generated wrapper before logging,
+        TTK may report ACLNN_EXECUTE_FAILED with no plog. Only in that case add independent
+        evidence under <negative-attempt>/native-null/<testcase_name>/ before postcheck.
+        Compile probe.cpp as probe against this installed vendor. Reproduce the exact passing
+        control and change only that argument to nullptr. Use sentinel workspace and executor
+        values. Print measured results to probe.log in exactly two lines:
+        "NULL <testcase_name> <argument> status=161001 workspace=0 executor=null" and
+        "CONTROL <control_id> status=0 executor=nonnull". Capture exit.code and the actual
+        LD_DEBUG=libs calling init lines for libcust_opapi.so in loaded.log.
+        Write proof.sha256 with sha256sum of those five files, the installed library, .run,
+        op/build/opkit/aclnn/<stem>/op_api/aclnn_<stem>.cpp and the negative attempt's
+        input.csv and input.rejections.csv using absolute paths. Inspect the native source,
+        rerun it independently and verify the tensor slots, control and wrapper guard.
+        Keep TTK artifacts unchanged. No other execution failure can use this proof.
+    approach:
+      - "Read the five validated <phase>.path files. Do not rerun passing suites. Reconcile all attempts before the lifecycle check. Use the same absolute vendor root after reinstall."
+      - 'Before uninstall run "$PY" "$DSL_SCRIPTS/dsl_postcheck.py" --work-dir "$WORK_DIR" --operator <Op> --vendor "$WORK_DIR/op/build/e2e-install/vendors/<stem>" and save stdout to op/tests/e2e/postcheck.json. Fail on any error. Reconcile actual loaded libcust_opapi.so and kernel files with the preflighted release. For a missing smoke bin path, require the trace and isolated AOT removal/restoration evidence. Never accept a conflicting path.'
+      - 'Check the ST log and .run hash produced in migration. Do not rebuild. Uninstall just this clean-root vendor, verify its absence, reinstall the SAME .run and run the already compiled example in a new process with ASCEND_CUSTOM_OPP_PATH and LD_LIBRARY_PATH pointing to that vendor and its op_api/lib.'
+      - 'Keep each lifecycle attempt under op/tests/e2e/lifecycle-<attempt>/. Save the package digest, logs, exit codes and resolved library path together. Capture each command status before printing logs. After rollback, use a new directory and link the current attempt from E2E.RECORD.md.'
+      - 'Write op/tests/e2e/E2E.RECORD.md with commands, exit codes, suite counts, rejection reasons, per-case determinism evidence, installed paths, lifecycle outcomes and .run SHA256. Keep raw logs and CSVs unchanged.'
+      - 'Include a dispatch table in E2E.RECORD.md. After execution, classify passing L0/L1 IDs using actual Host and kernel predicates. For every reachable combination of compiled specialization and runtime path, give the predicate, count and an example ID. List zero-hit paths explicitly for docs-consistency-check. Exclude oversized rows from counts. On a reporting-only retry, reuse raw evidence after verifying the package and input hashes.'
+    acceptance:
+      - The package installs into a clean root with exit code 0, and the installed vendor tree carries op_api/include/aclnnop/aclnn_<stem>.h, op_api/lib/libcust_opapi.so, op_impl/ai_core/tbe/kernel/config/<soc_version>/binary_info_config.json and a version.info recording device_abi_version=1.
+      - 'Rerun "$PY" "$DSL_SCRIPTS/dsl_postcheck.py" --work-dir "$WORK_DIR" --operator <Op> --vendor "$WORK_DIR/op/build/e2e-install/vendors/<stem>" after reinstall. Require exit 0 and the identical postcheck.json. Check again after any rebuild in fix-findings.'
+      - 'Independently inspect evidence.sha256, inputs.sha256 and loaded.log per phase. Check both attempts against the frozen interpreter, device, seed and distribution. Only empty output slots may omit mixed thresholds or cross_check level. Verify all raw TTK exits, test IDs and per-output precision_metrics against the preflight settings. Require identical frozen suites, Golden, spec, Host and device-file digests across the selected attempts.'
+      - 'Match each L2 rejection to its exact OpKit Host guard and a passing positive control from this release. When guards share diagnostics require native descriptor evidence. Record unrepresentable cases separately with native probes. Neither NO_OUTPUT nor a generic failure establishes rejection.'
+      - 'For each native_null ID from postcheck, verify the actual installed prepare calls and their control. Distinguish wrapper 161001 from Host 161002. Report native evidence separately from TTK diagnostic matches.'
+      - 'L0/L1 require full case coverage by first-pass PASS plus successful cross_check on exactly the failed IDs. For L2 report expected rejections divided by invalid cases (100%); never demand 100% TTK precision for expected failures. Independently run "$PY" "$ST_CHECK" determinism --cases <L0.csv> --attempt <result.csv> <run.log> on the same L0 attempt. Require exit 0, no gaps, ten matching outputs per ID and no conflicting observations.'
+      - 'Verify both raw attempts and the adjudicated IDs in postcheck.json against the installed resolver. No missing or skipped ID, wrong comparator, changed inputs, failed cross_check or infrastructure error can pass.'
+      - 'E2E report references the same .run SHA256 as opkit-build.json and the green ST. Verify the hash now, without rebuilding.'
+      - 'Check scalar-axis coverage against successful rows for every applicable rank, including intermediate positions. Match the cases to actual dispatch and report uncovered specializations for targeted documentation probes.'
+      - 'Reconcile the complete executed L0/L1 result IDs with the coverage matrix and dsl_shape_coverage.py on the frozen L1 inputs. Record the observed input-shape groups and unexecuted oversized rows separately. Use the same installed package and the same public ACLNN entry for every supported class, without recompilation.'
+      - 'Verify uninstall, reinstall and example exit codes against logs from the same attempt and package digest. Require all three to exit 0 and the post-reinstall aclnn example to print RESULT: PASS.'
+      - $WORK_DIR/op/tests/e2e/ttk-version.txt is non-empty and records an ops-test-kit version >= 3.0.0.
+      - test -s $WORK_DIR/op/tests/e2e/E2E.RECORD.md exits 0 and it lists every command run with its outcome.
+      - "Use st-verifier for structure, coverage, inclusion and full execution. Every smoke, L0 and L1 ID has a raw PASS in the first run or a matching cross_check PASS for its first-run failure; every L2 ID has a Host rejection and every L0 ID has ten consistent repeats. Cross-check counts, CSV IDs and hashes with the frozen suites and the installed library, including after fixes. Exclude only recorded oversized side tables."
+    out_of_scope: *ttk_scope
+  - id: doc-gen
+    <<: *retry_then_exit
+    title: Generate the operator docs under $WORK_DIR/docs/ (aclnn API doc + linked README) and pass the paired documentation checks
+    depends_on: [e2e-blackbox]
+    goal:
+      - 'Execute the ascendc-docs-gen skill for the finished CANNBot-DSL operator package at $WORK_DIR/op: generate the paired public docs — the aclnn API interface doc $WORK_DIR/op/docs/aclnn{OperatorName}.md first, then $WORK_DIR/op/README.md linking it — and expose both under $WORK_DIR/docs/.'
+      - 'Resolve the public name from op/build/opkit/package.json operators[0] and confirm both symbols in the installed generated op/build/install/vendors/<stem>/op_api/include/aclnnop/aclnn_<stem>.h. The document name is aclnn<Op>.md (one aclnn prefix).'
+      - 'Completion gate: the paired docs pass the ascendc-docs-gen skill''s 交付前核对 procedure with no ERROR, and the machine-checkable pairing gate passes: the aclnn doc and README exist non-empty, the README links the doc, and the documented prototype matches the installed public header.'
+    approach:
+      - Load the ascendc-docs-gen skill first (mandatory — it is the single execution authority for doc structure, evidence sourcing, community-template fetching, and the paired delivery order); the assigned executor writes the docs.
+      - 'Workflow overlays on the agent/skill docs (where an overlay differs, the overlay wins): the operator root is $WORK_DIR/op; the fact inputs are $WORK_DIR/spec/spec.yaml, $WORK_DIR/requirements/REQUIREMENTS.md, $WORK_DIR/design/*.md, the package sources under $WORK_DIR/op/ (op_dsl/, common/, build.sh, examples/), the installed public header under $WORK_DIR/op/build/install/vendors/<stem>/op_api/include/aclnnop/, and the verification results under $WORK_DIR/op/tests/.'
+      - 'Document the DSL route''s real capability set: aclnn direct call only, no GE graph mode (no op_graph/op_proto), no hand-written host Tiling, supported dtype combinations across the published TensorSpecs, the verified compiler target and tested device, vendor version.info recording device_abi_version=1 with no <op>_provider.so and no host_abi_version=9, and the OpKit runtime budget (rank <= 8, per-axis extent <= 1Mi).'
+      - 'The docs-gen 交付前核对 requires the docs inside the operator root: write $WORK_DIR/op/docs/aclnn{OperatorName}.md and overwrite the template-derived $WORK_DIR/op/README.md. Once they validate, expose them at the workflow-level path: ln -sfn $WORK_DIR/op/docs $WORK_DIR/docs.'
+      - 'Follow the installed docs skill delivery checklist, including source-to-spec comparison, links and signature checks. If that version supplies a checklist rather than an executable validator, record each manual item with evidence and run file/link/header comparisons; never invent a CLI or claim a missing tool ran.'
+      - Do not append to any LOG file and do not reply DONE — logging is the workflow runner's job; follow this task prompt's reply protocol.
+    acceptance:
+      - 'Use the exact PascalCase name from the single operator in op/build/opkit/package.json. Verify that op/docs/aclnn<Op>.md and op/README.md exist and are nonempty, and docs points to op/docs.'
+      - 'Paired validation passes: the ascendc-docs-gen skill''s 交付前核对 procedure was run on the final tree, its result is recorded non-empty at $WORK_DIR/op/docs/VALIDATION.md with no ERROR, and the pairing gate (doc + README + link) passes.'
+      - 'README links the doc it ships with: grep -qF "docs/aclnn<Op>.md" $WORK_DIR/op/README.md.'
+      - 'Check claimed status codes against the installed header. Do not promise a runtime status for a call that cannot type-check, even if an earlier design grouped it with invalid values.'
+      - 'Describe the tested empty-tensor calling convention wherever applicable. State any required explicit strides with evidence, and distinguish caller obligations such as non-overlap from checks the generated Host performs.'
+      - 'The documented capability set matches the package: the docs state aclnn direct call only, no GE graph mode, no hand-written host Tiling, device_abi_version=1 without <op>_provider.so, and the documented prototype matches the installed public header.'
+    out_of_scope:
+      - Write only $WORK_DIR/op/docs/, $WORK_DIR/op/README.md, and the $WORK_DIR/docs symlink; do not modify package sources, tests, CMake, $WORK_DIR/spec/, $WORK_DIR/design/ or $WORK_DIR/requirements/.
+      - Do not change the public aclnn signature or any package source to make documentation easier; the docs document the existing interface.
+  - id: code-review
+    <<: *retry_then_exit
+    title: Review the finished DSL operator package and record the findings under $WORK_DIR/code-review/
+    depends_on: [doc-gen]
+    goal:
+      - Review the finished package under $WORK_DIR/op/ — build/opkit/aclnn/<stem>/ as the generated Host, op_dsl/ as the kernel and entry, plus the build, packaging and example code — and write the aggregated report to $WORK_DIR/code-review/CODE_REVIEW.md.
+      - 'Completion gate: the report exists and is internally consistent — the first-line status matches the FAIL finding count, every finding carries a unique ID with file:line evidence that resolves to a reviewed input, and the four code-to-design conformance checks are recorded under $WORK_DIR/code-review/checks/. This task is explicitly NOT gated on zero findings: findings are recorded for the downstream fix stage, never fixed here.'
+      - *basis
+      - *verify_build
+    approach:
+      - 'Audit the implementation against 实现参考依据表, API.md decisions, branch selections, measured JIT and AOT evidence, and the merged replay. Trace the actual implementation of each mechanism and check each reference supports the stated claim. Report unsupported API use, unexplained drift or unresolved probes with REF and branch IDs.'
+      - 'The assigned executor performs the code review. The review inputs are $WORK_DIR/op/op_dsl/, the shared build inputs under $WORK_DIR/op/common/ (build.sh, CMakeLists.txt, publish_opkit.py, stage_vendor.py, package/), $WORK_DIR/op/build.sh, $WORK_DIR/op/examples/ and the generated package under $WORK_DIR/op/build/opkit/ (read-only) instead of the packaged AscendC operator-package template layout; the report lands at $WORK_DIR/code-review/CODE_REVIEW.md. Verify concrete defects against spec and execution evidence; do not request edits to generated files or report an absent out-of-scope GE/AscendC layer as a defect.'
+      - Load the ascendc-code-review skill first (mandatory) and run its file-review workflow end to end over the generated C++ host layer under $WORK_DIR/op/build/opkit/aclnn/<stem>/ and the build/packaging scripts under $WORK_DIR/op/common/ (rule routing, per-clause review, line verification); every FAIL / SUSPICIOUS finding keeps its unique F / S ID, full file path, and line-verified line number. A finding against generated sources must name the generating declaration in $WORK_DIR/op/op_dsl/<stem>.py or the shared CMake, because generated sources are never hand-edited.
+      - 'For Host checks, set the scan root to op/build/opkit/aclnn/<stem> so build-directory exclusions do not hide generated sources. Scan op/examples/ separately. Report missing review inputs and mark affected checks incomplete.'
+      - Load the cannbot-dsl-code-reviewer skill (mandatory) and apply it to $WORK_DIR/op/op_dsl/<stem>.py; record its blocking and non-blocking conclusions in the same report.
+      - Read ../references/supplemental-review-checklist.md relative to this workflow file and apply its supplemental checks and reporting instructions to the existing review. Record each checklist ID and its conclusion in CODE_REVIEW.md. Group inapplicable legacy Tiling, GE and framework items with the specific IDs and scope reason. Review generated C++ against its generator and real runtime contract; findings may cite the reviewed sources, golden, specifications or compatibility baseline.
+      - 'Apply the four code-to-design conformance checks explicitly and record each conclusion with its evidence under $WORK_DIR/code-review/checks/<check>.md: (1) no-jit-fallback — the published module does not import torch_npu, generated binding helper names containing cannbotdsl are permitted, and libcust_opapi.so''s NEEDED list contains neither python nor cannbotdsl; (2) contract-consistency — compare public signatures with the installed header and spec. Compare the internal Owner().run arguments separately to host-params via dsl_check_entry.py. Internal launch parameters such as block count are not public ACLNN attributes. Compare rank, dtype and attribute checks with design/ACLNN-CONTRACT.md, and the published asserts respect the contract''s OpKit budget (rank <= 8, per-axis extent <= 1Mi); (3) abi-symbols — libcust_opapi.so exports both aclnn<Op>GetWorkspaceSize and aclnn<Op>, and every binPath/jsonPath in the installed binary_info_config.json resolves to a file; (4) dsl-redlines — the cannbot-dsl-code-reviewer conclusions for op_dsl are recorded with no unresolved blocking item, and the single-entry rule holds (one @opkit.aclnn("<Op>") plus one @aot.export("<Op>"), distinct @host symbol per specialization).'
+      - "Trace the AscendC interface, inference and branch coverage checks through design/Interface.md, InferShapeDtype.md, BranchRoute.md and Validation.md. Review the generated tiling/binding and actual DSL code against those files, including non-example sizes, dtype combinations, attributes, dispatch gaps and resource limits. Record each mismatch as a finding."
+      - 'For no-launch branches cross-check the merged replay against the actual entry, generated Host and control case in MIGRATION.md. Flag any unsupported launch count or missing path.'
+      - 'For contract-consistency check input view offsets as well as output strides. Compare each as_strided offset with the original descriptor and the installed shifted-input result. An accepted input that silently reads a different slice is a FAIL finding.'
+      - 'For same-shape compact outputs, trace how the Host derives legal strides on empty and singleton axes. Check the paired stride probe with zero offsets. An equality check against unchecked input strides can let two equally padded descriptors pass. Record a violated layout contract as a finding.'
+      - 'Fold the check results into the report: a failed check becomes at least one FAIL finding citing the offending location and evidence; an undecidable check is recorded as a SUSPICIOUS finding; a passing check contributes no finding.'
+    acceptance:
+      - 'Run "$PY" "$BASIS" release --work-dir "$WORK_DIR" --skills "$SKILLS". Require exit 0. Verify the review explicitly accounts for implementation deviations and unresolved risks by branch and REF ID. File checks alone do not establish semantic correctness.'
+      - 'test -s $WORK_DIR/code-review/CODE_REVIEW.md exits 0, and the four check records exist non-empty under $WORK_DIR/code-review/checks/: no-jit-fallback.md, contract-consistency.md, abi-symbols.md and dsl-redlines.md.'
+      - 'The report''s first line is a single status that matches its body: head -1 $WORK_DIR/code-review/CODE_REVIEW.md | grep -qE ''状态.*(通过|失败)'' exits 0, and it is 失败 exactly when at least one FAIL finding is listed (verifier cross-checks the finding list).'
+      - 'Every finding is re-checkable: each finding entry carries a unique ID, a severity, and a file path with line number that resolves to a reviewed input (verifier spot-checks); no finding lacks evidence.'
+      - Every supplemental checklist ID has a PASS / FAIL / SUSPICIOUS / N/A conclusion with evidence or an applicability reason in CODE_REVIEW.md; duplicate findings share the existing finding ID.
+      - *unit_evidence
+      - "The contract-consistency record traces every supported combination and dispatch class to the actual guard, selected implementation and executed evidence. An unsupported hot-path case without a general route is a finding, even when the example passes."
+    out_of_scope:
+      - 'Read-only over the code under review: do not modify anything under $WORK_DIR/op/, $WORK_DIR/design/, $WORK_DIR/spec/, the test suites, $WORK_DIR/op/tests/ttk/golden.py, or tolerances.'
+      - Do not fix any finding — remediation belongs to the downstream fix stage; write only under $WORK_DIR/code-review/ and run no builds or TTK batches.
+      - Do not hand-edit anything under $WORK_DIR/op/build/opkit/; a defect in generated host sources is reported against the generating declaration in $WORK_DIR/op/op_dsl/<stem>.py or the shared CMake, never patched in place.
+  - id: fix-findings
+    <<: *retry_then_exit
+    title: Fix every review finding and re-run the affected gates green
+    depends_on: [code-review]
+    goal:
+      - Close every FAIL finding recorded in $WORK_DIR/code-review/CODE_REVIEW.md by fixing the operator package, then re-run every gate the touched code feeds and leave it green; record each closure in $WORK_DIR/code-review/CODE_REVIEW_FIX.md.
+      - When review and independent checks identify no defects, record a no-op without code edits. Both paths must produce CODE_REVIEW_FIX.md and launch-design.json.
+      - 'Complete all applicable regression gates and seal the design before returning, including for a no-op.'
+      - *basis
+      - *ttk
+      - *build_env
+      - *verify_build
+    approach:
+      - 'Keep the frozen basis table, REF IDs, plan and branch evidence intact. Refresh op/build/basis-aot.json after rebuilding, including fresh installed proof for every AOT reference. If a fix invalidates the shared table stop and identify the design owner.'
+      - 'Inventory: read $WORK_DIR/code-review/CODE_REVIEW.md and its checks/ records; list every FAIL finding (ID, location, required fix). Independently confirm runtime launch and output layout checks even if the review found no issues. Assign an ID to any newly confirmed defect and preserve the review as originally written.'
+      - 'Account for every SUSPICIOUS item before deciding on a no-op. Record the evidence and disposition in CODE_REVIEW_FIX.md. Report any differences between the frozen design and measured behavior, including caller obligations and corrected memory totals. Require targeted probes for uncovered paths in docs-consistency-check. Treat confirmed defects as failures.'
+      - 'For DSL-E06, read the kernel metadata: pure VectorCore needs vector_core_num. Prefer querying get_platform_info() in @cbd.host with a positive capacity guard to preserve existing private slots if supported. Alternatively query in the public Python body, e.g. block_num = get_platform_info().vector_core_num, then Owner().run(..., block_num) and kernel[block_num](...). When adding a private launch scalar include dtypes.int64 in cbd.compile. Keep kernel partitioning based on get_block_num(). No new public argument. Remove stale fixed-count build help. If the frozen design itself prescribed the fixed count, reconcile ALL stale launch-policy passages, including any pseudocode, in design/DESIGN.md and design/ACLNN-CONTRACT.md. Only change host-params when a private slot has actually changed. An internal launch-policy documentation update alone requires verifying existing hashes, not republishing unchanged code. Preserve the original texts and a precise diff in code-review/. Rerun dsl_check_entry.py against that amended internal contract. Never edit the public ABI, spec, cases, tolerances, kernel formula or historical review.'
+      - 'Verify the caller output layout checks against ACLNN-CONTRACT.md. Check the original descriptors before any private view conversion. Independently verify the paired stride probe with zero offsets where applicable. Fix missing guards in the DSL declaration using the migration rules, preserve the public header and rerun the affected gates.'
+      - 'Recheck nonzero input offsets through every private view. Even if ordinary precision passed, fix any silent rebasing at the DSL declaration and repeat the shifted-input comparison. Keep the supported input domain intact.'
+      - 'For each real FAIL confirm the location before editing op/op_dsl/, op/common/ or op/examples/. Fix generated Host issues at the declaration. Keep test assets, coverage and tolerances unchanged. If a fix would change the public contract, stop and report the blocking conflict.'
+      - "If any build input changed, run ST once with the selected interpreter, refresh opkit-build.json including package_path and package_sha256, and repeat the dsl_release.py publication checks. Repeat the checks from aclnn-impl through e2e-blackbox in dependency order, running the isolated AOT proof before dsl_replay.py and integration before TTK (all serial phases, fresh attempts and index) for this exact new .run. Do not reuse results from an earlier package. Refresh the installed example and aot-proof.RECORD.md first, then precision.log, settings.json and preflight.json before TTK. Refresh postcheck.json after the clean-root phases. Rerun the unchanged root golden_invariant_check.py. Verify their timestamps and input hashes against the new package."
+      - 'Write code-review/CODE_REVIEW_FIX.md with each FAIL finding, fix and verification commands and results. If no fixes were required, record the no-op and skip rebuilding. In both cases record any retained DSL-E06 launch correction, including previously restored fixes, before sealing.'
+      - "After writing the fix or no-op record, always run \"$PY\" \"$SKILLS/ops-registry-invoke/scripts/dsl_recovery.py\" --work-dir \"$WORK_DIR\" --seal-design. Require exit 0 and code-review/launch-design.json before completing this node."
+    acceptance:
+      - 'Run "$PY" "$BASIS" release --work-dir "$WORK_DIR" --skills "$SKILLS". Require exit 0. Require matching proof for the final build and all resolved findings.'
+      - test -s $WORK_DIR/code-review/CODE_REVIEW_FIX.md exits 0; every FAIL finding ID listed in $WORK_DIR/code-review/CODE_REVIEW.md appears in CODE_REVIEW_FIX.md (verifier cross-checks the IDs one by one); the zero-findings case after confirmation is explicitly recorded as a no-op with no code modified.
+      - 'Even when FAIL count is zero, require a resolution or a specific follow-up check for each SUSPICIOUS ID. Do not claim support for an unmet requirement.'
+      - 'No confirmed defects: verify no code changes, no stale package and the explicit no-op record. Otherwise every FAIL must be resolved and the affected tests rerun, with merged whitebox results, ST PASS, positive precision, negative rejections, determinism, AOT missing/restore and lifecycle evidence for the final digest. Unresolved failures block delivery.'
+      - 'Verify the installed build and E2E report against the current .run SHA256. For DSL-E06, check the actual generated launch uses current device capacity; record the value of platform_query from plan.json when present. Inspect evidence, do not rebuild during verification.'
+      - 'Frozen assets unchanged: every cases CSV, $WORK_DIR/op/tests/ttk/golden.py, tolerances, $WORK_DIR/blackbox/ and public contract are unchanged. Design is frozen except a recorded DSL-E06 correction to internal launch policy and the private host-params list. Reject any inconsistency between the final launch logic and the design, including pseudocode. No changes to public declarations or math. Verify the diff and rerun entry checking, confirm unchanged ACLNN header, dynamic platform query in generated Host, get_block_num in the kernel, and recheck all evidence against the final digest.'
+      - 'For build input changes verify regeneration from source: $WORK_DIR/op/build/opkit/ was republished by common/publish_opkit.py after the last source change, $WORK_DIR/op/build/opkit-build.json postdates that change, and CODE_REVIEW_FIX.md records no manual edit under $WORK_DIR/op/build/opkit/.'
+      - "If rebuilt, require fresh installed and clean-root evidence on the final digest. Compare original and packaged Golden files, verify all suite IDs including the smoke, L0/L1/L2 and determinism against the frozen inputs, and check full branch replay."
+      - "For both a no-op and a repair, check code-review/launch-design.json against the original migration checkpoint and current design files. Independently review the full diff. Permit only DSL-E06 launch notes and private launch slots. Reject public changes."
+    out_of_scope:
+      - 'Modification whitelist: $WORK_DIR/op/op_dsl/, $WORK_DIR/op/common/, $WORK_DIR/op/examples/, plus the republished $WORK_DIR/op/build/opkit/ output, the build and test artifacts the gates regenerate including TTK runtime scratch and CODE_REVIEW_FIX.md. Only for DSL-E06 allow internal launch notes in design/{DESIGN,ACLNN-CONTRACT}.md and their before/diff evidence under code-review/. Always allow code-review/launch-design.json.'
+      - Never modify test cases, suite CSVs, the golden, tolerances or thresholds to force a gate green.
+      - Keep the original review and check records unchanged. Re-evaluate each finding against the final implementation and cite the new evidence in the fix record.
+  - id: docs-consistency-check
+    <<: *retry_then_migrate
+    title: Verify device launch, caller storage and public documentation against the final package
+    depends_on: [fix-findings]
+    goal:
+      - 'Confirm device launch and caller-owned layout using the published binary. Keep the reviewed implementation and package read-only.'
+      - 'Empirically verify the public docs of the finished operator ($WORK_DIR/op/docs/aclnn{OperatorName}.md and $WORK_DIR/op/README.md, exposed via the $WORK_DIR/docs symlink) against the final post-fix package: extract every machine-checkable claim — supported dtypes, formats, shape/rank ranges, attribute defaults, empty-tensor stances, constraints, and error semantics — and drive each through the real aclnn interface via TTK.'
+      - 'Probe documented capabilities with positive cases and out-of-scope inputs with valid TTK encodings that reach the Host. Reject crashes, missing evidence, invalid test encodings and output on a negative case.'
+      - 'Correct only factual documentation errors. For an implementation defect fail with a reproducible probe, descriptor, observed behavior and package digest for rollback to migration.'
+      - 'Finish only when all checkable claims are settled with concrete evidence, linked to cases, and paired documentation checks pass. If the installed skill provides a checklist rather than an executable validator, record each check and its evidence honestly.'
+      - *negative_run
+      - *null_proof
+      - *diagnose
+      - *entry
+      - *precision
+      - *ttk
+      - *phase
+      - *verify_build
+      - *layout
+    approach:
+      - 'Before delivery run "$PY" "$CHECK" --operator <Op> op/op_dsl/<stem>.py design/ACLNN-CONTRACT.md --plan op/build/opkit/aclnn/<stem>/plan.json. Inspect the actual generated tiling and binding. For exclusively VectorCore kernels the launch must use the queried vector_core_num. Counting Cube cores or adding an unused query is invalid. Mixed kernels follow their own verified scheduling contract.'
+      - 'Recheck the merged evidence with dsl_replay.py --check as in migration. Never rebuild or rewrite evidence here.'
+      - 'Probe compact outputs, paired invalid strides and supported input slices. Capture actual descriptors and positive controls under docs-consistency/.'
+      - 'Load ascendc-docs-gen for its final checklist. Use the same real checks and paths as doc-gen. Prefer targeted probes combining equivalent claims, with maintainable per-claim coverage.'
+      - 'Explicitly distinguish the verified build target from the actual tested device. Identify verification scope in the README, and do not claim untested platforms were validated. Check the commands can run from a fresh project root without build-tree dependencies. Inventory the claims: read both doc files end to end and list every checkable claim with its file:line, cross-checked against $WORK_DIR/spec/spec.yaml and the installed header $WORK_DIR/op/build/install/vendors/<stem>/op_api/include/aclnnop/aclnn_<stem>.h; this list becomes REPORT.md''s claim table (unique ID per claim).'
+      - 'Read code-review and the E2E dispatch table. Add positive probes for uncovered legal dispatch paths, including untested (rank, normalized axis) combinations. Cross the actual branch threshold with the smallest feasible input. Use nonempty inputs for computational paths and real empty descriptors for empty paths. Leave frozen suites unchanged.'
+      - 'Derive docs-consistency/cases/positive.csv and negative.csv from the public contract and documentation using valid TTK ACLNN encodings. For dynamic domains with remaining feasible inputs, include legal shapes absent from both frozen suites. Run "$PY" "$DSL_SCRIPTS/dsl_shape_coverage.py" docs-consistency/cases/positive.csv --against op/tests/ttk/cases.csv op/tests/ttk/blackbox_l1.csv. Record the new case IDs and actual device results in REPORT.md. Only for a fixed or exhausted feasible domain, omit --against, justify the exception and vary other supported factors.'
+      - 'Plan the complete claim-to-case table before starting TTK. Generate probe CSVs by column name with csv.DictWriter, including any extra cases. Check coverage, adapter encodings and thresholds together. Run every final positive probe ten times after ordinary probes pass. When correcting a probe, reuse only unaffected evidence with matching input.csv, Golden and library hashes. Rerun all affected comparisons and repeats.'
+      - *numerical_qa
+      - 'Apply the blackbox-gen peak-memory and work estimates to every new probe before execution. Verify independent dimension limits separately where their product would exceed the reference budget. Report infeasible combinations explicitly.'
+      - *empty_outputs
+      - 'Before execution prepare docs-consistency/cases/negative.rejections.csv with testcase_name,invalid_factor,control_id,expected_reason from the actual Host guard and scalar_count for scalar factors, as in preflight. Map each probe to a valid positive control in the claim table, preserve the map digest and verify the control and matched guard after execution.'
+      - 'Run "$PY" "$DSL_SCRIPTS/dsl_check_precision.py" on the positive probe CSV with --settings docs-consistency/settings.json, the same --repo, --operator, --plugin, --spec and current --vendor. Record both effective TTK modes. Keep negative tests separate.'
+      - 'Load op/tests/e2e/env.sh, then export VENDOR="$WORK_DIR/op/build/install/vendors/<stem>". Run bash "$DSL_SCRIPTS/dsl_run_phase.sh" <phase> for positive, negative, then docs-determinism. Use docs-consistency/cases/positive.csv for both positive and docs-determinism and negative.csv for negative. Run docs-determinism with --dl=1 --run=10 and "$ST_CHECK" determinism. Keep independent docs-consistency/results/<phase>-<attempt>/ evidence and publish each work-relative path in docs-consistency/results/<phase>.path only after success.'
+      - 'Run "$PY" "$DSL_SCRIPTS/dsl_postcheck.py" --work-dir "$WORK_DIR" --operator <Op> --vendor "$WORK_DIR/op/build/install/vendors/<stem>" --probes and save stdout to docs-consistency/postcheck.json. Require exit 0. A crash, NO_OUTPUT alone or a Golden failure cannot establish a Host rejection.'
+      - 'Only correct discrepancies where docs are wrong and the implementation agrees with spec. For code/spec conflicts record a blocker and fail. Preserve the paired-doc structure.'
+      - 'Re-validate after every doc edit and once on the final tree: rerun the ascendc-docs-gen skill''s 交付前核对 procedure and record each result at $WORK_DIR/docs-consistency/validation.md; iterate per its ERROR list until no ERROR remains.'
+      - 'Evidence: $WORK_DIR/docs-consistency/REPORT.md holds the claim table (ID | doc claim with file:line | case name | observed result cell | verdict), the commands run, and the fix history (mismatch ID -> doc edit); a code-side defect suspected behind a mismatch is attributed there, never patched in the doc''s place.'
+    acceptance:
+      - 'test -s $WORK_DIR/docs-consistency/REPORT.md exits 0 and it holds the settled claim table: every checkable claim from both doc files appears exactly once with a verdict of match, mismatch-fixed (naming the doc location edited), or N/A with reason; the zero-mismatch case is explicitly recorded as a no-op with no doc modified.'
+      - 'The final entry check with --plan passes. Confirm that the capacity used by the generated launch matches its kernel coreType, including vector_core_num for pure VectorCore.'
+      - 'For each compact ND output that can have a nontrivial layout, the final probe CSV and raw results prove rejection of both a padded stride and nonzero offset (explicit Host parameter error). Include those rows in the negative suite. Recheck the final digest and input checksums.'
+      - 'Distinguish call signatures from runtime validation. For a required by-value scalar, omission and list arguments are signature errors. Cite the installed prototype or a compile-only check, correct any contrary runtime claim, and test actual out-of-range scalar values separately. Never invoke a mismatched ABI.'
+      - 'Cases cover the claims: the positive and negative CSVs under $WORK_DIR/docs-consistency/cases/ are non-empty, and every executable claim maps to at least one case row recorded in REPORT.md.'
+      - 'Reconcile every previously uncovered legal path in the E2E dispatch table to a passing ID on the same package. Recompute the path from the executed input. Keep resource exclusions explicit and never count them as passes.'
+      - 'For a required scalar reduction axis, verify the union of positive probes, L0 and L1 with dsl_shape_coverage.py --axis-attr <name> --axis-ranks <applicable ranks> and --against both original suites. Apply only to ranks with all positions reachable. When the input shapes are fixed or exhausted, check a temporary union without --against. For restricted axes check the applicable subset explicitly.'
+      - 'Independently run dsl_shape_coverage.py on the final positive CSV with --against both frozen suites. Require new legal input shapes unless the supported domain is fixed or all feasible shapes have already been tested. Check coverage against §8.2.1 as well as the docs; undocumented required inputs cannot become negative cases.'
+      - 'Rerun "$PY" "$DSL_SCRIPTS/dsl_postcheck.py" --work-dir "$WORK_DIR" --operator <Op> --vendor "$WORK_DIR/op/build/install/vendors/<stem>" --probes. Require exit 0, identical docs-consistency/postcheck.json, valid evidence.sha256 and inputs.sha256, and the same package digest as E2E. Match all claims to positive results or specific Host errors with controls. Require docs-consistency/results/docs-determinism.path and determinism.json proving ten matching runs per final positive ID via "$ST_CHECK". Never substitute L0 results.'
+      - 'Verify the positive probe settings against the actual installed TTK comparator. Compare the mixed limits and cross_check level with the recorded TTK checkout.'
+      - 'Validator green on the final tree: $WORK_DIR/docs-consistency/validation.md is non-empty, the ascendc-docs-gen skill''s 交付前核对 procedure records no ERROR, and the pairing gate (doc + README + link) passes.'
+      - 'Verify that reviewed implementation, package, design, spec, branch conditions, frozen test assets, golden and tolerances are unchanged. Any implementation defect blocks delivery.'
+    out_of_scope:
+      - 'Write only under docs-consistency/, the two public docs and normal TTK runtime scratch. Never edit the implementation, build outputs or review records.'
+      - 'Never make an invalid probe pass by weakening requirements, changing expected results, loosening precision, editing generated Host files or dropping cases. Any unrelated implementation defect remains a blocker.'
+      - Do not regenerate the docs wholesale; this task patches deltas found by empirical checks only.
+  - id: deliver
+    <<: *retry_then_exit
+    title: Assemble the delivery manifest, hash the .run and prove the quick-verification commands re-run
+    depends_on: [docs-consistency-check]
+    goal:
+      - 'Produce the delivery package description for this run: $WORK_DIR/delivery/MANIFEST.md and MANIFEST.json (project inventory, .run path and sha256, whitebox branch results, blackbox results, docs, review records, environment baseline), $WORK_DIR/delivery/sha256.txt, and $WORK_DIR/delivery/QUICKSTART.md with the exact commands to rebuild, install, run the example, run the TTK aclnn suite and run the ST entry.'
+      - 'Completion gate: every path the manifest lists exists, the recorded digest matches the .run, and every documented quick-verification command was actually re-run once from a clean shell with its outcome recorded. Test against the same vendor and exact .run digest you will deliver. Document the actual tested platform.'
+      - *basis
+      - *ttk
+      - *build_env
+      - *verify_build
+    approach:
+      - 'Run "$PY" "$BASIS" release --work-dir "$WORK_DIR" --skills "$SKILLS" > delivery/implementation-evidence.json. Link the summary, DESIGN.md, API.md, any decision probes, branch evidence and op/build/basis-aot.json in the delivery manifest.'
+      - Inventory $WORK_DIR/op (op_dsl/, common/, examples/, tests/ttk/, tests/st/, docs/, README.md), the generated package under $WORK_DIR/op/build/opkit/, the installed vendor tree and the produced .run under $WORK_DIR/op/build/output/; write the inventory into MANIFEST.md and MANIFEST.json.
+      - 'Hash the package: sha256sum the .run into $WORK_DIR/delivery/sha256.txt.'
+      - "Include root golden.py, golden_invariant_check.py, blackbox/WORKFLOW_PROVENANCE.json and the common design documents in the manifest and check their digests. Identify which capabilities were measured and which are documented limits. This ACLNN package has no hand-written graph registration, C++ tiling UT or GE-dependent adapters."
+      - 'Collect the evidence pointers: per branch key the whitebox report under $WORK_DIR/branches/<key>/whitebox/REPORT.md with its N/N result, the e2e record $WORK_DIR/op/tests/e2e/E2E.RECORD.md with l0/l1/l2 and determinism, the AOT proof record, the docs validation record, and the code review report plus fix record.'
+      - 'Record the environment baseline from $WORK_DIR/env/dsl-env.json: interpreter, cannbot-dsl and opkit versions, CANN version, verified compiler target and the detected arch.'
+      - 'Require all planned branches to have passed merged replay; report any gaps and stop rather than shipping a partial implementation.'
+      - 'Write delivery/QUICKSTART.md. The two vendor overrides are distinct: use <STEM>_VENDOR for examples/run.sh and OP_PKG for tests/ttk/run.sh. Resolve the exact environment variable from common/examples/run.sh. Check the resolved library path, not only the exit code. Rehearse the documented standalone commands in a fresh source-only copy under delivery/ (exclude build and caches). Use this sandbox for the rebuild and ST. Separately install the original hashed .run in a fresh directory and run the example and TTK with its vendor, forwarding the frozen --seed and --input-dist, --compare mixed and the documented cross_check retry options for failed positive IDs; never rebuild over the original. Use absolute paths for the interpreter, TTK and install root. Record commands and outcomes in delivery/QUICKSTART.RECORD.md.'
+      - 'Run "$PY" "$DSL_SCRIPTS/dsl_postcheck.py" --work-dir "$WORK_DIR" --operator <Op> --vendor "$WORK_DIR/op/build/e2e-install/vendors/<stem>" and save stdout as delivery/verified.json. Require exit 0 and compare it with op/tests/e2e/postcheck.json.'
+      - 'After the last standalone test stop only the xpu-server started by this run, verifying recorded process identity first. Leave shared servers running.'
+    acceptance:
+      - 'Run "$PY" "$BASIS" release --work-dir "$WORK_DIR" --skills "$SKILLS". Require exit 0. Compare stdout to delivery/implementation-evidence.json. Match the digest to verified.json. Confirm every planned REF risk has been settled by the required mode on the actual implementation, with no unresolved or unsupported item.'
+      - 'Independently rerun "$PY" "$DSL_SCRIPTS/dsl_postcheck.py" --work-dir "$WORK_DIR" --operator <Op> --vendor "$WORK_DIR/op/build/e2e-install/vendors/<stem>" and "$PY" "$DSL_SCRIPTS/dsl_postcheck.py" --work-dir "$WORK_DIR" --operator <Op> --vendor "$WORK_DIR/op/build/install/vendors/<stem>" --probes. Require exit 0 and identical verified.json and docs-consistency/postcheck.json respectively.'
+      - test -s $WORK_DIR/delivery/MANIFEST.md && test -s $WORK_DIR/delivery/MANIFEST.json exits 0, MANIFEST.json parses as JSON, and every path it lists exists.
+      - 'The digest matches: sha256sum -c $WORK_DIR/delivery/sha256.txt succeeds from $WORK_DIR/delivery.'
+      - test -s $WORK_DIR/delivery/QUICKSTART.md && test -s $WORK_DIR/delivery/QUICKSTART.RECORD.md exits 0, and QUICKSTART.RECORD.md covers every documented command. Require exit 0 except a recorded mixed precision failure adjudicated by a successful cross_check on the exact failed IDs.
+      - 'Check each command against its own log. Record the standalone example and ST separately. Only attribute negative cases to a command whose log shows those rejections. Distinguish the original installed vendor from the sandbox rebuild.'
+      - 'Every branch in BranchCatalog has a passing branch report and a complete merged replay. Recheck dsl_replay.py --check as in replay-merged-whitebox without rebuilding. The delivery digest is the same one exercised by E2E and the clean-restore test.'
+      - 'Run "$PY" "$SKILLS/ops-registry-invoke/scripts/dsl_recovery.py" --work-dir "$WORK_DIR" --check. Reconcile every historical implementation failure listed in MIGRATION.md against a passing regression on this exact release, including documentation probes. Missing, stale or contradicted evidence blocks delivery.'
+      - 'Reference any corrections to design claims and the results of follow-up checks. No unresolved correctness issue may remain at delivery.'
+      - 'Trace the supported combinations and limits from §8.2.1 through the branch matrix to successful ACLNN results on the delivered digest. Report measured coverage separately from documented limits, including distinct L1 input shapes, additional probes and any resource exclusions.'
+      - 'The environment baseline is recorded: the manifest carries the interpreter, the cannbot-dsl and opkit versions, the CANN version and verified compiler target as recorded in $WORK_DIR/env/dsl-env.json.'
+      - Nothing outside $WORK_DIR was created or modified by this node (verifier checks).
+      - "The final package, reference oracle and test artifacts match the reviewed inputs. All applicable review findings are closed. No non-DSL framework or performance verification is claimed without actual evidence."
+    out_of_scope:
+      - 'Write only under delivery/ plus normal TTK runtime scratch. Use a clean copy for rebuilding. Leave op/, frozen suites, original .run, design and review inputs unchanged.'
+      - Do not push anything, do not open a PR, and do not modify the plugin, its skills or any workflow YAML.
