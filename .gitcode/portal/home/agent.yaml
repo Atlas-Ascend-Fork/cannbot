@@ -19,4 +19,4 @@ replay:
   title: CANNBot 算子开发案例回放
   prompt: 请开发一个支持FP32的add算子，并验证精度。
   play: 开始回放
-  again: 重新播放
+  again: 返回

@@ -72,7 +72,7 @@ legal:
 
 ### 首屏回放与首页素材
 
-在 `home/agent.yaml` 的 `replay` 中配置回放入口、固定问题和播放按钮。原生 DSH 客户端和录制的会话来自 [原站 FP32 add 案例](https://cann.cannbot.cn/dsh-native-replay-v3/)，随 `static/native-replay/` 一起发布。会话事件在 `replay-transport-download.js` 内，`portal-controls.js` 控制只读启动与重播，运行状态沿用原生计时。
+在 `home/agent.yaml` 的 `replay` 中配置回放入口、固定问题和按钮文案（`play` 为开始按钮，`again` 为结束后的返回按钮）。原生 DSH 客户端和录制的会话来自 [原站 FP32 add 案例](https://cann.cannbot.cn/dsh-native-replay-v3/)，随 `static/native-replay/` 一起发布。会话事件在 `replay-transport-download.js` 内，`portal-controls.js` 控制启动和返回。回放结束后点击“返回”会恢复初始对话框和预设问题，用户再次点击才会开始回放。
 
 | 位置（相对本目录） | 在这里维护 |
 |---|---|

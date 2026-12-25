@@ -11,16 +11,10 @@
   const params = new URLSearchParams(location.search);
   globalThis.cannbotReplayLogo = params.get('logo') || '../img/cannbot-dsh-mark.svg';
   const play = params.get('play') || '开始回放';
-  const again = params.get('again') || '重新播放';
+  const back = params.get('again') || '返回';
   let trigger;
   let started = false;
   let sawRunning = false;
-  let autoplay = params.has('restart');
-  if (autoplay) {
-    const clean = new URL(location.href);
-    clean.searchParams.delete('restart');
-    history.replaceState(history.state, '', clean);
-  }
 
   function sync() {
     const card = document.querySelector('[data-composer-card]');
@@ -46,10 +40,8 @@
       trigger.addEventListener('click', () => {
         if (started) {
           if (!sawRunning || document.querySelector('[data-chat-running]')) return;
-          const url = new URL(location.href);
-          url.hash = '';
-          url.searchParams.set('restart', '1');
-          location.replace(url);
+          // Drop the session hash and reopen the original draft in this frame.
+          location.replace(location.pathname + location.search);
           return;
         }
         const submit = document.querySelector('[data-composer-card]')?.querySelector('button[aria-label="发送消息"],button[aria-label="Send message"]');
@@ -62,12 +54,8 @@
     if (trigger.parentElement !== host) host.append(trigger);
     const locked = started && !finished;
     if (trigger.disabled !== locked) trigger.disabled = locked;
-    trigger.setAttribute('aria-label', finished ? again : play);
-    if (finished && !trigger.textContent) trigger.textContent = again + ' ↻';
-    if (autoplay && !started) {
-      autoplay = false;
-      trigger.click();
-    }
+    trigger.setAttribute('aria-label', finished ? back : play);
+    if (finished && !trigger.textContent) trigger.textContent = '← ' + back;
   }
 
   const observer = new MutationObserver(sync);
