@@ -30,3 +30,21 @@ MS 流水可用 `--report-dir "$CHILD" --case-id "$CASE"` 生成可合并的诊�
 - 查 `limitations`。零时长 BIU 事件、`OriBiuData` 末段仍忙、无有效起始记录时，保留已观测区间并标明缺口。若只有 JSON，需另查原始日志中是否有丢点。仿真周期、板上流水窗口、应用耗时分别展示。
 
 [渲染脚本](../scripts/render_pipeline_trace.py) 用 `--trace` 接收 Chrome Trace，指定 `--tool npusim|msopprof|msprof`、`--source Simulation|Board` 和已核实的 `--time-unit us`。板上 msopprof 多通道文件还需用 `--pid core0.veccore0` 等选取单个通道。保留各分片的原始字节，归一化副本另存。完整参数见 `python scripts/render_pipeline_trace.py --help`。
+
+## A/B 对比归因
+
+用 [pipeline_diff.py](../scripts/pipeline_diff.py) 离线对比两份同口径流水记录的 `busy_time`、`internal_gap_time`、`overlap_ratio`、核间倾斜与 `synchronization_counts`：
+
+```bash
+python scripts/pipeline_diff.py --baseline "$BASE_METRICS_OR_TRACE" --candidate "$CAND_METRICS_OR_TRACE" --kind npusim --format text
+python scripts/pipeline_diff.py --baseline "$BASE_REPORT_JSON" --candidate "$CAND_REPORT_JSON" --launch-index 0 --format json --output "$OUT/pipeline-diff.json"
+```
+
+| `--kind` | 芯片 | 流水类型 | 支持的导出 / 报告 |
+|---|---|---|---|
+| `npusim` | Ascend 950+ | 单卡 CA 指令级仿真（`Simulation`，`core`） | CA SQLite DB（`ticks`）、`trace_coreN[_分片号].json[.gz]`（`us`）、`tool-npusim` 报告（多核合并、多 launch 加 `--launch-index`）或 `pipeline_metrics.py` JSON |
+| `msopprof` | 板上：Ascend（含 950）；仿真：910B/C | Pipe/Instr 时间线（`Board`，`subcore` 独立时钟）或旧平台指令级仿真（`Simulation`） | `trace.json`、`dump/timeline.bin.0`（`incomplete`）、`ms_pipeline_report` 或 `pipeline_metrics.py` JSON |
+| `msprof` | 支持 BIU 的 Ascend 芯片 | BIU 指令状态/Perf 时间线（`Board`，`group`） | `biu_perf.db`（`syscnt`）、Biu Perf Trace（`us`）、`ms_pipeline_report` 或 `pipeline_metrics.py` JSON（需 `--window` 时先导出 JSON） |
+
+- 要求 `kind`、`source`、`time_unit`、`clock_scope` 四项一致且含区间时间戳（无区间时间戳的统计型汇总不适用）；核数不一致或状态非 `available` 时输出 `warnings`，核数不一致时跳过总量型归因标签。
+- `findings[]` 输出 `overlap_improved` / `overlap_regressed`、`internal_gap_reduced` / `internal_gap_increased`、`scalar_overhead_reduced` / `scalar_overhead_increased`、`sync_markers_reduced` / `sync_markers_increased`、`tail_core_skew_improved` / `tail_core_skew_worsened`、`busy_time_reduced` / `busy_time_increased` 或 `no_material_change`。文本模式同时标注 `[pair]` 或 `[lane]`。

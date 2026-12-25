@@ -42,3 +42,4 @@ description: 查询 Ascend 性能工具与指标，采集和解读算子计时�
 - [调用清单](references/collection.md#首采和恢复)　`python scripts/report_contract.py --initialize --inventory-only --context "$CTX" --out "$DIR"`。普通初始化通常还采 BasicInfo。ready 表示可读，reviewed 标明归属复核。
 - [正式比较](../ops-perf-acceptance-criteria/references/performance-collection.md)每样本独立启动。单 kernel 用 msopprof 的 `kernel_timing`，任一侧含相依多 kernel 时两侧都用 msprof 的 `invocation_timing`，保持自然顺序和缓存。
 - [汇总与复用](references/collection.md#汇总与复用)　`python scripts/profile_report.py --report "$CHILD" --out "$NEW"`。可重复传 `--report`，支持 `--reuse` 或 `--analysis`。
+- [流水 A/B 对比](references/pipeline-metrics.md#ab-对比归因)　`python scripts/pipeline_diff.py --baseline "$BASE" --candidate "$CAND" --format text` 对比两份同口径流水记录（NPUSim 950+ CA 指令级仿真、`msopprof` 上板 Pipe/Instr 或 910B/C 仿真、`msprof` 上板 BIU）。
