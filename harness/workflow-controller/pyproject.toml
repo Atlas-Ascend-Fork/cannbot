@@ -19,6 +19,7 @@ dependencies = [
 dev = [
     "workflow-controller-plugin-fake-driver",
     "workflow-controller-plugin-graph",
+    "workflow-controller-web",
     "import-linter>=2.13,<3",
     "pytest>=8.0",
     "pytest-asyncio>=0.24",
@@ -37,12 +38,14 @@ package = false
 workflow-controller-kernel = { workspace = true }
 workflow-controller-plugin-fake-driver = { workspace = true }
 workflow-controller-plugin-graph = { workspace = true }
+workflow-controller-web = { workspace = true }
 
 [tool.uv.workspace]
 members = [
     "packages/kernel",
     "packages/plugins/fake-driver",
     "packages/plugins/graph",
+    "packages/web",
 ]
 
 [tool.ruff]
@@ -61,11 +64,12 @@ ignore = ["E501", "RUF001", "RUF002", "RUF003", "N815", "E402"]
 "tests/**" = ["B009", "B010"]
 "packages/*/kernel_tests/**" = ["B009", "B010"]
 "packages/plugins/*/tests/**" = ["B009", "B010"]
+"packages/*/web_tests/**" = ["B009", "B010"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["workflow_controller"]
 # tests 归入 local-folder 分区（顺序在 first-party 之后），与检查器结论一致
-known-local-folder = ["tests", "kernel_tests"]
+known-local-folder = ["tests", "kernel_tests", "web_tests"]
 
 [tool.codespell]
 # CANN 生态专名与 Naive UI 组件名等合法词汇；deriver 为既有设计术语
@@ -100,6 +104,14 @@ forbidden_modules = [
     "workflow_controller.core",
     "workflow_controller.plugins",
 ]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+id = "console-plugin-agnostic"
+name = "Web console must not import concrete plugins (routers are mounted by the kernel)"
+type = "forbidden"
+source_modules = ["workflow_controller.web"]
+forbidden_modules = ["workflow_controller.plugins"]
 allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]
@@ -148,6 +160,50 @@ forbidden_modules = [
     "workflow_controller.store",
     "workflow_controller.support",
     "workflow_controller.watchdog",
+    "workflow_controller.web",
+]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+id = "web-not-imported"
+name = "Kernel, plugins and plugin SDK must not import the web console"
+type = "forbidden"
+source_modules = [
+    "workflow_controller.__main__",
+    "workflow_controller.api",
+    "workflow_controller.config",
+    "workflow_controller.core",
+    "workflow_controller.driver",
+    "workflow_controller.event",
+    "workflow_controller.headless",
+    "workflow_controller.hooks",
+    "workflow_controller.logging_config",
+    "workflow_controller.plugin",
+    "workflow_controller.plugins",
+    "workflow_controller.session",
+    "workflow_controller.store",
+    "workflow_controller.support",
+    "workflow_controller.watchdog",
+]
+forbidden_modules = ["workflow_controller.web"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+id = "web-leaf-layering"
+name = "Web leaf modules (spa, boot, devserver) must not import the kernel or the web composition root"
+type = "forbidden"
+source_modules = [
+    "workflow_controller.web.spa",
+    "workflow_controller.web.boot",
+    "workflow_controller.web.devserver",
+]
+forbidden_modules = [
+    "workflow_controller.api",
+    "workflow_controller.config",
+    "workflow_controller.core",
+    "workflow_controller.web.app",
+    "workflow_controller.web.cli",
+    "workflow_controller.web.console",
 ]
 allow_indirect_imports = true
 

@@ -22,6 +22,7 @@ members = [
     "workflow-controller-kernel",
     "workflow-controller-plugin-fake-driver",
     "workflow-controller-plugin-graph",
+    "workflow-controller-web",
 ]
 
 [[package]]
@@ -2160,6 +2161,7 @@ dev = [
     { name = "types-pyyaml" },
     { name = "workflow-controller-plugin-fake-driver" },
     { name = "workflow-controller-plugin-graph" },
+    { name = "workflow-controller-web" },
 ]
 
 [package.metadata]
@@ -2178,6 +2180,7 @@ dev = [
     { name = "types-pyyaml", specifier = ">=6.0" },
     { name = "workflow-controller-plugin-fake-driver", editable = "packages/plugins/fake-driver" },
     { name = "workflow-controller-plugin-graph", editable = "packages/plugins/graph" },
+    { name = "workflow-controller-web", editable = "packages/web" },
 ]
 
 [[package]]
@@ -2268,6 +2271,17 @@ name = "workflow-controller-plugin-graph"
 version = "0.1.0"
 source = { editable = "packages/plugins/graph" }
 dependencies = [
+    { name = "workflow-controller-kernel" },
+]
+
+[[package]]
+name = "workflow-controller-web"
+version = "0.1.0"
+source = { editable = "packages/web" }
+dependencies = [
+    { name = "click" },
+    { name = "fastapi" },
+    { name = "uvicorn" },
     { name = "workflow-controller-kernel" },
 ]
 

@@ -1,0 +1,39 @@
+# Copyright (c) 2026 Huawei Technologies Co., Ltd.
+# This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+# CANN Open Software License Agreement Version 2.0 (the "License").
+# Please refer to the License for details. You may not use this file except in compliance with the License.
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+# INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
+# See LICENSE in the root of the software repository for the full text of the License.
+
+[build-system]
+requires = ["setuptools>=75.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "workflow-controller-web"
+version = "0.1.0"
+description = "Workflow Controller graph 控制台：内核 HTTP API 之上的插件路由挂载与前端 SPA"
+requires-python = ">=3.12"
+license = "LicenseRef-CANN-2.0"
+authors = [{ name = "Workflow Controller Contributors" }]
+dependencies = [
+    "click>=8.0",
+    "fastapi>=0.115",
+    "uvicorn>=0.32",
+    "workflow-controller-kernel",
+]
+
+[project.scripts]
+workflow-controller-web = "workflow_controller.web.cli:main"
+
+[tool.uv.sources]
+workflow-controller-kernel = { workspace = true }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["workflow_controller*"]
+namespaces = true
+
+[tool.setuptools.package-data]
+"workflow_controller.web" = ["frontend/dist/**/*"]
