@@ -8,7 +8,7 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # -----------------------------------------------------------------------------------------------------------
 
-import importlib.util
+import importlib
 from itertools import product
 import json
 import math
@@ -19,9 +19,17 @@ import tempfile
 import unittest
 
 path = Path(__file__).resolve().parents[1] / "workflows/evaluate_performance.py"
-spec = importlib.util.spec_from_file_location("evaluate_performance", path)
-module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
+
+
+def _load_module():
+    """把 workflows/evaluate_performance.py 当顶层模块导入（workflows/ 不是包）。"""
+    workflows_dir = path.parent
+    if str(workflows_dir) not in sys.path:
+        sys.path.insert(0, str(workflows_dir))
+    return importlib.import_module("evaluate_performance")
+
+
+module = _load_module()
 
 
 def report(values):

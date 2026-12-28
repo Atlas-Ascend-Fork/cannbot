@@ -53,6 +53,7 @@ import dataclasses
 import datetime
 import json
 import logging
+import math
 import os
 import queue
 import re
@@ -234,8 +235,84 @@ def _pair_with_benchmark(by_num: dict, bench_dir: str):
             continue
         info["task_py"] = task_py
         info["task_json"] = task_json
+        info["dist"] = load_dist_meta(task_py, info["op_name"])
         ops.append(info)
     return ops, problems
+
+
+def load_dist_meta(task_py: str, op_name: str):
+    """读取任务旁的 ``_dist.json``；单卡任务返回 None。
+
+    损坏的文件、非对象顶层或非正整数 ``world_size`` 一律记成 ``error``，
+    交由调度阶段拒绝：这里默认成 1 或保留负数都会生成 ``--nproc_per_node 0/-2``
+    这种根本起不来的命令。
+    """
+    path = os.path.join(os.path.dirname(task_py), f"{op_name}_dist.json")
+    if not os.path.isfile(path):
+        return None
+    data = load_json(path) or {}
+    # 顶层类型必须先判再访问键：load_json 对合法但非对象的 JSON（1、true、
+    # "abc"、[...]）会原样返回，此时 "键 in data" 直接在标量上抛
+    # TypeError，整批配对被中断，进不到下面的错误记录分支。
+    if not isinstance(data, dict):
+        return {
+            "path": path,
+            "world_size": 0,
+            "harness": "fused",
+            "error": f"顶层必须是 JSON 对象，收到 {type(data).__name__}",
+        }
+    if "_load_error" in data:
+        return {"path": path, "world_size": 0, "harness": "fused",
+                "error": str(data["_load_error"])}
+    test = data.get("test") if isinstance(data.get("test"), dict) else {}
+    raw_size = data.get("world_size")
+    world_size = 0
+    error = ""
+    if raw_size is None:
+        error = "缺少必填字段 world_size"
+    elif isinstance(raw_size, bool) or not isinstance(raw_size, int):
+        error = f"world_size 必须为正整数，收到 {raw_size!r}"
+    elif raw_size < 1:
+        error = f"world_size 必须为正整数，收到 {raw_size!r}"
+    else:
+        world_size = raw_size
+    meta = {
+        "path": path,
+        "world_size": world_size,
+        "harness": test.get("harness", "fused"),
+    }
+    # test.launch 必须随元信息保留：_want_launch_check 要据此决定是否为
+    # fused_bench 追加 --check-launch-count；丢掉 check="none"/"static" 会被
+    # 默认成 runtime，误开计数分支并因缺少运行时上限判失败。
+    if test:
+        meta["test"] = dict(test)
+    if error:
+        meta["error"] = error
+    return meta
+
+
+def contiguous_groups(devices: list, size: int) -> tuple[list, list]:
+    """把可用卡切成连续卡组；返回 (卡组, 未成组卡)。"""
+    if size <= 1:
+        return [], list(devices)
+    groups = []
+    remaining = []
+    run = []
+    for device in sorted(devices):
+        if run and device != run[-1] + 1:
+            _flush_group_run(run, size, groups, remaining)
+            run = []
+        run.append(device)
+    _flush_group_run(run, size, groups, remaining)
+    return groups, remaining
+
+
+def _flush_group_run(run: list, size: int, groups: list, remaining: list) -> None:
+    index = 0
+    while index + size <= len(run):
+        groups.append(run[index:index + size])
+        index += size
+    remaining.extend(run[index:])
 
 
 def _filter_by_bench_file(ops: list, bench_file: str, problems: list):
@@ -305,6 +382,11 @@ def summarize_failures(verify_data, max_items=3):
     return "; ".join(items)
 
 
+def build_result(op, device):
+    """公开的结果模板：构造单算子的初始结果 dict（内部实现见 _new_result）。"""
+    return _new_result(op, device)
+
+
 def _new_result(op, device):
     """构造单个算子的初始结果 dict。"""
     return {
@@ -332,7 +414,7 @@ def _new_result(op, device):
     }
 
 
-def _prepare_work_dir(op, work_dir):
+def prepare_work_dir(op, work_dir):
     """铺好验证目录：基线 .py 两份 + 实现 .py + 用例 .json 两份。
 
     verify.py 会 import {op_name}_torch.py，基线闸门校验 {op_name}.py，
@@ -347,6 +429,14 @@ def _prepare_work_dir(op, work_dir):
     # 任务里可能按任一名字硬编码读 json，两个名字都放一份
     shutil.copy(op["task_json"], os.path.join(work_dir, f"{op_name}.json"))
     shutil.copy(op["task_json"], os.path.join(work_dir, f"{op_name}_torch.json"))
+    # 分布式任务（EP-MoE 等）的拓扑旁文件：AST 白名单与 fused_verify/fused_bench
+    # 都依赖它读取 world_size / delivery / test 契约，必须随任务一起搬进验证目录。
+    dist_meta = op.get("dist") or {}
+    dist_json = dist_meta.get("path") or os.path.join(
+        os.path.dirname(op["task_py"]), f"{op_name}_dist.json"
+    )
+    if os.path.isfile(dist_json):
+        shutil.copy(dist_json, os.path.join(work_dir, f"{op_name}_dist.json"))
 
 
 @dataclasses.dataclass
@@ -391,10 +481,15 @@ def _run_freeze(ctx: StageContext):
 def _run_ast_check(ctx: StageContext):
     """AST 退化检查，结果写入 result。"""
     result = ctx.result
+    # 分布式任务必须在工作目录中的副本上做 AST：副本旁有 _dist.json，
+    # validate_triton_impl.py 才能条件化放行 triton_dist / shmem。
+    target = ctx.op["impl_file"]
+    if ctx.op.get("dist"):
+        target = ctx.work_file(f"{ctx.op['op_name']}_triton_ascend_impl.py")
     cmd = [
         sys.executable,
         ctx.script("validate_triton_impl.py"),
-        ctx.op["impl_file"],
+        target,
         "--json",
     ]
     rc, stdout, stderr = run_command(cmd, timeout=180, cwd=ctx.work_dir, env=ctx.env)
@@ -408,10 +503,66 @@ def _run_ast_check(ctx: StageContext):
         result["ast_reason"] = (ast_data.get("suggestion") or "AST 校验失败")[:600]
 
 
-def _run_verify(ctx: StageContext, timeout, non_compute):
-    """精度验证，结果写入 result。"""
-    result = ctx.result
-    output_json = ctx.work_file("verify_result.json")
+def _want_launch_check(op) -> bool:
+    """任务契约要求运行时 launch 计数，或显式给了上限，就打开检查。"""
+    dist = op.get("dist") or {}
+    test = dist.get("test") if isinstance(dist.get("test"), dict) else {}
+    launch = test.get("launch") if isinstance(test.get("launch"), dict) else {}
+    if launch.get("max_kernel_launches") is not None:
+        return True
+    return str(launch.get("check", "runtime")) == "runtime"
+
+
+def _dist_world_size(op) -> int:
+    dist = op.get("dist") or {}
+    return int(dist.get("world_size") or 0)
+
+
+RDZV_BASE_PORT = 29500
+
+
+def torchrun_bin() -> str:
+    return shutil.which("torchrun") or "torchrun"
+
+
+def torchrun_prefix(world_size: int, master_port=None) -> list:
+    """torchrun 的公共前缀；脚本必须是其后的第一个位置参数。
+
+    torchrun 会自行启动 Python，并把第一个位置参数当作训练脚本，
+    因此这里不允许再传 sys.executable。多个卡组会并发各起一个 torchrun，
+    必须用 ``master_port`` 隔离 rendezvous，否则 TCPStore 抢同一个 29500。
+    """
+    prefix = [torchrun_bin(), "--nproc_per_node", str(world_size)]
+    if master_port is not None:
+        prefix.extend(["--master_port", str(master_port)])
+    return prefix
+
+
+def _rdzv_port(op) -> int:
+    """每个任务一个独立的 rendezvous 端口，按算子编号顺序递增。"""
+    base = int(os.environ.get("CANN_TORCHRUN_BASE_PORT", RDZV_BASE_PORT))
+    return base + int((op or {}).get("op_num") or 0)
+
+
+def fused_cmd(ctx: StageContext, script_name: str, output_json) -> list:
+    """分布式任务的多进程命令骨架：fused_verify / fused_bench 共用同一形态。"""
+    return torchrun_prefix(_dist_world_size(ctx.op), _rdzv_port(ctx.op)) + [
+        ctx.script(script_name),
+        "--op_name",
+        ctx.op["op_name"],
+        "--verify_dir",
+        ctx.work_dir,
+        "--impl-name",
+        "triton_ascend_impl",
+        "--output",
+        output_json,
+    ]
+
+
+def _verify_cmd(ctx: StageContext, timeout, output_json, non_compute) -> list:
+    """单卡走 verify.py，分布式任务走 fused_verify.py。"""
+    if ctx.op.get("dist"):
+        return fused_cmd(ctx, "fused_verify.py", output_json)
     cmd = [
         sys.executable,
         ctx.script("verify.py"),
@@ -428,38 +579,18 @@ def _run_verify(ctx: StageContext, timeout, non_compute):
     ]
     if non_compute:
         cmd.append("--non-compute")
-    rc, _stdout, stderr = run_command(
-        cmd, timeout=timeout + 180, cwd=ctx.work_dir, env=ctx.env
-    )
-
-    verify_data = load_json(output_json)
-    if verify_data is None or "_load_error" in verify_data:
-        result["verify_status"] = "FAIL"
-        result["verify_error_summary"] = (
-            f"verify_result.json 未生成或读取失败 (rc={rc}): {stderr[-300:]}"
-        )
-        return
-
-    result["verify_total_cases"] = verify_data.get("total_cases", 0)
-    result["verify_passed_cases"] = verify_data.get("passed_cases", 0)
-    result["verify_failed_cases"] = verify_data.get("failed_cases", 0)
-    all_passed = (
-        result["verify_passed_cases"] == result["verify_total_cases"]
-        and result["verify_total_cases"] > 0
-    )
-    result["verify_status"] = "PASS" if all_passed else "FAIL"
-    if not all_passed:
-        result["verify_error_summary"] = summarize_failures(verify_data)
+    return cmd
 
 
-def _run_benchmark(ctx: StageContext, args):
-    """性能测试，结果写入 result。
-
-    benchmark.py 自带 verify 闸门：未通过精度的实现会被 exit 2 拒绝。仅当用户
-    显式跳过 verify 阶段时才附加 --verify_not_required 放行。
-    """
-    result = ctx.result
-    output_json = ctx.work_file("perf_result.json")
+def bench_cmd(ctx: StageContext, args, output_json) -> list:
+    """单卡走 benchmark.py，分布式任务走 fused_bench.py。"""
+    if ctx.op.get("dist"):
+        # fused_bench 的 warmup/iterations 取 _dist.json.test.perf，不映射 benchmark 的 repeats
+        cmd = fused_cmd(ctx, "fused_bench.py", output_json)
+        # 任务契约要求运行时 launch 检查时必须真的打开开关，否则脚本不进计数分支
+        if _want_launch_check(ctx.op):
+            cmd.append("--check-launch-count")
+        return cmd
     cmd = [
         sys.executable,
         ctx.script("benchmark.py"),
@@ -478,18 +609,37 @@ def _run_benchmark(ctx: StageContext, args):
     ]
     if "verify" not in args.stage_set:
         cmd.append("--verify_not_required")
-    rc, _stdout, stderr = run_command(
-        cmd, timeout=args.benchmark_timeout, cwd=ctx.work_dir, env=ctx.env
-    )
+    return cmd
 
-    perf = load_json(output_json)
+
+def _apply_verify_result(result, verify_data, rc, stderr):
+    """把 verify_result.json 的数值字段写进 result。"""
+    if verify_data is None or "_load_error" in verify_data:
+        result["verify_status"] = "FAIL"
+        result["verify_error_summary"] = (
+            f"verify_result.json 未生成或读取失败 (rc={rc}): {stderr[-300:]}"
+        )
+        return
+    result["verify_total_cases"] = verify_data.get("total_cases", 0)
+    result["verify_passed_cases"] = verify_data.get("passed_cases", 0)
+    result["verify_failed_cases"] = verify_data.get("failed_cases", 0)
+    all_passed = (
+        result["verify_passed_cases"] == result["verify_total_cases"]
+        and result["verify_total_cases"] > 0
+    )
+    result["verify_status"] = "PASS" if all_passed else "FAIL"
+    if not all_passed:
+        result["verify_error_summary"] = summarize_failures(verify_data)
+
+
+def _apply_bench_result(result, perf, rc, stderr):
+    """把 perf_result.json 的数值字段写进 result。"""
     if perf is None or "_load_error" in perf:
         result["benchmark_status"] = "FAIL"
         result["benchmark_error"] = (
             f"perf_result.json 未生成或读取失败 (rc={rc}): {stderr[-300:]}"
         )
         return
-
     result["speedup_vs_torch"] = perf.get("speedup_vs_torch")
     # 全用例失败时 benchmark.py 会写入显式 null，用 (x or {}) 防御
     result["impl_avg_latency_ms"] = (perf.get("implementation") or {}).get(
@@ -500,13 +650,52 @@ def _run_benchmark(ctx: StageContext, args):
     )
     bench_passed = perf.get("passed_cases", 0)
     bench_total = perf.get("total_cases", 0)
+    # 计时用例全过但 launch 契约冲突时，fused_bench 以 exit 2 收场并写
+    # contract_conflict；只看 passed/total 会把冲突悄悄吃成 PASS。
+    conflict = bool(perf.get("contract_conflict"))
     result["benchmark_status"] = (
-        "PASS" if (bench_total and bench_passed == bench_total) else "FAIL"
+        "PASS" if (bench_total and bench_passed == bench_total and not conflict)
+        else "FAIL"
     )
     if result["benchmark_status"] == "FAIL":
+        detail = perf.get("contract_conflict_reason") or ""
         result["benchmark_error"] = (
-            f"{bench_passed}/{bench_total} 用例通过; {stderr[-200:]}"
+            f"{bench_passed}/{bench_total} 用例通过; "
+            f"{detail[:300]}; {stderr[-200:]}"
         )
+
+
+def _run_verify(ctx: StageContext, timeout, non_compute):
+    """精度验证，结果写入 result。分布式任务改用 fused_verify.py + torchrun。"""
+    output_json = ctx.work_file("verify_result.json")
+    cmd = _verify_cmd(ctx, timeout, output_json, non_compute)
+    rc, _stdout, stderr = run_command(
+        cmd, timeout=timeout + 180, cwd=ctx.work_dir, env=ctx.env
+    )
+    _apply_verify_result(ctx.result, load_json(output_json), rc, stderr)
+
+
+def _run_benchmark(ctx: StageContext, args):
+    """性能测试，结果写入 result。
+
+    benchmark.py 自带 verify 闸门：未通过精度的实现会被 exit 2 拒绝。仅当用户
+    显式跳过 verify 阶段时才附加 --verify_not_required 放行。
+    """
+    output_json = ctx.work_file("perf_result.json")
+    cmd = bench_cmd(ctx, args, output_json)
+    rc, _stdout, stderr = run_command(
+        cmd, timeout=args.benchmark_timeout, cwd=ctx.work_dir, env=ctx.env
+    )
+    _apply_bench_result(ctx.result, load_json(output_json), rc, stderr)
+
+
+def run_benchmark_stage(ctx: StageContext, args):
+    """公开的性能测试入口：跑 benchmark / fused_bench 并把结果写回 ctx.result。
+
+    单独暴露出来是为了让测试经由公开接口验证任务契约（test.launch.check）
+    到命令行开关的接线，而不必去碰内部私有函数。
+    """
+    return _run_benchmark(ctx, args)
 
 
 def _record_stage_exception(result, stage, exc):
@@ -559,19 +748,26 @@ def _run_selected_stages(ctx: StageContext, args, stage_ref):
 
 
 def test_operator(op, device, args):
-    """对单个算子执行 AST + 精度校验，返回结果 dict。"""
-    result = _new_result(op, device)
+    """对单个算子执行 AST + 精度校验，返回结果 dict。
+
+    ``device`` 可以是单卡号，也可以是分布式任务占用的连续卡组列表。
+    """
+    devices = list(device) if isinstance(device, (list, tuple)) else [device]
+    device_label = ",".join(str(item) for item in devices)
+    result = _new_result(op, device_label)
     start_time = time.time()
     work_dir = tempfile.mkdtemp(prefix=f"archverify_{op['op_name']}_")
 
     env = os.environ.copy()
-    # torch_npu 只认 ASCEND_RT_VISIBLE_DEVICES；ASCEND_DEVICE_ID 一并设上但不能只设它
-    env["ASCEND_RT_VISIBLE_DEVICES"] = str(device)
-    env["ASCEND_DEVICE_ID"] = str(device)
+    # torch_npu 只认 ASCEND_RT_VISIBLE_DEVICES；ASCEND_DEVICE_ID 一并设上但不能只设它。
+    # 分布式任务把整组卡都放进可见列表，由 torchrun 按 local rank 映射。
+    env["ASCEND_RT_VISIBLE_DEVICES"] = ",".join(str(item) for item in devices)
+    if len(devices) == 1:
+        env["ASCEND_DEVICE_ID"] = str(devices[0])
 
     stage_ref = ["prep"]
     try:
-        _prepare_work_dir(op, work_dir)
+        prepare_work_dir(op, work_dir)
         ctx = StageContext(
             scripts_dir=args.scripts_dir,
             op=op,
@@ -656,17 +852,34 @@ class WorkerContext:
     total: int
 
 
-def worker(device, task_queue, wctx: WorkerContext):
-    """单张卡的工作线程：从队列取算子，跑完写 CSV。"""
+def _take_task(task_queue, devices):
+    """按本卡组的真实卡数取任务，返回 None 表示队列里没有能跑的任务。
+
+    分布式队列按 capacity 装着取：装满 4 卡的卡组可以领 4 卡任务，2 卡卡组
+    永远领不到 4 卡任务（否则 torchrun 要起 4 个 rank 却只有 2 张可见卡）。
+    """
+    if isinstance(task_queue, DistTaskQueue):
+        return task_queue.take_for(len(devices))
+    try:
+        op = task_queue.get_nowait()
+    except queue.Empty:
+        return None
+    if op.get("dist") and _dist_world_size(op) > len(devices):
+        # FIFO 队列里出现装不下的分布式任务：放回队尾，留给更大的卡组
+        task_queue.put(op)
+        return None
+    return op
+
+
+def _worker_loop(device_label, devices, task_queue, wctx: WorkerContext):
     results = wctx.results
     while True:
-        try:
-            op = task_queue.get_nowait()
-        except queue.Empty:
+        op = _take_task(task_queue, devices)
+        if op is None:
             return
         try:
-            _log(logging.INFO, "[NPU %s] 开始 %s", device, op["op_name"])
-            result = test_operator(op, device, wctx.args)
+            _log(logging.INFO, "[NPU %s] 开始 %s", device_label, op["op_name"])
+            result = test_operator(op, devices, wctx.args)
             results.append(result)
             try:
                 append_csv_row(result, wctx.output_path)
@@ -674,7 +887,7 @@ def worker(device, task_queue, wctx: WorkerContext):
                 _log(
                     logging.ERROR,
                     "[NPU %s] 写入 CSV 失败，跳过落盘 %s: %s",
-                    device,
+                    device_label,
                     op["op_name"],
                     e,
                 )
@@ -683,7 +896,7 @@ def worker(device, task_queue, wctx: WorkerContext):
             _log(
                 logging.INFO,
                 "[NPU %s] 完成 %s -> %s | 用例 %s/%s | AST %s | 加速比 %s | %.1fs (%d/%d)",
-                device,
+                device_label,
                 op["op_name"],
                 _display_status(result),
                 result["verify_passed_cases"],
@@ -696,6 +909,11 @@ def worker(device, task_queue, wctx: WorkerContext):
             )
         finally:
             task_queue.task_done()
+
+
+def worker(device, task_queue, wctx: WorkerContext):
+    """单张卡的工作线程：从队列取算子，跑完写 CSV。"""
+    _worker_loop(str(device), [device], task_queue, wctx)
 
 
 def _fmt_ms(v):
@@ -1338,6 +1556,43 @@ def _log_plan(args, plan: "RunPlan"):
             )
 
 
+def _dist_error(op) -> str:
+    """返回 ``_dist.json`` 的硬错误（损坏 / 非对象 / world_size 非法），没有则空串。"""
+    return (op.get("dist") or {}).get("error") or ""
+
+
+def _contiguous_card_groups(op_groups, devices):
+    """把“按任务装箱”的结果映射成连续卡组，返回 ``(卡组, 已放置任务, 剩余卡)``。"""
+    free = sorted(devices)
+    card_groups = []
+    placed = []
+    for group in op_groups:
+        size = _dist_world_size(group[0]) if group else 1
+        chosen = _take_contiguous(free, size)
+        if chosen is None:
+            continue  # 这组拿不到连续卡，成员留给调用方判不可调度
+        free = [dev for dev in free if dev not in chosen]
+        card_groups.append(chosen)
+        placed.extend(group)
+    return card_groups, placed, free
+
+
+def _take_contiguous(devices, size):
+    """从可用卡里取一段长度 >= size 的连续卡；取不到返回 None。"""
+    if size <= 0:
+        return None
+    run = []
+    for device in devices:
+        if run and device != run[-1] + 1:
+            if len(run) >= size:
+                return run[:size]
+            run = []
+        run.append(device)
+    if len(run) >= size:
+        return run[:size]
+    return None
+
+
 def _log_dry_run(ops):
     logger.info("\n--dry-run 配对结果:")
     for op in ops:
@@ -1355,28 +1610,328 @@ def _log_dry_run(ops):
         )
 
 
+def latest_contiguous_capacity(devices) -> int:
+    """可用卡里最长的一段连续卡数；批跑按它判断任务是否可能被调度。"""
+    capacity = 0
+    run = 0
+    previous = None
+    for device in sorted(devices):
+        run = run + 1 if previous is not None and device == previous + 1 else 1
+        previous = device
+        capacity = max(capacity, run)
+    return capacity
+
+
+class DistTaskQueue:
+    """按 world_size 分桶的分布式任务队列。
+
+    卡组是**可复用 worker**：跑完一个任务回到队列取下一个，并发只受卡组数
+    限制。若所有任务放进同一个 FIFO，2 卡卡组会把排在后面的 4 卡任务也领走，
+    torchrun 要起 4 个 rank 却只有 2 张可见卡，本来能跑的任务直接失败。
+    分桶后取任务只从 capacity 装得下的桶里取，且优先消化大任务。
+    """
+
+    def __init__(self, ops=None):
+        self._buckets = {}
+        self._taken = []
+        self._mutex = threading.Lock()
+        for op in ops or ():
+            self.put(op)
+
+    def put(self, op):
+        """按任务自身的 world_size 入桶。"""
+        self._bucket(_dist_world_size(op)).put(op)
+
+    def world_sizes(self) -> list:
+        with self._mutex:
+            return sorted(self._buckets)
+
+    def take_for(self, capacity: int):
+        """取一个 world_size <= capacity 的任务；没有可跑任务时返回 None。
+
+        取走的桶记在 ``self._taken`` 上，``task_done`` 只在该桶上打点：计数队列的
+        task_done 必须与 get 一一对应，否则会报 called too many times。
+        """
+        for world_size in reversed(self.world_sizes()):
+            if world_size > capacity:
+                continue
+            try:
+                op = self._buckets[world_size].get_nowait()
+            except queue.Empty:
+                continue
+            with self._mutex:
+                self._taken.append(world_size)
+            return op
+        return None
+
+    def get_nowait(self):
+        """FIFO 风格取值（不校验容量），供按目标卡数取任务的调用方使用。"""
+        op = self.take_for(math.inf)
+        if op is None:
+            raise queue.Empty
+        return op
+
+    def task_done(self):
+        with self._mutex:
+            if not self._taken:
+                return
+            world_size = self._taken.pop()
+        self._buckets[world_size].task_done()
+
+    def empty(self) -> bool:
+        return not any(
+            not self._buckets[world_size].empty()
+            for world_size in self.world_sizes()
+        )
+
+    def _bucket(self, world_size) -> queue.Queue:
+        """取（必要时创建）某个 world_size 对应的桶；私有辅助放在公共方法之后。"""
+        with self._mutex:
+            return self._buckets.setdefault(world_size, queue.Queue())
+
+
+def bucket_queue(ops):
+    """把分布式任务装成按 world_size 分桶的队列。"""
+    return DistTaskQueue(ops)
+
+
+def contiguous_segments(devices):
+    """把可用卡按连续性切成若干段，返回每段的卡号列表。"""
+    segments = []
+    current = []
+    for device in sorted(devices):
+        if current and device != current[-1] + 1:
+            segments.append(current)
+            current = []
+        current.append(device)
+    if current:
+        segments.append(current)
+    return segments
+
+
+def _group_sizes(length, buckets):
+    """一段 length 张卡上选出卡组尺寸序列：每种待跑桶尽量都有卡组，余卡切满。"""
+    usable = [size for size in buckets if 0 < size <= length]
+    if not usable:
+        return []
+    chosen = []
+    left = length
+    # 从大到小逐个桶：能放就切一副，放不下就跳过——跳过的桶由别段卡组
+    # 或本段更小的卡组兜底（worker 按 capacity 取任务，小卡组跑不了大任务）。
+    for need in usable:
+        if need <= left:
+            chosen.append(need)
+            left -= need
+    # 余卡按能放下的最大桶尺寸切满，把并行度做到最高。
+    while left > 0:
+        fitting = [size for size in usable if size <= left]
+        if not fitting:
+            break
+        size = fitting[0]
+        chosen.append(size)
+        left -= size
+    return chosen
+
+
+def crate_card_groups(devices, world_sizes):
+    """按任务桶的实际分布切卡组，返回卡组列表（每副是一段互不重叠的连续卡）。"""
+    # 卡组是可复用 worker：并行度只取决于「同时能有几副卡组」，与任务个数无关。
+    # 卡组尺寸直接取自待跑桶的 world_size 分布：每种桶至少一副卡组，余卡再用
+    # 最大可用桶尺寸切满，因此不会出现与任何桶都不匹配的怪尺寸，也不会为了
+    # 满足某个桶而让另一个桶完全没有卡组。
+    buckets = sorted({size for size in world_sizes if size > 0}, reverse=True)
+    if not buckets:
+        return []
+    groups = []
+    for segment in contiguous_segments(devices):
+        sizes = _group_sizes(len(segment), buckets)
+        start = 0
+        for size in sizes:
+            groups.append(list(segment[start:start + size]))
+            start += size
+    return groups
+
+
+def split_tasks_for_devices(ops, devices):
+    """把算子分成单卡队列与分布式调度队列。
+
+    分布式任务需要 world_size 张连续卡，但卡组是**可复用 worker**：跑完一个
+    任务就还回队列取下一个，所以任务数多于并发卡组数也能全部执行。卡组尺寸
+    直接取自待跑桶的 world_size 分布（crate_card_groups）：每种桶至少一副卡组，
+    余卡再按最大可用桶尺寸切满。worker 只取 capacity 装得下的桶，4 卡任务
+    永远不会被 2 卡组领走。
+
+    只有自身 world_size 超过最长连续卡段（任何卡组都装不下，含卡组构造
+    失败）才判不可调度；损坏的 _dist.json 单独返回，由调用方按原因记录。
+    单卡任务只用卡组之外的剩余卡，两类不交错，避免 HCCL 进程与单卡进程抢
+    同一张卡。返回 (single_queue, dist_queue, groups, unschedulable)。
+    """
+    dist_ops = [op for op in ops if op.get("dist")]
+    single_ops = [op for op in ops if not op.get("dist")]
+
+    # 先剔除损坏的 _dist.json（含非正整数 world_size）：它们连卡数都不可信，
+    # 不能进任何队列，否则会拼出 --nproc_per_node 0/-2 这种起不来的命令。
+    broken = [op for op in dist_ops if _dist_error(op) or _dist_world_size(op) < 1]
+    broken_ids = {id(op) for op in broken}
+    dist_ops = [op for op in dist_ops if id(op) not in broken_ids]
+    if not dist_ops:
+        single_queue = queue.Queue()
+        for op in single_ops:
+            single_queue.put(op)
+        return single_queue, None, [], broken
+
+    # 卡组容量取最大 world_size：每个卡段切一副，跑完的任务把卡组还回队列
+    max_w = max(_dist_world_size(op) for op in dist_ops)
+    if max_w <= 1:
+        single_queue = queue.Queue()
+        for op in single_ops + dist_ops:
+            single_queue.put(op)
+        return single_queue, None, [], broken
+
+    # 卡组按「能跑得起的最大任务」切：每个卡段一副 size 卡组，跑完的任务把
+    # 卡组还回队列给后面的任务复用，不再一人一组。size 取 fitting 里最大的
+    # world_size，而不是剩下的 max_w 任务——后者装不下的大任务不该拖累小任务。
+    widest = latest_contiguous_capacity(devices)
+    too_wide = [op for op in dist_ops if _dist_world_size(op) > widest]
+    fitting = [op for op in dist_ops if _dist_world_size(op) <= widest]
+    if not fitting:
+        single_queue = queue.Queue()
+        for op in single_ops:
+            single_queue.put(op)
+        return single_queue, None, [], broken + too_wide
+
+    # 卡组按任务桶的实际分布切：每种待跑桶至少一副对应尺寸的卡组，余卡再
+    # 用最大可用桶尺寸切满。卡组可复用，所以并行度只取决于「同时有几副卡组」，
+    # 与任务个数无关——任务多于卡组时排队等卡组，不需要所有任务同时占卡。
+    card_groups = crate_card_groups(devices, {_dist_world_size(op) for op in fitting})
+    if not card_groups:
+        # 拿不到任何卡组：装得下的任务也无处可去，一并按不可调度记录
+        single_queue = queue.Queue()
+        for op in single_ops:
+            single_queue.put(op)
+        return single_queue, None, [], broken + dist_ops
+
+    single_queue = queue.Queue()
+    for op in single_ops:
+        single_queue.put(op)
+
+    # 装得下的任务全部进分桶队列排队，由可复用卡组按容量取走
+    dist_queue = bucket_queue(fitting)
+    return single_queue, dist_queue, card_groups, broken + too_wide
+
+
+def record_unschedulable(ops, results, output_path, devices):
+    """装不下的分布式任务：自身 world_size 超过最长连续卡段，记 FAIL 并写原因。"""
+    widest = latest_contiguous_capacity(devices)
+    for op in ops:
+        result = _new_result(op, "-")
+        result["verify_status"] = "FAIL"
+        result["verify_error_summary"] = (
+            f"分布式任务需要 {_dist_world_size(op)} 张连续卡，"
+            f"可用卡 {sorted(devices)} 最长只有 {widest} 张连续卡，"
+            f"无法组成卡组"
+        )
+        results.append(result)
+        append_csv_row(result, output_path)
+        _log(logging.WARNING, "[SKIP] %s: %s", op["op_name"],
+             result["verify_error_summary"])
+
+
+def schedule_domain(ops, devices):
+    """把任务拆成五类：单卡队列、分布式分桶队列、卡组、损坏任务、装不下的任务。
+
+    不可调度只有两类：_dist.json 损坏、或自身 world_size 超过最长连续卡段
+    （含卡组构造失败）。其余分布式任务一律进队列排队，由可复用卡组执行。
+    """
+    single_queue, dist_queue, groups, unschedulable = split_tasks_for_devices(
+        ops, devices
+    )
+    broken = []
+    too_wide = []
+    for op in unschedulable:
+        if (op.get("dist") or {}).get("error") or _dist_world_size(op) < 1:
+            broken.append(op)
+        else:
+            too_wide.append(op)
+    return single_queue, dist_queue, groups, broken, too_wide
+
+
+def record_dist_error(ops, results, output_path):
+    """损坏的 ``_dist.json`` 直接判 FAIL 并写清原因，不进入任何调度队列。"""
+    for op in ops:
+        result = _new_result(op, "-")
+        result["verify_status"] = "FAIL"
+        result["verify_error_summary"] = (
+            f"_dist.json 不可用：{_dist_error(op)}"
+        )
+        results.append(result)
+        append_csv_row(result, output_path)
+        _log(logging.WARNING, "[SKIP] %s: %s", op["op_name"],
+             result["verify_error_summary"])
+
+
+def record_unrunnable(broken, too_wide, results, output_path, devices):
+    if broken:
+        record_dist_error(broken, results, output_path)
+    if too_wide:
+        record_unschedulable(too_wide, results, output_path, devices)
+    return len(broken) + len(too_wide)
+
+
 def _run_all(ops, devices, args, output_path):
     """多卡并行跑完全部算子，返回 (results, elapsed)。"""
-    task_queue = queue.Queue()
-    for op in ops:
-        task_queue.put(op)
-
+    single_queue, dist_queue, groups, broken, too_wide = schedule_domain(
+        ops, devices
+    )
     results = []
     start = time.time()
     wctx = WorkerContext(
         args=args, results=results, output_path=output_path, total=len(ops)
     )
-    threads = [
-        threading.Thread(
-            target=worker, args=(dev, task_queue, wctx), name=f"npu{dev}", daemon=True
+    if broken or too_wide:
+        wctx.total -= record_unrunnable(
+            broken, too_wide, results, output_path, devices
         )
-        for dev in devices
-    ]
+
+    threads = []
+    for dev in leftover_devices(groups, devices):
+        threads.append(threading.Thread(
+            target=worker, args=(dev, single_queue, wctx),
+            name=f"npu{dev}", daemon=True,
+        ))
+    # 每个卡组一个可复用的 worker 线程：跑完当前任务后回到队列取下一个
+    for index, group in enumerate(groups):
+        label = ",".join(str(dev) for dev in group)
+        threads.append(threading.Thread(
+            target=_worker_loop, args=(label, group, dist_queue, wctx),
+            name=f"dist{index}_{label}", daemon=True,
+        ))
     for t in threads:
         t.start()
     for t in threads:
         t.join()
+    if not single_queue.empty():
+        # 所有卡都被分布式卡组占用：卡组释放后再顺序跑剩余单卡任务
+        target = groups[0] if groups else [devices[0]]
+        _worker_loop(
+            ",".join(str(dev) for dev in target), target, single_queue, wctx
+        )
     return results, time.time() - start
+
+
+def run_all(ops, devices, args, output_path):
+    """公开的批跑入口：按卡分配队列、起 worker、跑完返回 (results, elapsed)。
+
+    暴露它供测试驱动真实的调度循环（worker / 卡组复用 / 契约拒绝），
+    测试不必直接调用以 _ 开头的内部函数。
+    """
+    return _run_all(ops, devices, args, output_path)
+
+
+def leftover_devices(groups, devices):
+    """分配给单卡 worker 的卡：卡组之外的剩余卡。"""
+    grouped = {dev for group in groups for dev in group}
+    return [dev for dev in devices if dev not in grouped]
 
 
 def main():

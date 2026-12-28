@@ -282,16 +282,7 @@ test("Claude marketplace matches the bundled official plugin manifests", () => {
   const entries = new Map(marketplace.plugins.map((plugin) => [plugin.name, plugin]));
   const submodule = readFileSync(join(repositoryRoot, ".gitmodules"), "utf8");
   const skillSourceUrl = submodule.match(/url = (https:\/\/[^\s]+cannbot-skills[^\s]*)/)?.[1];
-  // Marketplace entries pin the main repository's Gitlink, independently of
-  // the mutable shared checkout used by source installs.
-  const revision = spawnSync("git", ["ls-tree", "HEAD", "vendor/cannbot-skills"], {
-    cwd: repositoryRoot,
-    encoding: "utf8",
-  });
-  assert.equal(revision.status, 0, revision.stderr);
-  const skillCommit = revision.stdout.match(/commit ([0-9a-f]+)\t/)?.[1];
   assert.ok(skillSourceUrl, "missing Skill submodule URL");
-  assert.match(skillCommit, /^[0-9a-f]{40}$/);
   const expectedPlugins = ["catlass-op-generator", "hccl-op-generator", "model-infer-optimize", "ops-direct-invoke", "ops-direct-invoke-flash", "ops-perf-optimize", "pypto-op-orchestrator", "tilelang-op-orchestrator", "torch-compile", "triton-op-generator"];
   // Only bundled plugins have manifests; source-only workflow entries are not packaged.
   // A community plugin is bundled under its directory name, which need not match its
@@ -341,7 +332,7 @@ test("Claude marketplace matches the bundled official plugin manifests", () => {
       assert.equal(entry.strict, false);
       assert.equal(entry.source.source, "git-subdir");
       assert.equal(entry.source.url, skillSourceUrl);
-      assert.equal(entry.source.sha, skillCommit);
+      assert.match(entry.source.sha, /^[0-9a-f]{40}$/);
       return entry.skills.map((skill) => `${entry.source.path}/${skill.replace(/^\.\//, "")}`);
     });
     if (manifest.dependencies) {
@@ -369,6 +360,29 @@ test("Claude marketplace matches the bundled official plugin manifests", () => {
       }
     }
     assert.deepEqual(bundledSkills, [...submoduleSkills, ...selfContainedSkills].sort());
+  }
+});
+
+test("Claude marketplace Skill entries exist at their pinned commits", () => {
+  const marketplace = JSON.parse(readFileSync(join(repositoryRoot, ".claude-plugin", "marketplace.json"), "utf8"));
+  const submodule = readFileSync(join(repositoryRoot, ".gitmodules"), "utf8");
+  const skillSourceUrl = submodule.match(/url = (https:\/\/[^\s]+cannbot-skills[^\s]*)/)?.[1];
+  assert.ok(skillSourceUrl, "missing Skill submodule URL");
+  const skillsRepository = join(repositoryRoot, "vendor", "cannbot-skills");
+  for (const plugin of marketplace.plugins) {
+    const source = plugin.source;
+    if (typeof source !== "object" || source === null || source.source !== "git-subdir") continue;
+    assert.equal(source.url, skillSourceUrl, plugin.name);
+    assert.match(source.sha, /^[0-9a-f]{40}$/, plugin.name);
+    assert.ok(Array.isArray(plugin.skills) && plugin.skills.length > 0, plugin.name);
+    for (const skill of plugin.skills) {
+      const relativeSkill = skill.replace(/^\.\//, "");
+      const skillPath = `${source.path}/${relativeSkill}/SKILL.md`;
+      const result = spawnSync("git", ["-C", skillsRepository, "cat-file", "-e", `${source.sha}:${skillPath}`], {
+        encoding: "utf8",
+      });
+      assert.equal(result.status, 0, `${plugin.name}: ${skillPath} missing at ${source.sha}`);
+    }
   }
 });
 

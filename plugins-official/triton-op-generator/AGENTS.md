@@ -250,6 +250,16 @@ prompt 提供了用户标杆文件时，若用户文件未被改写而记录却�
 **优先级 4：标准算子任务（Mode A）**
 普通 PyTorch 实现文件，无 GPU kernel 相关特征时，走标准 Mode A 流程。
 
+### 分布式任务检测（`_dist.json`，强制）
+
+任务 `.py` 同目录存在 `{op_name}_dist.json` 时，本次任务按多卡/融合任务处理（`dist_mode=true`）：
+
+- 读 `world_size`（缺省 `1`）、`delivery.mode`（缺省 `host_orchestrated`）、`test.harness`（缺省 `fused`），Phase 0 记录 `dist_mode`、`dist_world_size`、`delivery_source="task_file"`。
+- `golden_device` 仍为 `npu`；拓扑（world_size / roles / capacity）**只来自 `_dist.json`**，不得写死进任务 `.py` 或生成代码。
+- NPU 预检：需要 `dist_world_size` 张可用卡；用 `fused_verify.py --self-check --cases 0`（金标与实现同源）验证 HCCL 进程组链路，失败按 B 类终止并记录错误原文。
+- `_dist.json` 不可读、`world_size` 非正整数、`delivery` 与顶层扁平旧字段（`max_kernel_launches`）冲突时，A 类终止，不进入 Phase 1。
+- 任务契约优先于项目 config：`delivery` 覆盖 `triton_op_generator.config.json`；precheck 记录生效值与来源（`task` / `config` / `prompt`）。
+
 **路径推导规则**（必须通过 bash 工具探测确认）：
 
 - `op_name` = 描述文件名去掉 `.py` 后缀
@@ -330,8 +340,9 @@ print(json.dumps(cfg, ensure_ascii=False))
 PY
 ```
 
-3. 回读打印三键；与实际判定不一致视为 A 类，重写后再继续。
-4. 在 report/precheck 记录判定依据（prompt 原文片段 → 结论映射）。
+- 回读打印三键；与实际判定不一致视为 A 类，重写后再继续。
+- 在 report/precheck 记录判定依据（prompt 原文片段 → 结论映射）。
+- 任务带 `_dist.json` 时，`delivery` 以任务文件为准（`delivery_source="task_file"`）；config 中的上述三键只作为无任务覆盖时的默认值，仍写入并在 precheck 记录 `delivery_contract_source`。
 
 ---
 
@@ -470,6 +481,7 @@ python3 skills/triton-op-verifier/scripts/freeze_baseline.py \
 | 判别特征（满足任意一条） | `category` 判定方式 |
 |---|---|
 | 算子写法落在 attention 五大类之一：**一 标准类**（基准三段式，或只加 mask／改 head 索引／改分块流式）、**二 压缩类**（K/V 取数前插一段）、**三 稀疏类**（KV 循环前插「选哪些块」）、**四 线性类**（整个换掉，无 softmax）、**五 专用类**（换目标函数或数据组织） | **必须显式读 KB 路由卡 `$KB_ROOT/ops/triton/guides/constraints/attention_writing_classification.md`**，由它定细分 `category` 与约束卡路径；`precheck.json` 增记 `index_card` 与 `writing_class`。跳过路由卡就拿不到 `category`，Step 1 门禁不通过。**新增 attention 变体改路由卡，不改本表。** |
+| 算子语义含 MoE / EP / MC2，或任务目录带 `_dist.json`（`dist_mode=true`） | **必须显式读 KB 路由卡 `$KB_ROOT/ops/triton/guides/constraints/moe_dist_writing_classification.md`**，由它定细分 `category`（`moe_dist` / `moe_fused`）与约束卡路径；`precheck.json` 增记 `index_card`、`writing_class`、`dist_mode`。不得按 attention 五大类或非注意力类强行归类。 |
 | 其他（第六大类「非注意力」） | 参考约束卡索引 `constraints/index.md`，按算子语义匹配类别名 |
 
 > ⚠️ 按**写法**分（打开 kernel 看骨架），不按降本手段分——Longformer 按手段是稀疏，
@@ -478,7 +490,9 @@ python3 skills/triton-op-verifier/scripts/freeze_baseline.py \
 1. **读取类别约束卡**（强制显式读取）：用 Read 工具直接读取
    `$KB_ROOT/ops/triton/guides/constraints/{category}_constraints.md`
    （类别名换算：`-` 换 `_` 加 `_constraints.md` 后缀；例外：`activation` → `elementwise_constraints.md`，`attention-paged` → `paged_attention_constraints.md`）。
-   **无论卡是否存在**，都必须产出 `{工作目录}/precheck.json`，记录 `category`、`constraint_card`（KB 相对路径）、`card_exists`、`layer1_constraints_loaded`（卡存在时逐条原文摘录 Layer 1 约束，不得为空）、`loaded_via`（只允许 `kb_explicit_path`、`kb_explicit_path+search` 或 `kb_explicit_path+search+preflight`，**禁止自动发现、禁止凭记忆**），以及 `delivery_contract` 对象中的五个字段：`single_launch_required`、`max_kernel_launches`、`delivery_path`、`golden_device`、`golden_source`。这五个字段必须与 `triton_op_generator.config.json` 和 Phase 0 的判定一致；`single_launch_required=true` 时 `delivery_path` 固定写 `multi-kernel baseline -> fused epilogue -> single launch`、`max_kernel_launches` 固定 `1`。
+   **无论卡是否存在**，都必须产出 `{工作目录}/precheck.json`，记录 `category`、`constraint_card`（KB 相对路径）、`card_exists`、`layer1_constraints_loaded`（卡存在时逐条原文摘录 Layer 1 约束，不得为空）、`loaded_via`（只允许 `kb_explicit_path`、`kb_explicit_path+search` 或 `kb_explicit_path+search+preflight`，**禁止自动发现、禁止凭记忆**），以及 `delivery_contract` 对象中的五个字段：`single_launch_required`、`max_kernel_launches`、`delivery_path`、`golden_device`、`golden_source`，并记录 `delivery_contract_source`（`task` / `config` / `prompt`）与生效值。
+   **取值顺序**：`_dist.json` 的 `delivery`（`dist_mode=true` 时）→ `triton_op_generator.config.json` → Phase 0 判定。任务契约优先于项目 config，`source=task` 时允许二者不一致，以任务值为准。
+   **`delivery_path` 合法值**：`host_orchestrated`（`delivery.mode=host_orchestrated`，host 编排通信与计算）、`fused_single_kernel`（`delivery.mode=fused` 且 `single_launch_required=true`、`max_kernel_launches=1`）、`multi-kernel baseline -> fused epilogue -> single launch`（单卡单 launch 任务或 `delivery.mode=multi_kernel` 的三段式过程路径）。`single_launch_required=true` 时 `max_kernel_launches` 固定 `1`；`delivery.mode=multi_kernel` 时 `max_kernel_launches` 写 `null`（不约束）。
 2. 若该卡存在，`precheck.json` 中记录的 Layer 1 约束视为本次草图设计的**硬性边界**；若不存在，标记 `new_category` 并在 Phase 7 归档时新建该约束卡。
 3. **检索补充**：KB 索引就绪时执行
    `python3 "$KB_QUERY" search --knowledge-root "$KB_REPO" --query "{op_name} {category} 设计约束 已知坑" --platform <arch> --technology triton -k 8 --text`，
@@ -487,6 +501,20 @@ python3 skills/triton-op-verifier/scripts/freeze_baseline.py \
 4. **KB 不可用时**（Phase 0 判定 `kb_unavailable`）：`precheck.json` 记 `loaded_via: "unavailable"`、`card_exists: false`、`layer1_constraints_loaded: []`，流程继续但不享有 Layer 1 保护。
 
 **门禁**：`precheck.json` 未产出、`loaded_via` 非上述合法值、或缺少上述五个交付契约字段（`single_launch_required` / `max_kernel_launches` / `delivery_path` / `golden_device` / `golden_source`）中任一项时，**禁止进入 Step 2**。`single_launch_required=true` 时，另执行 `check_launch_path.py --op-dir {工作目录} --phase precheck` 校验字段类型及嵌套字段与旧顶层字段的一致性。
+
+#### Step 1.5：生成形态分流（dist 任务，强制）
+
+`dist_mode=true` 时按生效的 `delivery.mode` 决定形态，写入 `precheck.json` 的 `generation_form`：
+
+| 形态 | 判据 | sketch 必须包含 |
+|---|---|---|
+| **M1 host 编排** | `delivery.mode=host_orchestrated`（缺省）或 `single_launch_required=false` | `dist:` 段（通信序列：op / buffer / depends_on / 是否可重叠）、每 rank 职责、buffer 生命周期与释放点 |
+| **M2 融合单 kernel** | `single_launch_required=true` 且 `max_kernel_launches=1`（`mode=fused`） | M1 的 `dist:` 段 + `phase_graph:`（phase 节点、依赖边、vector/cube/混合、信号槽）+ 核内职责表 |
+| **M3 整步（前向+反向）** | 任务输出为梯度 | M2 全部 + 阶段依赖图 + 梯度精度链（累加顺序与 fp32 部分和） |
+
+- `delivery.mode=multi_kernel`：按 M1 编排，但允许多 kernel 顺序 launch；`max_kernel_launches=null`，不得把“再融合为单 launch”写成交付要求。
+- `dist:` 与 `phase_graph:` 段只写结构（拓扑、依赖、职责），数值容量用派生量（`ceil(num_tokens/E)`、`capacity × world_size`），不写实测性能数字。
+- 拓扑（`world_size`、`roles`、`capacity`）只能来自 `_dist.json`；`capacity` 与 `topk` 必须给守恒式（接收 token 总量 = `world_size` × `topk` × 每 rank token 数，受容量上限截断）。
 
 ### Step 2：调用 designer skill 设计草图（后执行）
 
@@ -640,7 +668,7 @@ while iteration < max_iterations:
 追加到 `dev/gates.log`（`G3 ...`）；**未执行或 verdict 不是 `pass_iteration` 时，禁止进入 3.3 与 benchmark。**
 `single_launch_required=false` 时不跑本步骤，也不因此判违规。
 
-**执行工具**：`check_launch_path.py`。按 sketch 中的基线文件传参；若基线分多个文件，每个文件各传一次 `--baseline`。
+**执行工具**：`check_launch_path.py`。按 sketch 中的基线文件传参；若基线分多个文件，每个文件各传一次 `--baseline`。dist 任务的契约由脚本按 `_dist.json.delivery` 读取（优先级高于项目 config），`delivery.mode=host_orchestrated` 时本步骤不适用（无单 launch 约束）；`fused` 时按 M2 的 host 编排基线 → fused epilogue → 单 launch 三阶段取证。
 
 ```bash
 python3 skills/triton-op-verifier/scripts/check_launch_path.py --op-dir {工作目录} \
@@ -662,6 +690,17 @@ python3 skills/triton-op-verifier/scripts/check_launch_path.py --op-dir {工作�
 ### 3.3 功能验证
 
 **调用 Skill**：`triton-op-verifier` (`verify.py`)
+
+**分布式 / 融合任务（`dist_mode=true`）**：verify 改调 `fused_verify.py`（评测方法照 mr408：逐 rank 造数、逐 rank 比对、跨 rank 聚合；阈值仍由 `accuracy.py` 单一来源提供）。命令形态：
+
+```bash
+torchrun --nproc_per_node {dist_world_size} \
+  skills/triton-op-verifier/scripts/fused_verify.py \
+  --op_name {op_name} --verify_dir {工作目录}/output/iter_{iteration}/verify \
+  --impl-name triton_ascend_impl --output verify_result.json
+```
+
+`dist_world_size=1` 时可直接用 `python3` 执行（脚本内部以单 rank 组跑通同一条链路）。产物与判定口径不变：读 `verify_result.json` 的 `passed_cases == total_cases > 0`。任务只能通过 `_dist.json.test.accuracy.outputs[].role` 声明输出类别，**不得声明容差**。
 
 **产物目录**：`{工作目录}/output/iter_{iteration}/verify/`
 
@@ -747,6 +786,8 @@ python3 skills/triton-op-verifier/scripts/check_launch_path.py --op-dir {工作�
   - → 跳到 **3.4 Conductor**
 
 **调用 Skill**：`triton-op-verifier` (`benchmark.py`)
+
+**分布式 / 融合任务（`dist_mode=true`）**：benchmark 改调 `fused_bench.py`（协议照 mr408：forward 用 `npu_event`、backward 用 `host_wall`；warmup / iterations / reduction 取 `_dist.json.test.perf`，缺省 `5` / `50` / `rank_max`）。同一 `torchrun --nproc_per_node {dist_world_size}` 启动；加速比口径为**同协议基线中位数 / 候选中位数**，默认阈值 `1.0`（`threshold_source=default:mr408-relative`），不套用生成器的 5× 目标。launch 契约取 `test.launch`，运行时 launch 数按实现模块声明的 `DIST_KERNEL_NAMES` 统计并与 `test.launch.max_kernel_launches` 比对，不一致 exit 2（按 `contract_conflict` 处理）。
 
 **GPU Kernel 模式**：
 
@@ -1000,6 +1041,8 @@ while opt_iteration < max_opt_iterations:
 
 **调用 Skill**：`triton-op-verifier` (`verify.py`)
 
+**分布式 / 融合任务（`dist_mode=true`）**：与 3.3 相同，改调 `fused_verify.py`（多 rank）；基线侧仍复制 Phase 3 的 `verify_result.json`，不重跑。
+
 **产物目录**：`{工作目录}/output/{current_iter_dir}/verify/`
 
 > `current_iter_dir` 由 4.1 决定：普通轮 / simulator 轮为 `opt_iter_{opt_iteration}`，IR 轮为 `opt_iter_{opt_iteration}_ir_{ir_iteration}`。下文 4.2/4.3/4.4/4.5 中所有 `opt_iter_{opt_iteration}` 路径均以 `{current_iter_dir}` 为准。
@@ -1051,6 +1094,8 @@ while opt_iteration < max_opt_iterations:
   - → 跳到 **4.5（A 类）**
 
 **调用 Skill**：`triton-op-verifier` (`benchmark.py`)，仅测试优化侧
+
+**分布式 / 融合任务（`dist_mode=true`）**：改调 `fused_bench.py`（多 rank）；加速比仍按同协议基线中位数 / 候选中位数，阈值来源 `default:mr408-relative`（默认 `1.0`，多 kernel 融合入口下限 `0.95`）。基线侧复制 Phase 3 的 `perf_result.json`，不重跑。
 
 **基线侧**：
 

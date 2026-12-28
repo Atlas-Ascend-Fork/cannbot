@@ -371,7 +371,7 @@
         "source": "git-subdir",
         "url": "https://gitcode.com/cann/cannbot-skills.git",
         "path": "ops",
-        "sha": "f771534d582d9896483eada2c2a147ab46b32674"
+        "sha": "58329f820d7e00561e4bed8a29d0bc138d0b4e04"
       },
       "strict": false,
       "version": "1.0.0",

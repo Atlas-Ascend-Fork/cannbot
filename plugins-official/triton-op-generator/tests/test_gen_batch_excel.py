@@ -14,31 +14,13 @@
 Run with: python3 -m pytest tests/test_gen_batch_excel.py -v
 """
 
-import importlib.util
 import json
 import math
-import os
 import sys
 from dataclasses import dataclass
 
 import pytest
 from openpyxl import load_workbook
-
-
-def _load_module():
-    """Load gen_batch_excel.py as a module (utils/ is not a package)."""
-    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    path = os.path.join(repo_root, "utils", "gen_batch_excel.py")
-    spec = importlib.util.spec_from_file_location("gen_batch_excel", path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules["gen_batch_excel"] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-@pytest.fixture(scope="module")
-def gbe():
-    return _load_module()
 
 
 @dataclass

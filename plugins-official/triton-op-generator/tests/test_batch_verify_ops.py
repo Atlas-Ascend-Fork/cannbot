@@ -16,7 +16,7 @@ Run with: python3 -m unittest discover -s tests -p "test_batch_verify_ops.py" -v
 
 import argparse
 import csv
-import importlib.util
+import importlib
 import io
 import json
 import logging
@@ -31,14 +31,11 @@ from unittest import mock
 
 
 def _load_module():
-    """Load batch_verify_ops.py as a module (utils/ is not a package)."""
-    plugin_root = Path(__file__).resolve().parents[1]
-    path = plugin_root / "utils" / "batch_verify_ops.py"
-    spec = importlib.util.spec_from_file_location("batch_verify_ops", path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules["batch_verify_ops"] = module
-    spec.loader.exec_module(module)
-    return module
+    """把 utils/batch_verify_ops.py 当顶层模块导入（utils/ 不是包）。"""
+    utils_dir = Path(__file__).resolve().parents[1] / "utils"
+    if str(utils_dir) not in sys.path:
+        sys.path.insert(0, str(utils_dir))
+    return importlib.import_module("batch_verify_ops")
 
 
 bvo = _load_module()
