@@ -23,7 +23,6 @@ set -uo pipefail
 DSH_VER="${2:-${CANNBOT_DSH_VERSION:-}}"
 REGISTRY="${4:-${CANNBOT_REGISTRY:-}}"
 DRY="${6:-${CANNBOT_DRY:-0}}"
-NODE_VER="${CANNBOT_NODE_VERSION:-24.22.2}"
 TOTAL=5
 
 log() { printf '[cannbot] %s\n' "$*"; }
@@ -34,11 +33,16 @@ step() { printf 'CANNBOT_STEP=%s %s\n' "$1" "$2"; }
 export PATH="$HOME/.local/bin:$PATH"
 [ "$(uname -s 2>/dev/null)" = Linux ] || die "CANNBot Server requires Linux"
 
-node_compare() { # $1 = version string -> exit 0 when >= 24.9
-  local v="$1" major minor
-  major="${v%%.*}"
-  minor="$(printf '%s' "$v" | cut -d. -f2)"
-  [ "${major:-0}" -gt 24 ] || { [ "${major:-0}" -eq 24 ] && [ "${minor:-0}" -ge 9 ]; }
+node_compare() {
+  [[ "$1" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || return 1
+  local major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]} patch=${BASH_REMATCH[3]}
+  if [[ "$DSH_TARGET" =~ ^v?0\.4\. ]]; then
+    # @deepseek-ai/dsh 0.4.0-rc.1 declares ^24.22.3 || >=26.13.1.
+    (( (major == 24 && (minor > 22 || (minor == 22 && patch >= 3))) ||
+       (major == 26 && (minor > 13 || (minor == 13 && patch >= 1))) || major > 26 ))
+  else
+    (( major > 24 || (major == 24 && minor >= 9) ))
+  fi
 }
 
 dsh_native_ok() { # node-pty must actually load (npm may have skipped its install script)
@@ -76,13 +80,22 @@ NODE_CURRENT=""
 NODE_OK=0
 if command -v node >/dev/null 2>&1; then
   NODE_CURRENT="$(node -p 'process.versions.node' 2>/dev/null || echo 0)"
-  if node_compare "$NODE_CURRENT"; then NODE_OK=1; fi
 fi
-if [ "$NODE_OK" = "1" ]; then log "node v${NODE_CURRENT} (ok)"; else log "node ${NODE_CURRENT:-missing} (< 24.9, will install v${NODE_VER})"; fi
 
 step 2/$TOTAL "detect dsh / pnpm"
 DSH_CURRENT=""
 command -v dsh >/dev/null 2>&1 && DSH_CURRENT="$(dsh --version 2>/dev/null || echo unknown)"
+# An empty target from the SSH manager means reuse the installed DSH.
+DSH_TARGET="${DSH_VER:-$DSH_CURRENT}"
+NODE_VER="${CANNBOT_NODE_VERSION:-24.22.2}"
+if [[ "$DSH_TARGET" =~ ^v?0\.4\. ]]; then NODE_VER="${CANNBOT_NODE_VERSION:-24.22.3}"; fi
+if node_compare "$NODE_CURRENT"; then
+  NODE_OK=1
+  log "node v${NODE_CURRENT} (ok)"
+else
+  node_compare "$NODE_VER" || die "CANNBOT_NODE_VERSION=$NODE_VER is incompatible with DSH ${DSH_TARGET:-latest}"
+  log "node ${NODE_CURRENT:-missing} (will install v${NODE_VER})"
+fi
 PNPM_CURRENT=""
 command -v pnpm >/dev/null 2>&1 && PNPM_CURRENT="$(pnpm --version 2>/dev/null || echo unknown)"
 log "dsh: ${DSH_CURRENT:-missing}   pnpm: ${PNPM_CURRENT:-missing}"
@@ -169,7 +182,9 @@ if [ "$NODE_OK" != "1" ]; then
   export PATH="$HOME/.local/bin:$PATH"
 fi
 command -v node >/dev/null 2>&1 || die "node still not on PATH"
-log "node $(node -v)"
+NODE_CURRENT="$(node -p 'process.versions.node' 2>/dev/null || echo unknown)"
+node_compare "$NODE_CURRENT" || die "Node.js $NODE_CURRENT is incompatible with DSH ${DSH_TARGET:-latest}"
+log "node v${NODE_CURRENT}"
 
 # ------------------------------------------------------------ npm prefix + dsh
 step 5/$TOTAL "prepare dsh / pnpm"

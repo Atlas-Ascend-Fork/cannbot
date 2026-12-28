@@ -10,6 +10,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ReactNode } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
+import { Menu } from '@deepseek-ai/dsh-client-ui-primitives'
 import { NativeWorkbench, NativeWorkbenchEmpty, NativeWorkspacePicker, WorkflowPermissionDialog } from '../plugin/frontend/NativeWorkbench.tsx'
 import { NativeWorkflowPlaceholder, adaptNativePlaceholder } from '../plugin/frontend/NativeWorkflowPlaceholder.tsx'
 import { CANNBOT_HOME, type WorkspaceModes } from '../plugin/frontend/workspace-modes.ts'
@@ -18,7 +19,7 @@ import type { NativeWorkbenchSessionSnapshot } from '../plugin/frontend/native-w
 
 vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
   IconFolderCloseRegular: () => <svg />, IconProjectAddOutlineRegular: () => <svg />,
-  Menu: ({ open, items, onSelect }: { open: boolean; items: { id: string; type?: string; label?: ReactNode; disabled?: boolean }[]; onSelect(id: string): void }) => open ? <div role="menu">{items.filter(item => !item.type).map(item => <button key={item.id} role="menuitem" disabled={item.disabled} onClick={() => onSelect(item.id)}>{item.label}</button>)}</div> : null,
+  Menu: vi.fn(({ open, items, onSelect }: { open: boolean; items: { id: string; type?: string; label?: ReactNode; disabled?: boolean }[]; onSelect(id: string): void }) => open ? <div role="menu">{items.filter(item => !item.type).map(item => <button key={item.id} role="menuitem" disabled={item.disabled} onClick={() => onSelect(item.id)}>{item.label}</button>)}</div> : null),
 }))
 afterEach(cleanup)
 function store<T>(initial: T) { let value = initial; const listeners = new Set<() => void>(); return { getSnapshot: () => value, subscribe(listener: () => void) { listeners.add(listener); return () => listeners.delete(listener) }, set(next: T) { value = next; listeners.forEach(listener => listener()) } } }
@@ -58,10 +59,17 @@ describe('native CANNBot home', () => {
     expect(f.modes.openSession).not.toHaveBeenCalled()
     expect(screen.queryByRole('textbox')).toBeNull()
   })
-  it('renders the actual public conversation factory for the absent workspace surface', () => {
-    const renderFactorySlot = vi.fn(() => <div>官方空会话</div>)
-    render(<NativeWorkbenchEmpty renderFactorySlot={renderFactorySlot} />)
-    expect(renderFactorySlot).toHaveBeenCalledWith('conversation.content', { variant: 'embedded', phase: 'hero', hero: true })
+  it('routes the 0.4 embedded conversation picker through CANNBot workspace selection', async () => {
+    const { modes } = fixture('')
+    const renderFactorySlot = vi.fn((_name, _props) => <div>官方空会话</div>)
+    render(<NativeWorkbenchEmpty modes={modes} renderFactorySlot={renderFactorySlot} />)
+    expect(renderFactorySlot).toHaveBeenCalledWith('conversation.content', {
+      variant: 'embedded', phase: 'hero', hero: true, onWorkspaceSelected: expect.any(Function),
+    })
+    const { onWorkspaceSelected } = renderFactorySlot.mock.calls[0][1]
+    await onWorkspaceSelected('foreign', vi.fn())
+    await onWorkspaceSelected('C', vi.fn())
+    expect(modes.newSession).toHaveBeenCalledExactlyOnceWith('C')
   })
   it('opens only the successfully prepared blank through native navigation without submitting a draft', async () => {
     const f = fixture(); let finish!: () => void
@@ -121,7 +129,11 @@ describe('native CANNBot home', () => {
   })
   it('uses only CANN workspace membership and never calls the native reusable-blank picker callback', () => {
     const f = fixture(), onPick = vi.fn(), onClose = vi.fn()
-    render(<NativeWorkspacePicker modes={f.modes} open onPick={onPick} onClose={onClose} />)
+    const anchorRef = { current: document.createElement('button') }
+    render(<NativeWorkspacePicker modes={f.modes} open anchorRef={anchorRef} onPick={onPick} onClose={onClose} />)
+    const menu = vi.mocked(Menu).mock.lastCall![0]
+    expect(menu.anchorRef).toBe(anchorRef)
+    expect(menu.getAnchorRect()).toEqual(anchorRef.current.getBoundingClientRect())
     fireEvent.click(screen.getByRole('menuitem', { name: '算子项目' }))
     expect(f.modes.newSession).toHaveBeenCalledExactlyOnceWith('C')
     expect(onPick).not.toHaveBeenCalled()

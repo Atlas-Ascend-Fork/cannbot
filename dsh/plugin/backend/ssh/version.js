@@ -59,7 +59,7 @@ export function compareVersions(a, b) {
   return comparePrerelease(left.prerelease, right.prerelease)
 }
 
-export const DEFAULT_DSH_RANGE = { min: '0.1.1-rc.1', max: '0.3.0' }
+export const DEFAULT_DSH_RANGE = { min: '0.1.1-rc.1', max: '0.5.0-0' }
 
 /** min <= version < max */
 export function satisfiesRange(version, range = DEFAULT_DSH_RANGE) {

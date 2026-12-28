@@ -9,7 +9,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ReactElement } from 'react'
-import { SlotCore } from '@deepseek-ai/dsh-client-ui-slots'
+import { slotCore } from './fixtures/slot-sdk.ts'
 import { apply } from '../plugin/editions/client/ui.ts'
 import { apply as applyServer } from '../plugin/editions/server/ui.ts'
 import { SidebarMark } from '../plugin/frontend/Brand.tsx'
@@ -19,7 +19,7 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({ FishLogo: () => null, 
 afterEach(() => { vi.unstubAllGlobals(); localStorage.clear() })
 
 function fixture() {
-  const core = new SlotCore()
+  const core = new slotCore.SlotCore()
   const register = (options: object, component: unknown = () => null) => core.register(options as never, component as never)
   register({ name: 'root', children: { sidebar: { kind: 'single', scope: 'root' }, main: { kind: 'keyed', scope: 'root' }, 'shell.overlay': { kind: 'list', scope: 'root' } } })
   register({ name: 'sidebar', children: {

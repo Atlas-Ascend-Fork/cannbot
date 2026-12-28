@@ -10,6 +10,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer, request } from 'node:http'
 import { once } from 'node:events'
+import { Duplex } from 'node:stream'
 import { connectLocalModels } from '../../plugin/backend/model-relay/client.mjs'
 import { createRelayHandler } from '../../plugin/backend/model-relay/server.mjs'
 import { describeProviders, modelRequest, path, protocol } from '../../plugin/backend/model-relay/wire.mjs'
@@ -29,6 +30,51 @@ test('one unavailable custom provider cannot hide another from the remote model 
   }
   const groups = await describeProviders(llm, new AbortController().signal, new Set(['ready', 'unavailable']))
   assert.deepEqual(groups.map(group => group.provider), ['ready'])
+})
+
+test('DSH 0.4 upgrades use only a live owner Peer supplied by WebServer', async () => {
+  const req = { method: 'GET', headers: { upgrade: protocol } }
+  const handle = createRelayHandler({}, class {}, {}, new AbortController().signal)
+  for (const peer of [
+    undefined,
+    { principal: { kind: 'guest' }, signal: new AbortController().signal },
+    { principal: { kind: 'owner' }, signal: AbortSignal.abort() },
+  ]) {
+    let response
+    await handle(req, { end(text) { response = text } }, Buffer.alloc(0), peer)
+    assert.match(response, /^HTTP\/1\.1 403 /)
+  }
+})
+
+test('a rejected legacy socket claim is released exactly once', async () => {
+  let released = 0, response
+  const connection = { admitConnection: () => ({
+    peer: { principal: { kind: 'guest' }, signal: new AbortController().signal },
+    release: async () => { released++ },
+  }) }
+  const handle = createRelayHandler({}, class {}, connection, new AbortController().signal)
+  await handle({ method: 'GET', headers: { upgrade: protocol } }, { end(text) { response = text } }, Buffer.alloc(0))
+  assert.match(response, /^HTTP\/1\.1 403 /)
+  assert.equal(released, 1)
+})
+
+test('DSH 0.4 stops the relay when its authenticated Peer expires without disposing that Peer', { timeout: 4000 }, async t => {
+  const lifetime = new AbortController()
+  const peer = { principal: { kind: 'owner' }, signal: lifetime.signal, dispose: () => assert.fail('WebServer owns the Peer') }
+  const registered = Promise.withResolvers()
+  let removed = false, response = ''
+  const llm = { registerAdapter() { registered.resolve(); return () => { removed = true } } }
+  const handle = createRelayHandler(llm, class {}, {}, new AbortController().signal)
+  const socket = new Duplex({ read() {}, write(chunk, encoding, done) { response += chunk; done() } })
+  t.after(() => socket.destroy())
+  const catalog = { op: 'catalog', clientId: 'a'.repeat(20), groups: [{ provider: 'local', name: 'Local', models: [] }] }
+  const work = handle({ method: 'GET', headers: { upgrade: protocol } }, socket, Buffer.from(JSON.stringify(catalog) + '\n'), peer)
+  await Promise.race([registered.promise, work.then(() => assert.fail('relay closed before registration'))])
+  assert.match(response, /^HTTP\/1\.1 101 /)
+  lifetime.abort()
+  await work
+  assert.equal(socket.destroyed, true)
+  assert.equal(removed, true)
 })
 
 test('only forwards declared desktop models, streams tools, and removes them when the SSH lifetime ends', { timeout: 15000 }, async t => {
@@ -65,7 +111,9 @@ test('only forwards declared desktop models, streams tools, and removes them whe
     res.writeHead(303, { 'set-cookie': 'fixture=session; HttpOnly', location: '/' }).end()
   })
   const handle = createRelayHandler(linux, class {}, { admitConnection(req) {
-    return req.headers.cookie === 'fixture=session' ? { release: async () => { released++ } } : { rejection: 401 }
+    return req.headers.cookie === 'fixture=session'
+      ? { peer: { principal: { kind: 'owner' }, signal: new AbortController().signal }, release: async () => { released++ } }
+      : { rejection: 401 }
   } }, shutdown.signal)
   host.on('upgrade', handle)
   host.listen(0, '127.0.0.1')
@@ -95,18 +143,18 @@ test('only forwards declared desktop models, streams tools, and removes them whe
   models = ['code-model','new-model']
   configured.push({ provider:'added-after-consent',settingsNs:'llm-pi-ai',declared:true,displayName:'Other' })
   await refresh()
-  await t.waitFor(async()=> (await adapter.listModels(route)).length===2)
+  await t.waitFor(async () => assert.equal((await adapter.listModels(route)).length, 2))
   assert.equal(routes.size,2)
   const controller = new AbortController()
   const hanging = Array.fromAsync(adapter.stream({...options,system:'wait',signal:controller.signal})).catch(()=>{})
-  await t.waitFor(()=>received.at(-1)?.system==='wait')
+  await t.waitFor(() => assert.equal(received.at(-1)?.system, 'wait'))
   controller.abort()
-  await hanging; await t.waitFor(()=>aborted)
+  await hanging; await t.waitFor(() => assert.equal(aborted, true))
   aborted=false
   const active=Array.fromAsync(adapter.stream({...options,system:'wait'})).catch(()=>{})
-  await t.waitFor(()=>received.filter(r=>r.system==='wait').length===2)
+  await t.waitFor(() => assert.equal(received.filter(r => r.system === 'wait').length, 2))
   lifecycle.abort()
   await Promise.allSettled([relay.completion,active])
-  await t.waitFor(()=>aborted&&released===1)
+  await t.waitFor(() => { assert.equal(aborted, true); assert.equal(released, 1) })
   assert.deepEqual([...routes.keys()],['native'])
 })

@@ -38,7 +38,7 @@ test('real DSH pluginManager installs local archives, persists the exact build a
   initProfile(dir, ['fixture-core'])
   await writeFile(join(dir, 'cordis.yml'), '[]\n')
   const managerEnv = { npm_config_offline: 'true', npm_config_store_dir: join(home, 'pnpm-store'), CI: 'true' }
-  const profile = { name: 'update-fixture', home, dir, cwd: home, installAnchor, patchPath: join(dir, 'cordis.patch.yml'), startedBundles: ['fixture-core'], overlays: [],
+  const profile = { name: 'update-fixture', home, dir, cwd: home, installAnchor, patchPath: join(dir, 'cordis.patch.yml'), startedBundles: ['fixture-core'], overlays: [], overlayPaths: [],
     packageManager: process.env.CANNBOT_TEST_PNPM ? { command: process.execPath, args: [process.env.CANNBOT_TEST_PNPM], env: managerEnv } : { command: 'pnpm', args: [], env: managerEnv } }
   ctx = await boot('fixture', join(dir, 'cordis.yml'), readProfilePatches('fixture', profile), context => {
     context.provide('appReady', { onReady(listener) { listener(); return () => {} } })

@@ -8,6 +8,8 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { requireCompatible } from '../../installers/common/release.mjs'
 import {
   compareVersions,
   decideDshVersion,
@@ -36,10 +38,28 @@ test('satisfiesRange matches the CANNBot plugin window', () => {
   assert.equal(satisfiesRange('0.1.1-rc.1'), true, 'inclusive lower bound')
   assert.equal(satisfiesRange('0.2.1-rc.5'), true)
   assert.equal(satisfiesRange('0.2.2-rc.1'), true)
-  assert.equal(satisfiesRange('0.3.0-rc.1'), true, 'still below the exclusive upper bound')
-  assert.equal(satisfiesRange('0.3.0'), false, 'exclusive upper bound')
+  assert.equal(satisfiesRange('0.3.0'), true)
+  assert.equal(satisfiesRange('0.4.0-rc.1'), true)
+  assert.equal(satisfiesRange('0.5.0-rc.1'), false, 'exclude prereleases of the next minor')
+  assert.equal(satisfiesRange('0.5.0'), false)
   assert.equal(satisfiesRange('0.1.0'), false)
   assert.equal(satisfiesRange(''), false)
+})
+
+test('installer, plugin packages and SSH agree on DSH 0.4 compatibility', () => {
+  const readPackage = path => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'))
+  const core = readPackage('../../package.json')
+  for (const path of ['../../packages/short/package.json', '../../packages/short-server/package.json']) {
+    const entry = readPackage(path)
+    assert.equal(entry.engines.dsh, core.engines.dsh)
+    assert.equal(entry.version, core.version)
+    assert.equal(entry.dependencies['@cannbot-plugin/' + entry.name], core.version)
+  }
+  for (const existing of ['0.2.2-rc.5', '0.4.0-rc.1']) {
+    requireCompatible(core.engines.dsh, existing)
+    assert.equal(decideDshVersion({ existing, pinned: '0.2.2-rc.1' }).action, 'reuse')
+  }
+  assert.throws(() => requireCompatible(core.engines.dsh, '0.5.0-rc.1'), /Unsupported DSH/)
 })
 
 test('decideDshVersion reuses a compatible install and pins otherwise', () => {

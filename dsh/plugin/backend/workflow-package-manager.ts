@@ -273,7 +273,7 @@ export class ContentManager {
       }
     })
     for (const check of checks) {
-      if ('manifest' in check) this.latest.set(check.id, check.manifest)
+      if (check.manifest) this.latest.set(check.id, check.manifest)
       else { this.latest.delete(check.id); this.errors.set(check.id, check.error) }
     }
     this.publish({ phase: 'ready', message: 'Workflow versions checked.' })

@@ -221,8 +221,25 @@ describe('CANNBot workbench', () => {
     await waitFor(() => expect(f.ctx.conversation.createDrafts).toHaveBeenCalled())
     if (mixed) { expect(f.submit).not.toHaveBeenCalled(); status = 'ready'; notify() }
     await request
-    expect(f.ctx.conversation.createDrafts).toHaveBeenCalledWith('S', mixed ? [image, file] : [image])
+    expect(f.ctx.conversation.createDrafts).toHaveBeenCalledWith('S', mixed ? [image, file] : [image], false)
     expect(f.input.addAttachments).toHaveBeenCalledWith(mixed ? ['IMAGE', 'FILE'] : ['IMAGE'])
+    expect(f.submit).toHaveBeenCalledOnce()
+  })
+  it('waits for DSH 0.4 image uploads in ordinary sessions before submitting', async () => {
+    const f = fixture(), image = new File(['image'], 'input.png', { type: 'image/png' })
+    const binding = { ctx: {}, session: { getSnapshot: () => ({ subagent: null }) } }
+    Object.assign(f.ctx.sessions, { retain: () => ({ ready: Promise.resolve(binding), release: f.release }) })
+    let status = 'uploading', notify = () => {}
+    Object.assign(f.ctx.conversation, {
+      createDrafts: vi.fn(() => [{ id: 'IMAGE', kind: 'image', file: image }]),
+      fileUploads: { getSnapshot: () => ({ IMAGE: { status } }), subscribe: (listener: () => void) => { notify = listener; return () => {} } },
+    })
+    const task = launchWorkbench(f.ctx, f.selection, { workspaceId: 'W', workflow: '', prompt: '需求', files: [image] }, f.store.signal)
+    await waitFor(() => expect(f.ctx.conversation.createDrafts).toHaveBeenCalled())
+    expect(f.ctx.conversation.createDrafts).toHaveBeenCalledWith('S', [image], true)
+    expect(f.submit).not.toHaveBeenCalled()
+    status = 'ready'; notify()
+    await task
     expect(f.submit).toHaveBeenCalledOnce()
   })
   it('inherits only the workspace containing the main conversation, never the first unrelated workspace', () => {

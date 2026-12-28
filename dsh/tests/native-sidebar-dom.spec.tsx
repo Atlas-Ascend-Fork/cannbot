@@ -12,7 +12,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import * as cordis from '@deepseek-ai/cordis'
-import * as slotCore from '@deepseek-ai/dsh-client-ui-slots'
+import { slotCore } from './fixtures/slot-sdk.ts'
 import * as React from 'react'
 import * as ReactDOM from 'react-dom'
 import * as ReactDOMClient from 'react-dom/client'
@@ -46,6 +46,7 @@ function createSlotsContext(currentSession?: string) {
   // Execute the installed SDK dependency through its real module-loader contract.
   // It includes the upstream selector shim, avoiding unrelated test-only network installs.
   const dependencies: Record<string, unknown> = { react: React, 'react-dom': ReactDOM, 'react-dom/client': ReactDOMClient, 'react/jsx-runtime': jsxRuntime, '@deepseek-ai/cordis': cordis, '@deepseek-ai/dsh-client-ui-slots': slotCore }
+  dependencies['@deepseek-ai/dsh-client-ui-slots/client'] = slotCore
   let renderer: { apply(ctx: Context): void } | undefined
   new Function('window', readFileSync(resolve(sdk, '@deepseek-ai/dsh-client-ui-renderer/lib/client.js'), 'utf8'))({ __ModuleLoader__: { load(entry: { factory(require: (id: string) => unknown): typeof renderer }) { renderer = entry.factory(id => { if (!(id in dependencies)) throw new Error('Missing renderer dependency: ' + id); return dependencies[id] }) } } })
   const ctx = new Context(); renderer!.apply(ctx)
@@ -112,7 +113,7 @@ it('renders an explicitly absent CANN home through the SDK renderer while a DSH 
   const scoped = { layout: { panelInfo: { getSnapshot: () => panel, subscribe: noop } } } as unknown as Context
   register({ name: 'root', children: { main: { kind: 'keyed', scope: 'root' } } }, ({ renderSlot }) => renderSlot('main', {}, { entryKey: CANNBOT_HOME }))
   register({ name: 'main', key: CANNBOT_HOME, children: { 'cannbot.workbench.content': { kind: 'single', scope: 'session-maybe' } } }, props => <NativeWorkbench {...props} ctx={scoped} modes={modes} preparation={preparation as never} />)
-  register({ name: 'cannbot.workbench.content' }, NativeWorkbenchEmpty)
+  register({ name: 'cannbot.workbench.content' }, props => <NativeWorkbenchEmpty {...props} modes={modes} />)
   ctx.slots.registerFactory({ name: 'conversation.content', scope: 'session-maybe' }, props => <div data-testid="native-factory-binding">{props.sessionId || 'ABSENT'}</div>)
   const view = render(ctx.slots.renderSlot('root', {})); await act(async () => {})
   expect(screen.getByTestId('native-factory-binding').textContent).toBe('ABSENT')

@@ -52,16 +52,18 @@ test('the shipped installer reads the master agreements and downloads the two pi
 test('public feed uses each published tarball and the common build ID without rebuilding packages', async t => {
   const root = new URL('../', import.meta.url)
   const config = JSON.parse(await readFile(new URL('tools/release-config.json', root), 'utf8'))
-  const { version } = JSON.parse(await readFile(new URL('package.json', root), 'utf8'))
+  const { version, engines } = JSON.parse(await readFile(new URL('package.json', root), 'utf8'))
   const output = await mkdtemp(resolve('.acceptance-npm-feed-'))
   t.after(() => rm(output, { recursive: true, force: true }))
   let serverBuild = 'published-build'
+  let serverRange = engines.dsh
   const download = async url => {
     const [, scope, short, requestedVersion] = new URL(url).pathname.split('/')
     assert.equal(requestedVersion, version)
     const server = short === 'cannbot-dsh-server'
     return Buffer.from(JSON.stringify({
       name: scope + '/' + short, version, cannbotEdition: server ? 'server' : 'client',
+      engines: { dsh: server ? serverRange : engines.dsh },
       cannbotBuildId: server ? serverBuild : 'published-build', dist: { tarball: 'https://registry.npmjs.org/' + short + '.tgz' },
     }))
   }
@@ -72,9 +74,13 @@ test('public feed uses each published tarball and the common build ID without re
   const shipped = JSON.parse(await readFile(new URL('release/manifest.json', root), 'utf8'))
   assert.deepEqual(manifest.legal, shipped.legal)
   assert.equal(manifest.buildId, serverBuild)
+  assert.equal(manifest.dshRange, engines.dsh)
   assert.equal(manifest.packages.server.url, 'https://registry.npmjs.org/cannbot-dsh-server.tgz')
   serverBuild = 'different-build'
   await assert.rejects(assembleFeed(options), /different build IDs/)
+  serverBuild = 'published-build'
+  serverRange = '>=0.1.1-rc.1 <0.3.0'
+  await assert.rejects(assembleFeed(options), /DSH range/)
 })
 
 test('publish and install from one manifest URL and keep the agreements shown in the installer', async t => {

@@ -40,7 +40,7 @@ async function copyFeedFile(staging, target, path) {
   } finally { await rm(pending, { force: true }) }
 }
 
-async function publishedEditions(registry, version, download) {
+async function publishedEditions(registry, version, dshRange, download) {
   const packages = {}
   let buildId
   for (const [edition, name] of Object.entries(editions)) {
@@ -49,6 +49,7 @@ async function publishedEditions(registry, version, download) {
     if (pkg.name !== name || pkg.version !== version || pkg.cannbotEdition !== edition || !pkg.cannbotBuildId) {
       throw new Error('Missing published ' + edition + ' build metadata for ' + name + '@' + version)
     }
+    if (pkg.engines?.dsh !== dshRange) throw new Error('Published DSH range does not match the release for ' + name)
     if (buildId && pkg.cannbotBuildId !== buildId) throw new Error('Published client and server have different build IDs')
     buildId = pkg.cannbotBuildId
     packages[edition] = { name, url: httpsUrl(pkg.dist.tarball).href }
@@ -106,7 +107,7 @@ export async function assembleFeed({ root, output, config, build = buildCurrent,
 
   let release
   if (config.packageRegistry) {
-    release = await publishedEditions(directoryUrl(config.packageRegistry), source.version, download)
+    release = await publishedEditions(directoryUrl(config.packageRegistry), source.version, dshRange, download)
   } else {
     await build({ root })
     const pair = await archives(root)

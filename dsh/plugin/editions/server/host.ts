@@ -23,7 +23,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
   if (process.platform !== 'linux') throw new Error('CANNBot Server requires Linux.')
   await applyWorkbench(ctx, config)
   ctx.inject(['connection', 'llm', 'webServer'], scoped => {
-    if (typeof scoped.connection.admitConnection !== 'function' || typeof scoped.webServer.registerUpgrade !== 'function') return
+    if (typeof scoped.webServer.registerUpgrade !== 'function') return
     const lifetime = new AbortController()
     scoped.effect(() => () => lifetime.abort())
     scoped.effect(() => scoped.webServer.registerUpgrade({ path: modelRelayPath,

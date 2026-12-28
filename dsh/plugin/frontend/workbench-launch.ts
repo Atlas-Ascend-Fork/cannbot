@@ -46,8 +46,12 @@ export async function launchWorkbench(ctx: Context, selection: WorkflowSelection
     if (request.files.length) {
       onStage('upload')
       if (typeof conversation.createDrafts !== 'function') throw new Error('此 DSH 版本请进入对话后添加文件。')
-      attachments = conversation.createDrafts(id, request.files)
-      await waitForUploads(conversation, attachments.filter(item => item.kind === 'file').map(item => item.id), signal)
+      // 0.4 stages images for ordinary sessions. Older hosts ignore the flag and keep images inline.
+      const createDrafts: (sessionId: typeof id, files: readonly File[], uploadImages: boolean) => typeof attachments =
+        conversation.createDrafts.bind(conversation)
+      attachments = createDrafts(id, request.files, binding.session?.getSnapshot?.().subagent === null)
+      const uploads = conversation.fileUploads.getSnapshot()
+      await waitForUploads(conversation, attachments.filter(item => item.kind === 'file' || uploads[item.id]).map(item => item.id), signal)
       if (!input.addAttachments(attachments.map(item => item.id))) throw new Error('文件暂时无法加入对话，请重试。')
     }
     signal.throwIfAborted()

@@ -11,14 +11,22 @@ export { path as modelRelayPath } from './wire.mjs'
 
 /** Use the same physical-connection admission and lifecycle as the native DSH gateway. */
 export function createRelayHandler(llm, LlmAdapter, connection, shutdown) {
-  return async (req, socket, head) => {
+  return async (req, socket, head, peer) => {
     if (req.method !== 'GET' || req.headers.upgrade !== protocol || req.headers.origin) {
       socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'); return
     }
-    const admission = connection.admitConnection(req)
-    if ('rejection' in admission) { socket.end('HTTP/1.1 ' + admission.rejection + ' Rejected\r\nConnection: close\r\n\r\n'); return }
+    // DSH 0.4 authenticates upgrade routes before dispatch and owns the Peer.
+    // Older hosts require this handler to acquire and release the socket claim.
+    const claim = peer ? undefined : connection.admitConnection?.(req)
+    if (claim?.rejection) { socket.end('HTTP/1.1 ' + claim.rejection + ' Rejected\r\nConnection: close\r\n\r\n'); return }
+    const ownerPeer = peer ?? claim?.peer
+    if (ownerPeer?.principal?.kind !== 'owner' || !ownerPeer.signal || ownerPeer.signal.aborted) {
+      socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
+      await claim?.release()
+      return
+    }
     const life = new AbortController()
-    const signal = AbortSignal.any([shutdown, life.signal])
+    const signal = AbortSignal.any([shutdown, life.signal, ownerPeer.signal])
     const jobs = new Map()
     let routes = new Map(), registration, owner, sequence = 0
     const cancel = () => life.abort()
@@ -91,7 +99,7 @@ export function createRelayHandler(llm, LlmAdapter, connection, shutdown) {
       socket.removeListener('error', cancel); socket.removeListener('close', cancel)
       signal.removeEventListener('abort', stop)
       socket.destroy()
-      await admission.release()
+      await claim?.release()
     }
   }
 }

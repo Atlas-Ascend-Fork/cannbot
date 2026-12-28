@@ -90,16 +90,23 @@ export function WorkflowPermissionDialog({ grant, complete }: { grant(): Promise
 
 /** The public embedded occurrence owns its own hero centering, with no private
  * main-root CSS dependency. It is inert until a CANNBot workspace is selected. */
-export function NativeWorkbenchEmpty({ renderFactorySlot }: PropsRenderFactories) {
-  return renderFactorySlot('conversation.content', { variant: 'embedded', phase: 'hero', hero: true })
+export function NativeWorkbenchEmpty({ renderFactorySlot, modes }: PropsRenderFactories & { modes: WorkspaceModes }) {
+  // The empty composer has no draft to transfer. Use the same blank-session path as our picker.
+  const onWorkspaceSelected = async (id: string) => {
+    const state = modes.getSnapshot()
+    if (state.ready && state.mode === 'cannbot' && state.workspaces.some(item => item.workspaceId === id)) modes.newSession(id)
+  }
+  const content = { variant: 'embedded', phase: 'hero', hero: true, onWorkspaceSelected } as const
+  return renderFactorySlot('conversation.content', content)
 }
 
 /** Keep the native chip and menu placement; only constrain CANNBot membership and
  * route selection through the safe blank-session preparation path. */
 export function NativeWorkspacePicker({ modes, open, anchorRef, selectedId, onClose }: EmptyWorkspaceOwnerProps & { modes: WorkspaceModes }) {
   const state = useSyncExternalStore(modes.subscribe, modes.getSnapshot)
-  return <Menu open={open} anchor={null} portal minWidthFromAnchor autoFocus
-    getAnchorRect={() => anchorRef?.current?.getBoundingClientRect() ?? null}
+  // 0.2 positions the portal from the rectangle, 0.4 uses the trigger element.
+  const placement = { anchorRef, getAnchorRect: () => anchorRef?.current?.getBoundingClientRect() ?? null }
+  return <Menu open={open} anchor={null} portal minWidthFromAnchor autoFocus {...placement}
     selectedId={selectedId || state.selectedWorkspaceId} onClose={onClose}
     items={[
       ...state.workspaces.map(workspace => ({ id: workspace.workspaceId, label: workspace.title === 'default-workspace' ? '默认工作区' : workspace.title, icon: <IconFolderCloseRegular size={16} />, disabled: !state.ready })),

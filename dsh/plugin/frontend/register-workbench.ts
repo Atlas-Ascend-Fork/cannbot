@@ -40,7 +40,7 @@ export function registerWorkbench(ctx: Context, selection: WorkflowSelection, co
       for (const [id, library] of [[HOME_PANEL, false], [LIBRARY_PANEL, true]] as const) {
         if (!library && modes && preparation) {
           releases.push(injectSlot(scoped, 'main', () => scoped.slots.register({ name: 'main', key: id, children: { 'cannbot.workbench.content': { kind: 'single', scope: 'session-maybe' } } }, props => createElement(NativeWorkbench, { ...props, ctx: scoped, modes, preparation }))))
-          releases.push(injectSlot(scoped, 'cannbot.workbench.content', () => scoped.slots.register({ name: 'cannbot.workbench.content' }, NativeWorkbenchEmpty)))
+          releases.push(injectSlot(scoped, 'cannbot.workbench.content', () => scoped.slots.register({ name: 'cannbot.workbench.content' }, props => createElement(NativeWorkbenchEmpty, { ...props, modes }))))
         } else releases.push(injectSlot(scoped, 'main', () => scoped.slots.register({ name: 'main', key: id }, () => createElement(Workbench, { ctx: scoped, selection, content, store, library, modes }))))
       }
       return () => {

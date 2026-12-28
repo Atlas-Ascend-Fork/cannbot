@@ -21,6 +21,36 @@ import { run } from '../../plugin/backend/ssh/exec.js'
 const linux = { skip: process.platform !== 'linux' }
 const bootstrap = new URL('../../remote/bootstrap-remote.sh', import.meta.url)
 
+const bash = process.env.BASH || (process.platform !== 'win32' && 'bash')
+async function nodePlan(node, dsh, target = '', override = '') {
+  const input = `uname() { echo Linux; }
+node() { echo "$TEST_NODE"; }
+dsh() { echo "$TEST_DSH"; }
+pnpm() { echo 11; }
+python3() { :; }
+` + await readFile(bootstrap, 'utf8')
+  return execFileSync(bash, ['-s'], { input, encoding: 'utf8', stdio: 'pipe',
+    env: { ...process.env, TEST_NODE: node, TEST_DSH: dsh, CANNBOT_DRY: '1',
+      CANNBOT_DSH_VERSION: target, CANNBOT_NODE_VERSION: override } })
+}
+
+test('remote bootstrap respects the Node engine of the DSH it will run', { skip: !bash }, async () => {
+  for (const [node, expected] of [
+    ['24.22.2', 'install v24.22.3'], ['24.22.3', 'reuse v24.22.3'], ['24.23.0', 'reuse v24.23.0'],
+    ['25.0.0', 'install v24.22.3'], ['26.13.0', 'install v24.22.3'], ['26.13.1', 'reuse v26.13.1'],
+    ['27.0.0', 'reuse v27.0.0'],
+  ]) {
+    const plan = await nodePlan(node, '0.4.0-rc.1')
+    assert.match(plan, /^CANNBOT_PLAN_DSH=reuse 0\.4\.0-rc\.1$/m)
+    assert.equal(/^CANNBOT_PLAN_NODE=(.*)$/m.exec(plan)?.[1], expected, node)
+  }
+  assert.match(await nodePlan('24.22.2', '0.2.2-rc.1'), /^CANNBOT_PLAN_NODE=reuse v24\.22\.2$/m)
+  assert.match(await nodePlan('18.0.0', '0.2.2-rc.1'), /^CANNBOT_PLAN_NODE=install v24\.22\.2$/m)
+  assert.match(await nodePlan('24.22.2', '0.2.2-rc.1', '0.4.0-rc.1'), /^CANNBOT_PLAN_NODE=install v24\.22\.3$/m)
+  assert.match(await nodePlan('18.0.0', '0.4.0-rc.1', '', '26.13.1'), /^CANNBOT_PLAN_NODE=install v26\.13\.1$/m)
+  await assert.rejects(nodePlan('18.0.0', '0.4.0-rc.1', '', '25.0.0'), /CANNBOT_NODE_VERSION/)
+})
+
 async function downloadFixture(t, stall) {
   const root = await mkdtemp(join(tmpdir(), 'cannbot-download-test-'))
   t.after(() => rm(root, { recursive: true, force: true }))
