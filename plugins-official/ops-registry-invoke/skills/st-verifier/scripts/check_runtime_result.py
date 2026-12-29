@@ -33,22 +33,38 @@ def read_rows(path):
         return rows
 
 
+PERCENT_PRECISION_RE = re.compile(r"^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?%$", re.ASCII)
+
+
 def token(value):
     return (value or "").strip().upper()
 
 
+def _is_compared_slot(part):
+    return part in {"PASS", "FAIL"} or bool(PERCENT_PRECISION_RE.fullmatch(part))
+
+
+def precision_executed(raw, overall_status=""):
+    if token(overall_status) == "SKIP":
+        return False
+    parts = [token(value) for value in (raw or "").split(",")]
+    has_compared = any(_is_compared_slot(part) for part in parts)
+    return has_compared and all(
+        _is_compared_slot(part) or part == "SUPPRESSED" for part in parts
+    )
+
+
 def oom_checks(row):
     checks = {}
+    overall_status = row.get("precision_status")
     for mode in ("cst", "dyn"):
         raw = row.get(f"{mode}_oob_result")
         values = [token(value) for value in (raw or "").split(",")]
-        precision = token(row.get(f"{mode}_precision"))
         if "FAIL" in values:
             status = "FAIL"
-        elif all(value in {"OK", "PASS"} for value in values) and precision in {
-            "PASS",
-            "FAIL",
-        }:
+        elif all(value in {"OK", "PASS"} for value in values) and precision_executed(
+            row.get(f"{mode}_precision"), overall_status
+        ):
             status = "PASS"
         else:
             status = "GAP"

@@ -580,7 +580,8 @@ nodes:
   - '2. branch-<m>-kernel-bringup — executor kernel-developer, verifier kernel-verifier: implement this branch''s kernel per
     $WORK_DIR/design/Kernel.md and DESIGN-BRANCH-<key>.md §3–§5, adapting the validated branch-<m> prototype''s proven compute/data-flow
     into the package''s separated Tiling/Kernel structure (the prototype is the working reference for this branch, not throwaway);
-    select the first row of this branch''s ttk_design_doc_cases.csv as the bring-up case; run it via ttk kernel (cd $WORK_DIR/ops-test-kit;
+    select the first positive row of this branch''s ttk_design_doc_cases.csv as defined in batch-gate semantics (a) as the
+    bring-up case; run it via ttk kernel (cd $WORK_DIR/ops-test-kit;
     python3 -m ttk kernel -i <branch csv> -c -d --compile-opts op_debug_config=oom --compare mixed --plugin $WORK_DIR/golden.py, single-case filtering per the
     ttk skill''s selection mechanism — phase 1 without cross_check; if it fails, rerun with --compare cross_check --config
     $WORK_DIR/ttk.conf.yaml to adjudicate before entering precision fix); acceptance: package builds for the target architecture
@@ -590,15 +591,18 @@ nodes:
     $WORK_DIR/code-review/checks/.'
   - '3. branch-<m>-run-20pct — executor kernel-developer, verifier st-verifier: batch-run the first ceil(20%) in-fence rows of
     this branch''s csv (case-size fence, batch-gate semantics (d) below) via ttk kernel under the two-phase execution contract
-    ((c) below); fix kernel/tiling per DESIGN-BRANCH-<key>.md until every one of them precision-PASSes; never edit cases, golden,
-    or tolerances; log the exact row set used — executed and fence-excluded rows separately.'
+    ((c) below); fix kernel/tiling per DESIGN-BRANCH-<key>.md until positive rows precision-PASS and negative rows are REJECTED
+    per (a); never edit cases, golden, or tolerances; log the exact row set used — executed and fence-excluded rows separately.'
   - '4. branch-<m>-run-50pct — executor kernel-developer, verifier st-verifier: same as step 3 but the batch is the first
-    ceil(50%) in-fence rows (cumulative superset of step 3); all must precision-PASS, earlier rows must not regress.'
+    ceil(50%) in-fence rows (cumulative superset of step 3); positive rows must precision-PASS and negative rows be REJECTED
+    per (a), earlier rows must not regress.'
   - '5. branch-<m>-run-100pct — executor kernel-developer, verifier st-verifier: full-branch batch of the in-fence rows, every
-    in-fence case precision-PASS (hard gate), zero skip/fail among them, fence-excluded rows recorded per (d), earlier stages
-    regress-checked; results recorded under $WORK_DIR/op/tests/whitebox/branch-<m>/.'
-  - 'Batch-gate semantics (applies to steps 3–5, bake into every generated batch node): (a) positive/negative split — a row
-    is negative iff the case set marks it expect_error (or names it a rejection scenario); positive rows must precision-PASS
+    in-fence positive case precision-PASS and every in-fence negative case REJECTED per (a) (hard gate), zero skip/fail among
+    them, fence-excluded rows recorded per (d), earlier stages regress-checked; results recorded under
+    $WORK_DIR/op/tests/whitebox/branch-<m>/.'
+  - 'Batch-gate semantics (applies to steps 2–5, bake into every generated node): (a) positive/negative split — a row
+    is negative iff the case set marks it expect_error, expect-<errcode>, tiling_key=none/unrouted, or names it a rejection
+    scenario; positive rows must precision-PASS
     and negative rows must be REJECTED by the operator (a precision PASS on a negative row is a defect); report both counts
     in the evidence. (b) Precision is judged per the design authority — $WORK_DIR/design/Validation.md 精度验收标准 and
     DESIGN-BRANCH-<key>.md (per-dtype pointwise rtol/atol). DEFAULT: `--compare mixed` with the per-dtype thresholds
