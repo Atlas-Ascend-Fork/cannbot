@@ -66,8 +66,8 @@ A items apply to nearly every operator; an N/A here needs correspondingly strong
 | B14 | Size exceeds hardware limit | A single dim / total size has a hardware cap | limit+1 | FAILED |
 | B15 | Illegal const input value | Has const/scalar inputs (isConst=true) | One case each of const value out of range / 0 / negative | FAILED |
 | B16 | Optional input missing | OpDef declares an optional input | Pass the optional tensor with an empty shape / FORMAT_NULL | Spec-dependent |
-| B17 | Private format unsupported | Only public formats supported | Feed inputs FRACTAL_Z / NC1HWC0 etc. | FAILED |
-| B18 | Mixed formats | Multiple formats supported | Inconsistent combinations such as ND input with NCHW output | FAILED |
+| B17 | Private format unsupported | An IO leaves any private/C0-packed format unsupported | Feed an unsupported private/C0-packed format (such as unsupported FRACTAL_Z / NC1HWC0 / FRACTAL_NZ) or undefined/reserved format for that IO | FAILED |
+| B18 | Mixed formats | Interface.md or spec.yaml declares an explicit cross-IO format coupling constraint | A cross-IO format combination that violates the declared coupling rule (e.g. NCHW input with NHWC output when equal formats are required) | FAILED |
 | B19 | Platform configuration unsupported | Differentiated support across platforms/archs | Pass a normal shape under an unsupported arch configuration | FAILED |
 | B20 | Insufficient resources | Has UB blocking / workspace computation | ubSize below the minimum block, coreNum=0 | FAILED or degraded success |
 | B21 | compile_info parse failure | Uses JSON compile_info | One case each of missing field / wrong type / empty object | FAILED |
@@ -75,6 +75,10 @@ A items apply to nearly every operator; an N/A here needs correspondingly strong
 > Boundary: a negative-value case on a sign-sensitive param (axis/padding/stride) counts once, under B11 — not also under A7.
 
 For B4, cite the runtime/API representation contract as well as the operator spec. A supported logical scalar can have a non-scalar storage representation. Build the two shapes independently and include a true one-dimensional tensor as a control when scalars are supported. Assert the legal case's specified tiling outputs. For a rejection test, cite the violated relation and the layer responsible for rejecting it. If the evidence does not establish that a constructed relation reaches that layer and must be rejected there, record the gap in the test notes and retain the supported representation test.
+
+For B17, when an IO declares ND without N/C/H/W dimension-meaning constraints or explicit format narrowing, ordinary contiguous formats (ND, NCHW, NHWC, HWCN, NC, NCL, NCDHW, NDHWC) share ND's memory layout and are legal inputs alongside any other format explicitly declared supported for that IO in Interface.md or spec.yaml: keep B17 expect-failure assertions on formats unsupported for that IO (such as unsupported private/C0-packed formats like FRACTAL_Z, NC1HWC0, FRACTAL_NZ, NDC1HWC0 or undefined/reserved formats) and, whenever non-ND contiguous formats are allowed for that IO, add at least one expect-success case using a non-ND contiguous format (such as NCHW, NHWC or NCL; red against the stub in write-tiling-ut and verified green in implement-tiling).
+
+For B18, trigger mixed-format checks strictly from declared cross-IO format coupling constraints in Interface.md or spec.yaml (testing a combination that violates that declared coupling rule); mark B18 N/A only when no cross-IO format coupling constraint is declared.
 
 ## Assertion playbook
 

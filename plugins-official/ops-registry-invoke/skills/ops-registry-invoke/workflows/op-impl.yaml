@@ -180,6 +180,13 @@ nodes:
     `HasEmptyTensor(...)` early return into multi-output or reduction/normalization operators; return
     `ACLNN_SUCCESS` early only when ALL output tensors are empty (when an input is empty while any output
     tensor remains non-empty, keep executing or fill every non-empty output per spec).'
+  - 'Format check in op_api/aclnn_<op>.cpp: for each IO declaring ND without N/C/H/W dimension-meaning constraints or explicit format narrowing, accept
+    all ordinary contiguous formats (ND, NCHW, NHWC, HWCN, NC, NCL, NCDHW, NDHWC) alongside any other format explicitly
+    supported for that IO in Interface.md/spec.yaml, reject unsupported private/C0-packed formats (keeping the
+    ascendc-registry-invoke-template skill''s `references/add_example/op_api/aclnn_add_example.cpp` !IsPrivateFormat(...)
+    pattern on ND-only IOs, plus undefined/reserved format validation), and enforce any declared cross-IO format coupling;
+    do not narrow the check to format == Format::FORMAT_ND or a partial whitelist. Restrict an IO to specific formats only
+    when it depends on N/C/H/W dimension meaning or the contract explicitly narrows its format set.'
   - 'Rebuild and reinstall: cd $WORK_DIR/op && bash build.sh with the SoC argument for the architecture
     recorded in $WORK_DIR/npu-arch.json exits 0; install the generated .run into $WORK_DIR/dev-package the
     way the package setup stage did (replacing the template install).'
@@ -211,6 +218,11 @@ nodes:
     inputs while any output tensor remains non-empty.'
   - 'aclnn smoke green: $WORK_DIR/op/tests/aclnn/smoke.log exists, is non-empty, and shows the smoke case
     precision-PASS (TTK summary FAIL : 0 for the case).'
+  - 'ND format check behavior: for each IO declaring ND without N/C/H/W dimension-meaning constraints or explicit format narrowing,
+    $WORK_DIR/op/op_api/aclnn_${OP_SNAKE}.cpp accepts all contract-allowed ordinary contiguous formats (ND, NCHW, NHWC, HWCN,
+    NC, NCL, NCDHW, NDHWC) plus any other format explicitly supported for that IO (never rejecting them via an equality check
+    against FORMAT_ND or a partial whitelist), rejects unsupported private/C0-packed and undefined/reserved formats, and
+    enforces any declared cross-IO format coupling.'
   out_of_scope:
   - 'Modify only $WORK_DIR/op/op_api/ (the four files), the artifacts build.sh regenerates (build/,
     dev-package/), and $WORK_DIR/op/tests/aclnn/ (the smoke CSV, smoke.log, signature_check.log).
@@ -417,6 +429,12 @@ nodes:
     every exhaustiveness bar in this task's approach source list to at least one TEST_F; all clauses pass.
   - 'tiling-verifier additionally re-judges every N/A row of the in-file coverage matrix against the op spec: an N/A whose
     trigger actually fires (e.g. an operator with broadcast semantics marking the broadcast-rule item N/A) fails the review.'
+  - 'ND contiguous-format handling: for each IO declaring ND without N/C/H/W dimension-meaning constraints or explicit format narrowing,
+    test_tiling_gtest.cpp does not expect failure on ordinary contiguous formats (NCHW, NHWC, HWCN, NC, NCL, NCDHW, NDHWC)
+    or any format explicitly supported for that IO, keeps B17 expect-failure cases on formats unsupported for that IO (such
+    as unsupported private/C0-packed or undefined/reserved formats), includes at least one expect-success case using a
+    non-ND contiguous format (red against the stub here; verified green in implement-tiling), and triggers B18 strictly from
+    declared cross-IO format coupling constraints.'
   out_of_scope:
   - Only create or modify files under $WORK_DIR/op/tests/tiling/ (including the build/, dev-package/ and ut-baseline.log artifacts
     run.sh generates there); the one exception is $WORK_DIR/op/op_host/arch35/*_tiling_arch35.cpp, which may only be reduced
@@ -461,6 +479,13 @@ nodes:
   - '$WORK_DIR/design/HostTiling.md -> the common TilingFunc: shared split formulas, every 异常值校验 exit as a GRAPH_FAILED return,
     the short-circuit/early-return paths it documents (empty tensor among them), TilingData fill + SetBlockDim + workspace
     sizes, and the determinism guarantees (accumulation_order / bitwise_reproducible) honored in the split order it records.'
+  - 'Format validation for ND IOs: for each IO declaring ND without N/C/H/W dimension-meaning constraints or explicit format narrowing, accept all
+    ordinary contiguous formats (ND, NCHW, NHWC, HWCN, NC, NCL, NCDHW, NDHWC) alongside any other format explicitly
+    supported for that IO in Interface.md/spec.yaml, reject unsupported private/C0-packed formats (such as unsupported
+    NC1HWC0/FRACTAL_Z/FRACTAL_NZ/NDC1HWC0) and undefined/reserved formats, and enforce any declared cross-IO format coupling;
+    do not reject ordinary contiguous formats via GetStorageFormat() != ge::FORMAT_ND or a partial whitelist. Restrict an
+    IO''s GetStorageFormat() only when it depends on N/C/H/W dimension meaning or the contract explicitly narrows its format
+    set.'
   - '$WORK_DIR/design/TilingKey.md + BranchRoute.md -> the authoritative key set: branch determination and SetTilingKey per
     BranchRoute.md''s entry conditions, using the bit encoding fixed at design time (GET_TPL_TILING_KEY or literal, exactly
     as TilingKey.md documents).'
@@ -496,6 +521,11 @@ nodes:
     0/1/2/3/4/5 all pass — TilingData struct fields match TilingData.md (no missing, no extra), branch constants match the
     DESIGN-BRANCH-<key>.md 「具体切分计算」 sections, SetTilingKey routing matches BranchRoute.md (literal or GET_TPL_TILING_KEY —
     no literal grep), and the UT source and harness (test_tiling_gtest.cpp, CMakeLists.txt, run.sh) are untouched.'
+  - 'ND format check behavior: for each IO declaring ND without N/C/H/W dimension-meaning constraints or explicit format narrowing,
+    $WORK_DIR/op/op_host/arch35/*_tiling_arch35.cpp accepts all contract-allowed ordinary contiguous formats (ND, NCHW, NHWC,
+    HWCN, NC, NCL, NCDHW, NDHWC) plus any other format explicitly supported for that IO (never rejecting them via an equality
+    check against ge::FORMAT_ND or a partial whitelist), rejects unsupported private/C0-packed and undefined/reserved
+    formats, and enforces any declared cross-IO format coupling.'
   out_of_scope:
   - 'Modifiable scope (exhaustive): $WORK_DIR/op/op_kernel/arch35/*_tiling_struct.h, $WORK_DIR/op/op_host/arch35/*_tiling_arch35.h
     and *_tiling_arch35.cpp, and the artifacts run.sh regenerates under $WORK_DIR/op/tests/tiling/ (build/, dev-package/,
