@@ -16,3 +16,4 @@ import sys
 
 PYTHON = sys.executable
 BASH = shutil.which("bash") or "/bin/bash"
+GIT = shutil.which("git") or "/usr/bin/git"

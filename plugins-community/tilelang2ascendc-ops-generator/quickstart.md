@@ -306,11 +306,13 @@ bash ~/cannbot/plugins-community/tilelang2ascendc-ops-generator/dsh/uninstall.sh
 | --- | --- | --- | --- |
 | Skill 索引与路由 | 原生目录 + 逐项符号链接 | ✅ `.agents/skills/` | ✅ `.dsh/skills/` |
 | Agent | 原生 subagent 注册 | ✅ `.codex/agents/*.toml` 自定义 Agent | ⚠️ 仅角色定义参考（子 Agent prompt 驱动） |
-| Hook（文档门禁 / 精度门禁） | Claude settings.json / OpenCode plugin / Trae hooks.json | ❌ 未适配 | ❌ 未适配（DSH 无项目级 hook 机制） |
+| Hook（文档门禁 / 精度门禁） | Claude settings.json / OpenCode plugin（TRAE / Cursor / Copilot / CodeArts 未适配） | ❌ 未适配 | ❌ 未适配（DSH 无项目级 hook 机制） |
 | 主配置 AGENTS.md | 目标目录 / 配置根 | ✅ 项目根 / `~/.codex` | ✅ 项目根 / `$DSH_HOME` |
-| asc-devkit 本地文档软链 | 项目根（OpenCode）/ 配置根（全局级） | ❌ 项目根未创建 | ✅ 项目根 |
+| asc-devkit 本地文档软链 | 项目根 / 配置根（全局级） | ✅ 项目根 | ✅ 项目根 |
 
-Codex / DSH 下的文档门禁与精度门禁未适配为 hook，改由 `AGENTS.md`、Agent 定义与 `SKILL.md` 的 prompt 约束承担；7 Phase 工作流、Skill 调用、Agent 调度与评测脚本执行不受影响。
+Codex / DSH / TRAE / Cursor / Copilot / CodeArts 下的文档门禁与精度门禁未适配为 hook，改由 `AGENTS.md`、Agent 定义与 `SKILL.md` 的 prompt 约束承担；7 Phase 工作流、Skill 调用、Agent 调度与评测脚本执行不受影响。
+
+Claude 的 `settings.json` 只合并不覆盖：与本插件 hook 命令完全一致的旧条目换成安装器版本（包括清单里已经没有的事件），其余内容保留，写前备份。改过参数的旧条目视为用户内容，不会被替换，会与新条目并存（同一个门禁脚本会触发两遍），安装时会给出提示；`settings.json` 是软链时写进它指向的文件。
 
 ## 二、快速上手
 

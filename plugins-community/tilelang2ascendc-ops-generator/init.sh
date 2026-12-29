@@ -93,6 +93,10 @@ Examples:
 
 Existing user-owned symlinks, files and directories at install targets are always
 preserved (the installer only replaces entries it created itself).
+An existing Claude settings.json is merged instead of overwritten: only this
+plugin's hooks are added (entries with the same hook commands are refreshed),
+all other settings are kept, and a timestamped backup is written before the
+first change.
 
 Installation paths (CANNBot brand, project level installs into <target-dir>):
   OpenCode: .opencode/{skills,agents}/  (auto-discovered)
@@ -103,7 +107,7 @@ Installation paths (CANNBot brand, project level installs into <target-dir>):
   Cursor:   .cursor/{skills,agents}/    (per-skill symlinks auto-created)
   Copilot:  .github/{skills,agents}/    (per-skill symlinks auto-created)
   CodeArts: .codeartsdoer/{skills,agents}/ (per-skill symlinks auto-created)
-  asc-devkit: linked into the project root for OpenCode and DSH
+  asc-devkit: linked into the project root by every project-level install
               (AGENTS.md refers to asc-devkit/docs/... relative to the project root)
 
 Global installation roots:
@@ -386,6 +390,13 @@ if { [ "$TOOL" = "codex" ] || [ "$TOOL" = "dsh" ]; } && [ "$TARGET_GIVEN" -eq 0 
     fi
 fi
 
+# 知识配置（.cannbot/knowledge.env）和暂存知识目录跟随工程根：Codex/DSH 的编排协议、技能和
+# asc-devkit 软链都在 PROJECT_ROOT，这些文件放在别处的话，从工程根启动的会话找不到它们。
+KNOWLEDGE_PROJECT_ROOT="$TARGET_DIR"
+if [ "$TOOL" = "codex" ] || [ "$TOOL" = "dsh" ]; then
+    KNOWLEDGE_PROJECT_ROOT="$PROJECT_ROOT"
+fi
+
 # 子模块自动初始化：用户按文档执行普通 git clone 即可，不需要感知 submodule。
 # 失败时保留 provision_skills_from_repo() 的原有仓库兜底逻辑。
 if [ ! -d "$SKILLS_VENDOR/ops" ] \
@@ -407,6 +418,9 @@ else
 fi
 
 provision_skills_from_repo
+
+# 版本号以 .claude-plugin/plugin.json 为准，避免两处各写一份后不一致
+VERSION="$(python3 -c "import json; print(json.load(open('$PLUGIN_ROOT/.claude-plugin/plugin.json'))['version'])" 2>/dev/null || echo "$VERSION")"
 
 # Determine config root directory
 if [ "$LEVEL" = "global" ]; then
@@ -512,6 +526,11 @@ AGENTS_MD_TOOL=false
 case "$TOOL" in
     opencode|trae|cursor|copilot|codearts|codex|dsh) AGENTS_MD_TOOL=true ;;
 esac
+
+# 接了 hook 门禁的宿主：Claude 走 settings.json，OpenCode 走 cannbot-gate.ts 桥接。
+# 其余宿主没有可用的 hook 适配，门禁由 AGENTS.md 与 Agent 定义的 prompt 约束承担。
+HOOKS_ENABLED=false
+case "$TOOL" in claude|opencode) HOOKS_ENABLED=true ;; esac
 
 # --- Managed-entry helpers ---
 # 安装器只允许替换自己创建的条目：链接解析后落在插件/技能源目录下，或由这些
@@ -703,16 +722,22 @@ setup_fixed_knowledge() {
         dsh|codearts) set -- claude ;;
         *)            set -- "$TOOL" ;;
     esac
+    # 索引已经建好时不再下载外部文档资源：那一步要联网，失败会让安装器失败、
+    # 知识被标成 degraded，而检索只需要已有的索引
+    SKIP_RESOURCES=()
+    [ -f "$KNOWLEDGE_INDEX" ] && SKIP_RESOURCES=(--skip-resources)
     if bash "$KNOWLEDGE_DIR/install.sh" "$1" "$stage" consumer \
         --knowledge-root "$KNOWLEDGE_DIR" \
         --skip-repository-update \
-        ${KNOWLEDGE_PLATFORM:+--platform "$KNOWLEDGE_PLATFORM"} >"$log" 2>&1; then
+        ${KNOWLEDGE_PLATFORM:+--platform "$KNOWLEDGE_PLATFORM"} "${SKIP_RESOURCES[@]}" >"$log" 2>&1; then
         install_ok=true
+        rm -f "$log"
     else
         warn "cannbot-knowledge installer failed; knowledge features may be degraded"
-        tail -n 3 "$log" 2>/dev/null | sed 's/^/    /' || true
+        tail -n 20 "$log" 2>/dev/null | sed 's/^/    /' || true
+        info "knowledge installer log: $log"
     fi
-    rm -rf "$stage" "$log"
+    rm -rf "$stage"
 
     if [ -f "$KNOWLEDGE_INDEX" ]; then
         KNOWLEDGE_INDEX_STATE="ready"
@@ -730,15 +755,9 @@ setup_fixed_knowledge() {
     for skill in knowledge-query ascendc-api-knowledge-query; do
         src="$KNOWLEDGE_DIR/.agents/skills/$skill"
         [ -d "$src" ] || { warn "knowledge skill missing in checkout: $skill"; continue; }
-        if [ "$LEVEL" = "global" ]; then
-            link_knowledge_skill "$src" "$SKILL_DISCOVERY_ROOT/$skill"
-        else
-            canonical="$TARGET_DIR/.agents/skills/$skill"
-            link_knowledge_skill "$src" "$canonical"
-            if [ "$SKILL_DISCOVERY_ROOT" != "$TARGET_DIR/.agents/skills" ]; then
-                link_knowledge_skill "$canonical" "$SKILL_DISCOVERY_ROOT/$skill"
-            fi
-        fi
+        # 直接链到工具自己的技能根。只有 Codex 的技能根是 .agents/skills，
+        # 其余工具不在工程里另建 .agents/ 目录
+        link_knowledge_skill "$src" "$SKILL_DISCOVERY_ROOT/$skill"
     done
 
     KNOWLEDGE_SKILLS_STATUS="ready"
@@ -755,7 +774,7 @@ setup_fixed_knowledge() {
     if [ "$LEVEL" = "global" ]; then
         write_knowledge_env "$HOME/.cannbot/knowledge.env" "$KNOWLEDGE_DIR" "$KNOWLEDGE_PLATFORM"
     else
-        write_knowledge_env "$TARGET_DIR/.cannbot/knowledge.env" "$KNOWLEDGE_DIR" "$KNOWLEDGE_PLATFORM"
+        write_knowledge_env "$KNOWLEDGE_PROJECT_ROOT/.cannbot/knowledge.env" "$KNOWLEDGE_DIR" "$KNOWLEDGE_PLATFORM"
     fi
 
     if [ "$KNOWLEDGE_STATUS" != "ready" ]; then
@@ -790,8 +809,8 @@ setup_staging_knowledge() {
 
     if [ "$LEVEL" = "project" ]; then
         if python3 "$PLUGIN_ROOT/skills/tilelang2ascendc-knowledge/scripts/knowledge_store.py" \
-            initialize --project-root "$TARGET_DIR" --builtin-root "$STAGING_BUILTIN_DIR" >/dev/null 2>&1; then
-            STAGING_PROJECT_DIR="$TARGET_DIR/.tilelang2ascendc/knowledge"
+            initialize --project-root "$KNOWLEDGE_PROJECT_ROOT" --builtin-root "$STAGING_BUILTIN_DIR" >/dev/null 2>&1; then
+            STAGING_PROJECT_DIR="$KNOWLEDGE_PROJECT_ROOT/.tilelang2ascendc/knowledge"
             STAGING_STATUS="ready"
             ok "project staging knowledge → $STAGING_PROJECT_DIR"
         else
@@ -1052,11 +1071,12 @@ if [ "$TOOL" = "opencode" ]; then
 else
     # Trae/Claude/Cursor/Copilot/CodeArts/Codex/DSH: create discovery directories
     mkdir -p "$SKILL_DISCOVERY_ROOT" "$AGENT_DISCOVERY_ROOT"
-    if [ "$TOOL" = "codex" ] || [ "$TOOL" = "dsh" ]; then
-        ok "Prepared: ${SKILL_DISCOVERY_ROOT} , ${AGENT_DISCOVERY_ROOT}"
-    else
+    if [ "$HOOKS_ENABLED" = true ]; then
         mkdir -p "$CONFIG_ROOT/hooks"
         ok "Prepared: skills/, agents/, hooks/"
+    else
+        ok "Prepared: ${SKILL_DISCOVERY_ROOT} , ${AGENT_DISCOVERY_ROOT}"
+        info "$TOOL 未适配 hook 门禁：文档门禁与精度门禁由 AGENTS.md 和 Agent 定义的 prompt 约束承担"
     fi
 fi
 [ -n "$step1_warns" ] && echo -e "$step1_warns"
@@ -1352,11 +1372,12 @@ else
         fi
     fi
 
-    # Codex/DSH 不安装 hook：本插件 hook 层为 Claude Code 形态
-    # （hooks/hooks.json + doc_gate.py / skill_script_hook.py），Codex/DSH 的工具名、
-    # 载荷字段与事件覆盖均不同；门禁由 AGENTS.md / Agent 定义 / SKILL.md 的 prompt 约束兜底。
-    if [ "$TOOL" != "codex" ] && [ "$TOOL" != "dsh" ]; then
-        # Trae/Claude/Cursor/Copilot/CodeArts: create per-hook discovery symlinks
+    # 只有 Claude 在这里接 hook（hooks.json → settings.json + doc_gate.py / skill_script_hook.py）；
+    # OpenCode 的 hook 已在第 1 步链接，由 cannbot-gate.ts 桥接调用。
+    # 其余宿主没有可用的适配：Claude 格式的 hooks.json 带着未替换的占位符和 Claude 的事件名、
+    # 工具名，装上去也不会生效；门禁由 AGENTS.md / Agent 定义 / SKILL.md 的 prompt 约束兜底。
+    if [ "$HOOKS_ENABLED" = true ]; then
+        # Claude: create per-hook discovery symlinks
         HOOK_DISCOVERY="$CONFIG_ROOT/hooks"
 
         hook_link_count=0
@@ -1384,24 +1405,151 @@ else
 
         ok "Hooks: $hook_link_count discovery symlinks"
 
-        # --- Generate .claude/settings.json (Claude tool only) ---
+        # --- Merge plugin hooks into .claude/settings.json (Claude tool only) ---
+        # 已有的 settings.json 里是用户自己的 hooks / permissions / model 等配置：只合并本插件的
+        # hook（同事件、同命令的旧条目换成安装器版本），其余内容原样保留；内容有变化才写，写前备份。
         if [ "$TOOL" = "claude" ]; then
-            SETTINGS_TARGET="$CONFIG_ROOT/settings.json"
-            PLUGIN_ROOT_ABS="$(realpath "$PLUGIN_ROOT")"
-            python3 -c "
-import json
-with open('$PLUGIN_ROOT/hooks/hooks.json') as f:
-    content = f.read()
-content = content.replace('\${CLAUDE_PLUGIN_ROOT}', '$PLUGIN_ROOT_ABS')
-config = json.loads(content)
-with open('$SETTINGS_TARGET', 'w') as f:
-    json.dump(config, f, indent=2)
-" 2>/dev/null
-            if [ -f "$SETTINGS_TARGET" ]; then
-                ok "Generated settings.json (hooks activated)"
-            else
-                warn "Failed to generate settings.json"
+            # settings.json 可能是指向 dotfiles 的软链：合并结果写进软链指向的真实文件，不让软链
+            # 被普通文件取代；备份仍放在 settings.json 旁边，不弄脏 dotfiles 仓库
+            SETTINGS_LINK="$CONFIG_ROOT/settings.json"
+            SETTINGS_TARGET="$SETTINGS_LINK"
+            if [ -L "$SETTINGS_LINK" ]; then
+                SETTINGS_TARGET="$(realpath -m "$SETTINGS_LINK" 2>/dev/null || echo "$SETTINGS_LINK")"
             fi
+            mkdir -p "$(dirname "$SETTINGS_TARGET")"
+            # 临时文件与目标同目录，mv 才是原子替换
+            MERGED_SETTINGS="$(mktemp "$(dirname "$SETTINGS_TARGET")/.settings.json.XXXXXX")"
+            PLUGIN_ROOT_ABS="$(realpath "$PLUGIN_ROOT")"
+            SETTINGS_STATUS="$(python3 - "$PLUGIN_ROOT/hooks/hooks.json" "$SETTINGS_TARGET" "$MERGED_SETTINGS" "$PLUGIN_ROOT_ABS" <<'PY'
+import json, pathlib, re, sys
+
+source, target, output, plugin_root = sys.argv[1:5]
+manifest = json.loads(
+    pathlib.Path(source).read_text(encoding="utf-8").replace("${CLAUDE_PLUGIN_ROOT}", plugin_root)
+)
+incoming = manifest.get("hooks", {})
+path = pathlib.Path(target)
+current = {}
+if path.exists():
+    try:
+        current = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError:
+        current = None
+    if not isinstance(current, dict):
+        current = None
+    if current is None:
+        print("invalid")
+        raise SystemExit(0)
+
+original = json.dumps(current, sort_keys=True, ensure_ascii=False)
+hooks = dict(current["hooks"]) if isinstance(current.get("hooks"), dict) else {}
+
+
+def commands(group):
+    if not isinstance(group, dict) or not isinstance(group.get("hooks"), list):
+        return None  # 结构特殊的条目无法比较：原样保留，不参与去重
+    keys = []
+    for hook in group["hooks"]:
+        command = hook.get("command", "") if isinstance(hook, dict) else ""
+        # 插件 clone 搬家后，旧条目里的脚本路径会过期：比较时抹掉 hooks/ 之前的目录
+        keys.append(command.split("/hooks/", 1)[-1] if "/hooks/" in command else command)
+    return sorted(keys)
+
+
+def script_of(key):
+    match = re.match(r"[\w.-]+", key)
+    return match.group(0) if match else ""
+
+
+def classify(group):
+    """本插件的条目：'same' 没改过（可以替换或清理），'custom' 改过参数，None 是用户自己的条目。"""
+    key = commands(group)
+    if key is None or not {script_of(item) for item in key} & PLUGIN_SCRIPTS:
+        return None
+    return "same" if key in INSTALLER_KEYS else "custom"
+
+
+def report_customized(event, group):
+    customized.append(event + ": " + "; ".join(hook.get("command", "") for hook in group["hooks"]))
+
+
+PLUGIN_SCRIPTS, INSTALLER_KEYS, customized = set(), [], []
+for groups in incoming.values():
+    for group in groups:
+        keys = commands(group) or []
+        PLUGIN_SCRIPTS.update(script_of(key) for key in keys)
+        INSTALLER_KEYS.append(keys)
+
+for event, groups in incoming.items():
+    existing = hooks.get(event, [])
+    merged, used = [], set()
+    for group in existing if isinstance(existing, list) else []:
+        key = commands(group)
+        same = None
+        if key is not None:
+            same = next((index for index, candidate in enumerate(groups)
+                         if index not in used and commands(candidate) == key), None)
+        if same is None:
+            if classify(group) == "custom":
+                report_customized(event, group)   # 改过参数的旧条目视为用户内容保留
+            merged.append(group)          # 用户自己的条目原样保留
+        else:
+            used.add(same)
+            merged.append(groups[same])   # 本插件的旧条目换成安装器版本
+    merged.extend(group for index, group in enumerate(groups) if index not in used)
+    hooks[event] = merged
+
+# 旧版本写过、现在不在清单里的事件：清掉没改过的本插件条目，事件空了就删掉这个键
+for event in [name for name in hooks if name not in incoming]:
+    kept = []
+    for group in hooks[event] if isinstance(hooks[event], list) else []:
+        kind = classify(group)
+        if kind == "custom":
+            report_customized(event, group)
+        if kind != "same":
+            kept.append(group)
+    if kept:
+        hooks[event] = kept
+    else:
+        del hooks[event]
+
+for item in customized:
+    print("  ⚠ settings.json 里有改过参数的本插件 hook，未替换（会与新条目并存）: " + item, file=sys.stderr)
+
+current["hooks"] = hooks
+if json.dumps(current, sort_keys=True, ensure_ascii=False) == original:
+    print("same")
+    raise SystemExit(0)
+pathlib.Path(output).write_text(json.dumps(current, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+print("merge" if path.exists() else "create")
+PY
+            )" || SETTINGS_STATUS="error"
+            case "$SETTINGS_STATUS" in
+                same)
+                    ok "settings.json already has the plugin hooks" ;;
+                invalid)
+                    warn "已有的 settings.json 不是合法 JSON，未修改：$SETTINGS_TARGET"
+                    warn "请手动把 $PLUGIN_ROOT/hooks/hooks.json 里的 hooks 合并进去" ;;
+                create|merge)
+                    SETTINGS_BACKUP=""
+                    if [ "$SETTINGS_STATUS" = "merge" ]; then
+                        SETTINGS_BACKUP="$SETTINGS_LINK.bak.$(date +%Y%m%d%H%M%S)"
+                        cp -p "$SETTINGS_TARGET" "$SETTINGS_BACKUP" \
+                            || { rm -f "$MERGED_SETTINGS"; err "cannot back up $SETTINGS_TARGET"; exit 1; }
+                        chmod --reference="$SETTINGS_TARGET" "$MERGED_SETTINGS"
+                    else
+                        chmod 644 "$MERGED_SETTINGS"
+                    fi
+                    mv -f "$MERGED_SETTINGS" "$SETTINGS_TARGET"
+                    if [ -n "$SETTINGS_BACKUP" ]; then
+                        ok "Merged plugin hooks into existing settings.json (other settings kept, backup: $(basename "$SETTINGS_BACKUP"))"
+                    else
+                        ok "Generated settings.json (hooks activated)"
+                    fi ;;
+                *)
+                    warn "Failed to generate settings.json" ;;
+            esac
+            rm -f "$MERGED_SETTINGS"
         fi
     fi
 fi
@@ -1426,15 +1574,15 @@ if [ -d "$ASC_DEVKIT_DIR" ]; then
     python3 "$SKILL_ROOT_OPS/ascendc-docs-search/scripts/clean_markdown.py" --dir "$ASC_DEVKIT_DIR" --no-backup --quiet > /dev/null 2>&1 || warn "markdown cleanup failed"
 fi
 
-# asc-devkit 软链：AGENTS.md / Agent 正文里的 asc-devkit/docs/zh/api/ 是相对工程根的路径。
-# 全局安装维持原行为；项目级 OpenCode 与 DSH 需要链接到工程根（其余工具保持基线布局不变）。
-# DSH 的工程根是 PROJECT_ROOT（AGENTS.md 与 .dsh/ 所在目录），不传目标目录时可能是当前目录的仓库根。
+# asc-devkit 软链：AGENTS.md、Agent 正文和 skill 文档都按工程根的相对路径 asc-devkit/docs/… 引用官方文档。
+# 项目级所有工具都链接到工程根；全局安装链接到配置根。
+# Codex/DSH 的工程根是 PROJECT_ROOT（AGENTS.md 与 .codex/、.dsh/ 所在目录），不传目标目录时可能是当前目录的仓库根。
 if [ -d "$ASC_DEVKIT_DIR" ]; then
     if [ "$LEVEL" = "global" ]; then
         ln -sfn "$(realpath "$ASC_DEVKIT_DIR")" "$CONFIG_ROOT/asc-devkit"
         ok "asc-devkit → $CONFIG_ROOT/"
-    elif [ "$TOOL" = "opencode" ] || [ "$TOOL" = "dsh" ]; then
-        if [ "$TOOL" = "dsh" ]; then
+    else
+        if [ "$TOOL" = "codex" ] || [ "$TOOL" = "dsh" ]; then
             DEVKIT_ROOT="$PROJECT_ROOT"
         else
             DEVKIT_ROOT="$TARGET_DIR"
@@ -1465,7 +1613,7 @@ for sub in skills agents hooks; do
     agents) target="$AGENT_DISCOVERY_ROOT" ;;
     *)      target="$CANNBOT_DIR/hooks" ;;
   esac
-  if [ "$sub" = "hooks" ] && { [ "$TOOL" = "codex" ] || [ "$TOOL" = "dsh" ]; }; then
+  if [ "$sub" = "hooks" ] && [ "$HOOKS_ENABLED" != true ]; then
     continue
   fi
   if [ -d "$target" ]; then
@@ -1496,11 +1644,8 @@ if [ "$LEVEL" = "global" ] && [ ! -d "$CONFIG_ROOT/asc-devkit" ]; then
   health_errors="${health_errors}\n  ${YELLOW}⚠${NC} asc-devkit symlink missing in $CONFIG_ROOT"
 fi
 
-if [ "$LEVEL" = "project" ] && [ "$TOOL" = "opencode" ] && [ ! -e "$TARGET_DIR/asc-devkit" ]; then
-  health_errors="${health_errors}\n  ${YELLOW}⚠${NC} asc-devkit symlink missing in $TARGET_DIR"
-fi
-if [ "$LEVEL" = "project" ] && [ "$TOOL" = "dsh" ] && [ ! -e "$PROJECT_ROOT/asc-devkit" ]; then
-  health_errors="${health_errors}\n  ${YELLOW}⚠${NC} asc-devkit symlink missing in $PROJECT_ROOT"
+if [ "$LEVEL" = "project" ] && [ -d "$ASC_DEVKIT_DIR" ] && [ ! -e "$DEVKIT_ROOT/asc-devkit" ]; then
+  health_errors="${health_errors}\n  ${YELLOW}⚠${NC} asc-devkit symlink missing in $DEVKIT_ROOT"
 fi
 if [ "$TOOL" = "opencode" ]; then
   [ -f "$CANNBOT_DIR/plugin/cannbot-gate.ts" ] || health_errors="${health_errors}\n  ${YELLOW}⚠${NC} gate plugin cannbot-gate.ts missing"
