@@ -232,6 +232,16 @@ nodes:
     $WORK_DIR/spec/spec.yaml, plus $WORK_DIR/golden_invariant_check.py which proves the golden satisfies the spec's math_semantics
     invariants on random inputs.
   approach:
+  - 'Non-writeable buffer and Torch tensor safety for hooks: golden, pre_compare, and compare hooks in $WORK_DIR/golden.py
+    may receive both non-writeable NumPy np.frombuffer views (TTK GEIR) and torch.Tensor objects including torch.bfloat16
+    (TTK ACLNN). Never mutate caller buffers in place, and never call bare `np.array(arr, copy=True)` or `arr.copy()` on a
+    torch.Tensor; branch by type — copy torch.Tensor via `arr.detach().cpu().clone()` (or convert torch.bfloat16 to an owned
+    NumPy copy via `arr.detach().cpu().contiguous().view(torch.int16).numpy().view(ml_dtypes.bfloat16).copy()` when NumPy is
+    needed) and copy NumPy arrays via `np.array(arr, copy=True)`. In $WORK_DIR/golden_invariant_check.py, also exercise
+    `pre_compare` and `compare` (when defined, with real `CompareContext` attributes/inputs) on real `golden()` outputs
+    wrapped as non-writeable NumPy arrays and CPU `torch.Tensor`s (including `torch.bfloat16` when supported), and pass
+    `python3 <ops-registry-invoke skill>/scripts/check_golden_readonly.py --golden $WORK_DIR/golden.py --spec
+    $WORK_DIR/spec/spec.yaml --require-torch`.'
   - Read $WORK_DIR/spec/spec.yaml's reference_oracle and math_semantics; consult the ttk-how-write-plugin skill under $WORK_DIR/ops-test-kit/
     for TestSpec conventions, plus $WORK_DIR/ops-test-kit/ttk/test_spec/examples/.
   - 'Write $WORK_DIR/golden.py in TestSpec format: __spec__ registration + class with golden and tolerance; implement the
@@ -284,6 +294,11 @@ nodes:
     changes the result, golden_invariant_check.py checks and passes both input forms against the spec.'
   - $WORK_DIR/golden_invariant_check.py exists and python3 $WORK_DIR/golden_invariant_check.py exits 0 with every invariant
     PASS — deleting or relaxing invariants to force green is forbidden.
+  - 'Non-writeable hook check: python3 <ops-registry-invoke skill>/scripts/check_golden_readonly.py --golden $WORK_DIR/golden.py
+    --spec $WORK_DIR/spec/spec.yaml --require-torch exits 0, confirming pre_compare and compare hooks follow TTK''s
+    class-attribute calling convention and never mutate non-writeable NumPy buffers or torch.Tensor inputs (including
+    torch.bfloat16) in place; when compare takes compare_context or outputs are heterogeneous, $WORK_DIR/golden_invariant_check.py
+    additionally proves runtime hook safety on real golden() outputs with real attributes.'
   out_of_scope:
   - Create only $WORK_DIR/golden.py and $WORK_DIR/golden_invariant_check.py; do not modify spec.yaml, design docs, or anything
     under $WORK_DIR/op/.
@@ -340,6 +355,10 @@ nodes:
     in the in-file coverage matrix.'
   - 'Harness: keep the sample `$WORK_DIR/op/tests/tiling/` pattern B (registry dlopen of the installed op_host .so; fe::PlatFormInfos mock
     for per-case core count / UB size - at least one non-default value of each wherever a formula consumes it).'
+  - 'Platform mock readback check: inside each TEST_F harness, read back GetCoreNumAiv() and GetCoreMemSize(CoreMemType::UB,
+    ubSize) via PlatformAscendC and assert they equal the values configured by the test (per the tiling-ut-harness
+    skill''s `references/platform-mock.md`), requiring non-zero readback on normal-resource cases while exempting
+    intentional zero-core or zero/insufficient-UB negative exception cases.'
   - 'SUT-invocation proof: after writing the UT, verify and record per TEST_F that it transitively reaches a call
     through the loaded TilingFunc handle via local helpers (a helper like ExpectSuccess that never invokes the SUT
     makes its callers assert fixture defaults, not TilingFunc behavior). Repair the UT until every TEST_F reaches
@@ -350,9 +369,10 @@ nodes:
   - 'Evidence: keep the setup print of the loaded .so path.'
   - Where a design doc leaves a short-circuit path's fields undefined, assert only the pinned contract and comment the gap
     in the test.
-  - 'Run `cd $WORK_DIR/op/tests/tiling && bash run.sh` (non-zero exit expected) and save the full output to ut-baseline.log.
-    Any case beyond the exemptions recorded in the coverage matrix passing against the stub does not discriminate the unimplemented
-    state: sharpen that expectation until the baseline shows only the exemption case(s) passed.'
+  - 'Run `cd $WORK_DIR/op/tests/tiling && UT_LOG_FILE=$WORK_DIR/op/tests/tiling/ut-baseline.log bash run.sh` (non-zero exit
+    expected; run.sh defaults its tee output to `UT_LOG_FILE:-$SCRIPT_DIR/ut-run.log` so subsequent regression runs never
+    overwrite `ut-baseline.log`). Any case beyond the exemptions recorded in the coverage matrix passing against the stub
+    does not discriminate the unimplemented state: sharpen that expectation until the baseline shows only the exemption case(s) passed.'
   - 'Red-phase failure anatomy: inspect every FAILED case in ut-baseline.log — its first failing assertion must be one a correct
     TilingFunc can turn green (an oracle comparison on TilingFunc outputs/effects, or the expected error-return/log-anchor
     the stub does not produce). A case failing at a harness or oracle-internal assertion that no TilingFunc implementation
@@ -379,6 +399,9 @@ nodes:
     of the TilingFunc call (an oracle comparison on its outputs/effects or an expected-error anchor the stub does not produce),
     never a harness, construction or oracle-internal assertion independent of the implementation; tiling-verifier re-judges this
     from ut-baseline.log and the test source.'
+  - 'Mock readback verified: test_tiling_gtest.cpp verifies PlatformAscendC coreNum and ubSize readback equals each test''s
+    configured values (non-zero on normal-resource cases; intentional zero-core or insufficient-UB negative exception cases
+    exempt from the non-zero bar).'
   - 'Exception checklist audited in-file: every checklist item the tiling-exception-coverage skill defines appears exactly
     once in the coverage-matrix comment block of $WORK_DIR/op/tests/tiling/test_tiling_gtest.cpp (IDs are whatever the skill
     currently defines).'
@@ -476,8 +499,8 @@ nodes:
   out_of_scope:
   - 'Modifiable scope (exhaustive): $WORK_DIR/op/op_kernel/arch35/*_tiling_struct.h, $WORK_DIR/op/op_host/arch35/*_tiling_arch35.h
     and *_tiling_arch35.cpp, and the artifacts run.sh regenerates under $WORK_DIR/op/tests/tiling/ (build/, dev-package/,
-    ut-green.log). Everything else is read-only, including the pinned-oracle files: test_tiling_gtest.cpp, CMakeLists.txt,
-    run.sh, and ut-baseline.log.'
+    ut-run.log, ut-green.log). Everything else is read-only, including the pinned-oracle files: test_tiling_gtest.cpp,
+    CMakeLists.txt, run.sh, and ut-baseline.log.'
   - Do not touch $WORK_DIR/op/op_host/*_def.cpp or *_infershape.cpp, the op_kernel compute sources (the `__global__ __aicore__`
     kernel-entry source and kernel templates — everything under $WORK_DIR/op/op_kernel/ except the TilingData struct header
     named in the modifiable scope), op_graph/, package-root CMakeLists.txt / build.sh, $WORK_DIR/dev-package/, or any file
@@ -580,6 +603,10 @@ nodes:
     at $WORK_DIR/op/tests/prototype/branch-<key>/main.asc produced by the earlier prototype stage (read-only reference:
     port its proven compute/data-flow into the package''s separated Tiling/Kernel structure; never edit the prototype).'
   - Every node's goal must state its completion gate explicitly and reference its authoritative design docs by absolute path.
+  - 'Frozen Tiling UT regression check after op_host/ edits (bake into steps 2–5): whenever a branch fix touches $WORK_DIR/op/op_host/,
+    rerun `cd $WORK_DIR/op/tests/tiling && bash run.sh` to confirm 0 failed before closing that step; never edit frozen
+    $WORK_DIR/op/tests/tiling/test_tiling_gtest.cpp to chase implementation edits — if a fix appears to require deviating from
+    HostTiling.md or DESIGN-BRANCH-<key>.md formulas, stop and report the design/oracle conflict back to its owning stage.'
   acceptance:
   - 'Contract-valid: ORCH_SKILL=the workflow-orchestrator skill directory ; python3 -c "import sys; sys.path.insert(0,\"$ORCH_SKILL/scripts\");
     import get_task; nodes,err=get_task.load_subgraph(\"$WORK_DIR/.workflow/kernel-sub-graph.yaml\"); assert not err, err"
@@ -598,6 +625,7 @@ nodes:
   - Every whitebox-gen node carries the reuse rule in approach and acceptance; its verifier checks successful generation and
     unchanged-content evidence for reuse alongside all existing coverage, shape, CSV, actual-input-pattern and priority gates.
   - "Every generated bringup/batch node must include this acceptance in addition to its existing precision/rejection gates: Check Const/Dynamic instrumentation in this run and resolve CHECKER to the st-verifier skill's `scripts/check_runtime_result.py`; python3 \"$CHECKER\" oom --cases <branch CSV> --case-names <all selected positive names> --attempt <result CSV> <TTK log> exits 0 (repeat --attempt oldest to newest for split/repaired results). Keep original compilation/results/logs; precision PASS cannot replace OOM PASS."
+  - 'Every generated bringup/batch node (steps 2–5) must include this acceptance: whenever the step edits $WORK_DIR/op/op_host/, `cd $WORK_DIR/op/tests/tiling && bash run.sh` exits 0 with 0 failed against the untouched frozen test_tiling_gtest.cpp (with the rerun log recorded).'
   out_of_scope:
   - Do not create or modify any file other than $WORK_DIR/.workflow/kernel-sub-graph.yaml; do not execute any branch task;
     do not write kernel code.

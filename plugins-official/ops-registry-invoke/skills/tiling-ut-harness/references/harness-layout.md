@@ -156,15 +156,16 @@ gert::Tensor *outPtrs[] = {&yTensor};
 # 2) 隔离安装（共享工作区 dev-package 不受影响，并行任务互不污染）：
 bash "$RUN_PKG_FILE" --quiet --nox11 --install-path="${SCRIPT_DIR}/dev-package"
 # 3) 建 UT：cmake -S ${SCRIPT_DIR} -B build2 -DCANN_HOME=... -DOPP_INSTALL_DIR=...（dev-package）&& cmake --build
-# 4) 跑 UT（日志前提 + tee 留档）：
+# 4) 跑 UT（日志前提 + tee 留档；默认写 ut-run.log，红基线由调用方显式指定 UT_LOG_FILE）：
 OP_HOST_SO_DIR="${INSTALL_DIR}/vendors/<OpPascal>/op_impl/ai_core/tbe/op_tiling/lib/linux/$(uname -m)"
 export LD_LIBRARY_PATH="${OP_HOST_SO_DIR}:${CANN_HOME}/lib64:${LD_LIBRARY_PATH}"
 export ASCEND_SLOG_PRINT_TO_STDOUT=1
 export ASCEND_GLOBAL_LOG_LEVEL=3
-"${BUILD_DIR}/test_tiling_gtest" 2>&1 | tee "${SCRIPT_DIR}/ut-baseline.log"
+UT_LOG_FILE="${UT_LOG_FILE:-${SCRIPT_DIR}/ut-run.log}"
+"${BUILD_DIR}/test_tiling_gtest" 2>&1 | tee "${UT_LOG_FILE}"
 ```
 
-TDD 红相语义：run.sh 退出码非 0 是预期行为（红基线），`ut-baseline.log` 存 `[  PASSED  ]/[  FAILED  ]` 汇总；绿相判定交给 verifier。
+TDD 红相语义：`write-tiling-ut` 以 `UT_LOG_FILE="${SCRIPT_DIR}/ut-baseline.log" bash run.sh` 固化一次红基线（退出码非 0 是预期行为，`ut-baseline.log` 存 `[  PASSED  ]/[  FAILED  ]` 汇总）；后续绿相回归直接运行 `bash run.sh` 默认写 `ut-run.log`，不覆盖冻结的 `ut-baseline.log`。
 
 ## 黄金样例
 
