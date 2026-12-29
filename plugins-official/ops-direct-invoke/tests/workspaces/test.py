@@ -123,7 +123,8 @@ class WorkspaceTests(unittest.TestCase):
                             ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         external = self.root / "external"
         external.mkdir()
-        for name in ["ascendc-direct-invoke-template", "cannbot-dsl-best-practice",
+        for name in ["ascendc-direct-invoke-template", "ascendc-kirin-direct-invoke-template",
+                     "cannbot-dsl-best-practice",
                      "cannbot-dsl-test-generator", "cannbot-dsl-env-check", "ops-kirin-simulator",
                      "ascendc-st-design", "fixture-executor", "fixture-verifier"]:
             skill(external / name, name)
@@ -984,6 +985,50 @@ class TaskDirectoryNameTests(unittest.TestCase):
             self.assertNotIn("%", name)
             self.assertNotIn(os.sep, name)
 
+
+
+class KirinOptionalApprovalTests(unittest.TestCase):
+    def test_kirin_review_points_injects_only_nodes_0_3_4(self):
+        basic = PLUGIN / "orchestrations/workflows/kirin/ascendc/kirin_basic.yaml"
+        guided = PLUGIN / "orchestrations/workflows/kirin/ascendc/kirin_basic_guided.yaml"
+        basic_before = basic.read_bytes()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+
+            # 1) Selecting 0, 3, 4 binds require_approval only on those nodes.
+            out_all = tmp_path / "all.yaml"
+            write_template(basic, out_all, review_points=["0", "3", "4"], platform="kirin")
+            nodes = {n["id"]: n for n in yaml.safe_load(out_all.read_text(encoding="utf-8"))["nodes"]}
+            for nid in ("0", "3", "4"):
+                self.assertIs(nodes[nid].get("require_approval"), True)
+            for nid in ("1", "2", "5", "6", "7", "8", "9", "10"):
+                self.assertNotIn("require_approval", nodes[nid])
+
+            # 2) Empty review_points leaves all nodes auto-run.
+            out_none = tmp_path / "none.yaml"
+            write_template(basic, out_none, review_points=[], platform="kirin")
+            nodes_none = {n["id"]: n for n in yaml.safe_load(out_none.read_text(encoding="utf-8"))["nodes"]}
+            for nid in ("0", "3", "4"):
+                self.assertNotIn("require_approval", nodes_none[nid])
+
+            # 3) Non-whitelisted node (e.g. 5) is not injected.
+            out_other = tmp_path / "other.yaml"
+            write_template(basic, out_other, review_points=["5"], platform="kirin")
+            nodes_other = {n["id"]: n for n in yaml.safe_load(out_other.read_text(encoding="utf-8"))["nodes"]}
+            self.assertNotIn("require_approval", nodes_other["5"])
+
+            # 4) Guided template keeps node 9 require_approval while adding node 3.
+            out_guided = tmp_path / "guided.yaml"
+            write_template(guided, out_guided, review_points=["3"], platform="kirin")
+            nodes_guided = {n["id"]: n for n in yaml.safe_load(out_guided.read_text(encoding="utf-8"))["nodes"]}
+            self.assertIs(nodes_guided["3"].get("require_approval"), True)
+            self.assertIsInstance(nodes_guided["9"].get("require_approval"), list)
+            self.assertNotIn("require_approval", nodes_guided["0"])
+            self.assertNotIn("require_approval", nodes_guided["4"])
+
+        # Shared template stays untouched.
+        self.assertEqual(basic.read_bytes(), basic_before)
 
 if __name__ == "__main__":
     unittest.main(argv=[sys.argv[0]])

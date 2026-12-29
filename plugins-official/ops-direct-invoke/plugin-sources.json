@@ -10,6 +10,8 @@
     "vendor/cannbot-skills/ops/ascendc-docs-gen",
     "vendor/cannbot-skills/ops/ascendc-docs-search",
     "vendor/cannbot-skills/ops/ascendc-env-check",
+    "vendor/cannbot-skills/ops/ascendc-kirin-direct-invoke-template",
+    "vendor/cannbot-skills/ops/ascendc-kirin-performance-best-practices",
     "vendor/cannbot-skills/ops/ascendc-mc2-best-practice",
     "vendor/cannbot-skills/ops/ascendc-performance-best-practices",
     "vendor/cannbot-skills/ops/ascendc-precision-debug",
@@ -34,6 +36,8 @@
     "vendor/cannbot-skills/ops/ops-profiling",
     "vendor/cannbot-skills/ops/ops-simulator",
     "vendor/cannbot-skills/ops/ops-kirin-simulator",
+    "vendor/cannbot-skills/ops/ops-kirin-perf-collection",
+    "vendor/cannbot-skills/ops/ops-kirin-perf-analysis",
     "vendor/cannbot-skills/ops/ops-spec-gen",
     "vendor/cannbot-skills/ops/ops-design-paradigms",
     "vendor/cannbot-skills/ops/ops-theoretical-performance-estimation"

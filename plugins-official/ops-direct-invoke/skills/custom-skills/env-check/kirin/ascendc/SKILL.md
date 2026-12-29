@@ -4,7 +4,7 @@ description: 为 Kirin 平台开发需求提供 conda/Python 与 mobile-station 
 metadata:
   required_skills:
     - ops-kirin-simulator
-    - ascendc-direct-invoke-template
+    - ascendc-kirin-direct-invoke-template
 ---
 
 # Kirin / AscendC 环境检查

@@ -431,7 +431,7 @@ test("switching clients reuses confirmed answers and the shared main Skill regis
 for (const platform of ["ascend", "kirin"]) {
   test(`first ${platform} questionnaire follows dependencies, skips singleton choices and accepts an unknown chip`, async (t) => {
     const f = fixture(t);
-    const replies = platform === "ascend" ? ["1", "4", "1", "3", "2"] : ["2", "4", "2"];
+    const replies = platform === "ascend" ? ["1", "4", "1", "3", "2"] : ["2", "6", "2"];
     const prompts = [];
     const questions = [];
     const progress = [];
@@ -483,7 +483,7 @@ test("choice questions reject blank, words, multiple digits and out-of-range num
   assert.equal(config.preferences.interaction, "supervised");
 });
 
-for (const [platform, models] of [["ascend", ["ascend950", "ascend910"]], ["kirin", ["kirin9030", "kirinx90"]]]) {
+for (const [platform, models] of [["ascend", ["ascend950", "ascend910"]], ["kirin", ["kirin9030", "kirinx90", "kirin9050", "kirindev0001"]]]) {
   test(`${platform} chip menu offers only the selected platform's series`, async (t) => {
     const f = fixture(t);
     write(join(f.target, ".cannbot/ops-direct-invoke.json"), { ...answers, platform, chip: "" });

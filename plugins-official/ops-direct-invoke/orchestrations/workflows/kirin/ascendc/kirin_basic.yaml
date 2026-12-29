@@ -1,4 +1,4 @@
-use_when: Kirin（麒麟）平台（KirinX90 / Kirin9030）Ascend C 直调算子开发；含性能分析与门禁迭代，门禁不通过时回滚方案重设计节点重做，按 max_rollbacks 限次。
+use_when: Kirin（麒麟）平台Ascend C 直调算子开发；含性能分析与门禁迭代，门禁不通过时回滚方案重设计节点重做，按 max_rollbacks 限次。
 workflow: ops-direct-invoke
 max_parallel: 2
 max_rollbacks: 5
@@ -16,12 +16,13 @@ nodes:
     Skill 清单。
   - 归纳算法路线、API 签名与组合、数据流及平台约束；按需求中的代表性 shape 分组给出多核、块大小、Buffer 和尾块处理草稿，区分证据、推导和待验证项；非关键资料未命中或无法复核时，删去无依据断言并标注未知。
   - 按已安装的 $DOC_TEMPLATES_DIR/templates/知识搜集.md 写入 $WORK_DIR/0-知识搜集.md；草稿供实现尝试，不作为必须照搬的方案。
+  - 若本轮因人工审批 redo 重做且提示词包含 Human-Feedback，须逐条回应人工意见并在本节点允许范围内补充检索与修订 $WORK_DIR/0-知识搜集.md，不得静默忽略。
   procedure:
   - 读取 $USER_PROMPT、$ROUND_INPUTS_DIR/需求分析.md 和 $ROUND_INPUTS_DIR/环境信息.md；必要输入缺失、失效或冲突时，记录阻塞证据并判定验收失败。
   - 必须加载 `ascendc-docs-search`、`npu-arch` Skill，按其中的要求执行。
   - 无补充 Skill。
-  - 读取 $WORK_DIR/0-知识搜集.md，按 重点搜集算子专项资料、Kirin 目标芯片 API 组合和不同 shape 的初版 Tiling，并给出架构选型（SIMD/SIMT 及其载体）的候选依据。 核对决定路线和 API 使用的关键引用、芯片/版本/dtype 适用范围；不重新执行全库检索，不扩展本轮搜集范围。
-  - 核对 API 组合与代表性 shape 分组的 Tiling 草稿具有可尝试的方向；关键引用虚构、证据矛盾或遗漏搜集要求时失败。非关键资料未命中或无法复核但已标注未知且未被当作事实使用时，不以其单独阻断；残留无依据断言时指出位置并要求执行者修正；待验证假设不等于路线已验证。
+  - 读取 $WORK_DIR/0-知识搜集.md，按 重点搜集算子专项资料、Kirin 目标芯片 API 组合和不同 shape 的初版 Tiling，并给出架构选型（SIMD/SIMT 及其载体）的候选依据。 核对决定路线和 API 使用的关键引用、芯片/版本/dtype 适用范围；不遍历全库或扩展范围，但须对关键声明及「未知/未命中/不支持」结论做定向复搜抽检。
+  - 核对 API 组合与代表性 shape 分组的 Tiling 草稿具有可尝试的方向；关键引用虚构、证据矛盾、遗漏搜集要求或抽检发现反例时失败。非关键资料未命中或无法复核但已标注未知且未被当作事实使用时，不以其单独阻断；残留无依据断言时指出位置并要求执行者修正；待验证假设不等于路线已验证。
   - 由 verifier 按已安装的 $DOC_TEMPLATES_DIR/templates/验收报告.md 写入 $WORK_DIR/0-验收报告.md，执行 test -s "$WORK_DIR/0-验收报告.md"；通过、失败或阻塞均记录逐项结论与证据路径。重试仅追加问题处理和受影响项复核结果；当前版本缺少有效证据即失败，不补造或重跑测试。
   acceptance:
   - test -s "$WORK_DIR/0-知识搜集.md"
@@ -146,7 +147,7 @@ nodes:
   - 将已确认需求落地为可指导算子实现的开发方案，冻结架构、Tiling、Buffer、多核切分与关键 API 选型。
   approach:
   - 读取 $USER_PROMPT、$ROUND_INPUTS_DIR/需求分析.md 和 $ROUND_INPUTS_DIR/环境信息.md；必要输入缺失、失效或冲突时，停止依赖该输入的操作，在本阶段报告中记录阻塞证据，按 harness 原生协议结束执行。
-  - 必须加载 `ascendc-tiling-design`、`ascendc-docs-search`、`npu-arch` Skill，按其中的要求执行。
+  - 必须加载 `ascendc-tiling-design`、`ascendc-docs-search`、`npu-arch`、`ascendc-kirin-performance-best-practices` Skill，按其中的要求执行。
   - '按选定的架构加载对应 Skill：
 
     - SIMD/RegBase：`ascendc-regbase-best-practice`
@@ -161,6 +162,7 @@ nodes:
   - 性能优化项逐条标注落地要求（必落地/可选）与是否改变数值计算路径；瓶颈维度预判须给出可核对的量化估算依据与证伪条件，并标注「未实测」。
   - 本节点只负责首轮初版方案设计；性能门禁 FAIL 后的修订由下游 4「方案重设计」节点按 Rollback-Advice 完成，本节点不处理回滚。
   - 按已安装的 $DOC_TEMPLATES_DIR/templates/方案设计.md 写入 $WORK_DIR/3-方案设计.md；本轮验收通过后即为基线设计，下游只读；回滚轮次的修订以 4-方案重设计.md 为准。
+  - 若本轮因人工审批 redo 重做且提示词包含 Human-Feedback，须在已确认需求内逐条回应人工意见并修订 $WORK_DIR/3-方案设计.md，不得静默忽略。
   procedure:
   - 读取 $USER_PROMPT、$ROUND_INPUTS_DIR/需求分析.md、$ROUND_INPUTS_DIR/环境信息.md 与 $WORK_DIR/3-方案设计.md，核对必需输入与产物完整。
   - 必须加载 `ascendc-tiling-design`、`ascendc-docs-search`、`npu-arch` Skill，按其中的要求执行。
@@ -192,6 +194,7 @@ nodes:
       - ascendc-tiling-design
       - ascendc-docs-search
       - npu-arch
+      - ascendc-kirin-performance-best-practices
       - ascendc-regbase-best-practice
       - ascendc-simt-best-practices
       - ascendc-simt-tiling-design
@@ -211,7 +214,7 @@ nodes:
   - 读取 $USER_PROMPT、$ROUND_INPUTS_DIR/需求分析.md、$ROUND_INPUTS_DIR/环境信息.md 与 $WORK_DIR/3-方案设计.md；必要输入缺失、失效或冲突时，停止依赖该输入的操作，在本阶段报告中记录阻塞证据，按 harness 原生协议结束执行。
   - 先判定是否处于回滚轮次：仅当本轮提示词包含 Rollback-Advice（性能门禁 FAIL 触发的回滚）时执行重设计。无 Rollback-Advice 时为首轮，不修改方案，按已安装的 $DOC_TEMPLATES_DIR/templates/方案重设计.md 的「首轮填写方式」写入 $WORK_DIR/4-方案重设计.md：仅保留 `## 回滚迭代记录` 节，轮次填「首轮」、触发来源与上一轮分析填「不适用」、Rollback-Advice
     填「首轮无」、修订索引填「无」，注明「首轮无性能回滚，沿用 3-方案设计.md」，其余章节删除或标注「首轮不适用」，不重复展开设计内容，并结束本节点。
-  - 处于回滚轮次时，必须加载 `ascendc-tiling-design`、`ascendc-docs-search`、`npu-arch` Skill，按其中的要求执行。
+  - 处于回滚轮次时，必须加载 `ascendc-tiling-design`、`ascendc-docs-search`、`npu-arch`、`ascendc-kirin-performance-best-practices` Skill，按其中的要求执行；依据上一轮性能瓶颈检索对应分册与实测案例。
   - '回滚轮次按方案确定的架构加载对应 Skill：
 
     - SIMD/RegBase：`ascendc-regbase-best-practice`
@@ -223,6 +226,7 @@ nodes:
     原始日志与上一轮 4-方案重设计.md（当前 $WORK_DIR 已恢复到 4 执行前快照，不含上一轮性能产物）；记录迭代轮次、Rollback-Advice 与历史归档绝对路径、上一轮性能失败证据、本轮修订点与证伪条件，不得复用已证伪的假设。
   - 回滚轮次在已确认需求内修订实现设计，接口与精度标准不得改动。修订须给出可核对的量化依据与证伪条件并标注「未实测」，关键 API 以 `ascendc-docs-search` 等权威源为准。
   - 回滚轮次必须指定本轮唯一部署候选：从性能优化方向中选择一个候选（或明确沿用当前部署并说明理由），给出具体 Tiling/Buffer/队列深度/算法变更参数、预期收益、判定阈值和回退候选顺序；不得以「保持当前部署、先做隔离实验再决定」作为本轮交付。
+  - '上一轮报告标记 NO_OPTIMIZATION_INCREMENT: true（源码与实测均无变化）时，本轮部署候选必须与上一轮实际部署不同，不得复现无增量轮次。'
   - 候选选择只做设计与推理，不要求在节点 4 内编译或实测；候选是否保留由下游算子开发实现、性能分析采集与门禁判定。
   - 回滚轮次按已安装的 $DOC_TEMPLATES_DIR/templates/方案重设计.md 完整填写「回滚迭代记录」（含轮次、上一轮证据与归档、本轮修订索引）及「问题/瓶颈根因分析 → 性能优化方向 → 完整方案设计」三段主线。
   - 关键 API 以 `ascendc-docs-search` 等权威源核对，禁止「应该可以」「待定」等无依据结论。本文件作为当前回滚轮冻结设计，是下游实现与性能分析的最高优先级依据；本文件未覆盖的内容沿用 3-方案设计.md，二者冲突时以本文件为准。
@@ -237,7 +241,7 @@ nodes:
   acceptance:
   - test -s "$WORK_DIR/4-方案重设计.md"
   - grep -q '^## 回滚迭代记录' "$WORK_DIR/4-方案重设计.md"
-  - 首轮无回滚时明确记录未修改方案；回滚轮次记录迭代轮次、Rollback-Advice 与历史归档绝对路径、上一轮 8 报告/9 门禁报告及 analysis/contract/source-isolation 证据、上一轮设计归档、本轮修订点与证伪条件。
+  - 首轮无回滚时明确记录未修改方案；回滚轮次记录迭代轮次、Rollback-Advice 与历史归档绝对路径、上一轮 8 报告/9 门禁报告及 8-性能分析/ 证据、上一轮设计归档、本轮修订点与证伪条件。
   - 回滚轮次明确指定本轮唯一部署候选、具体参数、预期收益、判定阈值与回退候选顺序；不得只写「保持当前部署、先实验再决定」。
   - 回滚修订未违反需求固定项；架构作为设计决策（沿用或变更）均给出量化依据与证伪条件，关键 API 有权威来源，无阻断性未决项。
   out_of_scope:
@@ -260,6 +264,7 @@ nodes:
       - ascendc-tiling-design
       - ascendc-docs-search
       - npu-arch
+      - ascendc-kirin-performance-best-practices
       - ascendc-regbase-best-practice
       - ascendc-simt-best-practices
       - ascendc-simt-tiling-design
@@ -285,7 +290,7 @@ nodes:
 
     - 自测或复现出现卡死、超时、崩溃或内存访问异常时，必须加载 `ascendc-crash-debug` Skill。
 
-    按方案设计声明的路线补充加载 `ascendc-tiling-design`、`ascendc-direct-invoke-template`，以及 `ascendc-regbase-best-practice` / `ascendc-simt-best-practices` 中对应路线的一项。
+    按方案设计声明的路线补充加载 `ascendc-tiling-design`、`ascendc-kirin-direct-invoke-template`、`ascendc-kirin-performance-best-practices`，以及 `ascendc-regbase-best-practice` / `ascendc-simt-best-practices` 中对应路线的一项。
 
     '
   - 补充 Skill 中的必需项直接加载，候选项仅在实际证据满足所列条件时加载；未命中不加载。所需能力超出清单或需改变已确认约束、任务范围时，记录阻塞，不自行扩展。
@@ -338,7 +343,8 @@ nodes:
       - ascendc-precision-debug
       - ascendc-crash-debug
       - ascendc-tiling-design
-      - ascendc-direct-invoke-template
+      - ascendc-kirin-direct-invoke-template
+      - ascendc-kirin-performance-best-practices
       - ascendc-regbase-best-practice
       - ascendc-simt-best-practices
       - ascendc-simt-tiling-design
@@ -350,7 +356,7 @@ nodes:
       - ops-direct-invoke-doc-templates
 - id: '6'
   task_type: normal
-  title: 白盒测试设计
+  title: 白盒测试
   goal:
   - 依据实际代码生成白盒用例并纳入现有测试框架。
   approach:
@@ -415,7 +421,7 @@ nodes:
 
     '
   - 补充 Skill 中的必需项直接加载，候选项仅在实际证据满足所列条件时加载；未命中不加载。所需能力超出清单或需改变已确认约束、任务范围时，记录阻塞，不自行扩展。
-  - 本轮修复要求：根据本轮白盒测试设计节点的验收报告、测试执行记录与源码覆盖记录，在 3-方案设计.md（回滚轮次以 4-方案重设计.md 修订为准）冻结的架构与 Tiling 约束内修复暴露的算子代码缺陷；同步受影响的白盒用例，完成全量黑盒、白盒回归并提供证据供代码检视。没有待修复缺陷且当前版本已有有效全量证据时复用并记录依据，否则补齐验证。读取问题证据、目标代码和测试入口，确认授权路径、预期行为及回归范围；必要信息缺失时记录阻塞，不猜测修复目标。
+  - 本轮修复要求：根据本轮白盒测试节点的验收报告、测试执行记录与源码覆盖记录，在 3-方案设计.md（回滚轮次以 4-方案重设计.md 修订为准）冻结的架构与 Tiling 约束内修复暴露的算子代码缺陷；同步受影响的白盒用例，完成全量黑盒、白盒回归并提供证据供代码检视。没有待修复缺陷且当前版本已有有效全量证据时复用并记录依据，否则补齐验证。读取问题证据、目标代码和测试入口，确认授权路径、预期行为及回归范围；必要信息缺失时记录阻塞，不猜测修复目标。
   - 定位根因并修复授权代码，补齐用例；实现分支改变时同步白盒用例和覆盖记录。按已安装的 $DOC_TEMPLATES_DIR/templates/测试执行记录.md 中的证据复用规则，确定重建、回归或复用范围，写入 $WORK_DIR/7-测试执行记录.md。没有待修复缺陷且已有当前版本的有效全量证据时，记录无需修改与复用依据，不重复构建或测试；不满足复用条件时补齐验证。
   - 性能问题若需要改变架构、Tiling、Buffer、多核切分或关键 API，不在本节点改路线；保留证据并交由性能门禁节点判定，必要时回滚方案重设计。
   - 将修复目标、改动摘要、测试证据路径及补充 Skill 使用依据写入 $WORK_DIR/7-修复记录.md；将授权对象的实际绝对路径赋给 repair_file，多文件逐一检查。
@@ -425,7 +431,7 @@ nodes:
   - 必须加载 `ops-direct-invoke-repo-guide`、`ops-direct-invoke-engineering` Skill，按其中的要求执行。
   - 无补充 Skill。
   - 补充 Skill 中的必需项直接加载，候选项仅在实际证据满足所列条件时加载；未命中不加载。所需能力超出清单或需改变已确认约束、任务范围时，记录阻塞，不自行扩展。诊断仅限已有证据分析与判定，不修改被验收对象。
-  - 本轮修复要求：根据本轮白盒测试设计节点的验收报告、测试执行记录与源码覆盖记录，在 3-方案设计.md（回滚轮次以 4-方案重设计.md 修订为准）冻结的架构与 Tiling 约束内修复暴露的算子代码缺陷；同步受影响的白盒用例，完成全量黑盒、白盒回归并提供证据供代码检视。没有待修复缺陷且当前版本已有有效全量证据时复用并记录依据，否则补齐验证。读取原问题证据、当前代码、测试入口及 $WORK_DIR/7-修复记录.md；给
+  - 本轮修复要求：根据本轮白盒测试节点的验收报告、测试执行记录与源码覆盖记录，在 3-方案设计.md（回滚轮次以 4-方案重设计.md 修订为准）冻结的架构与 Tiling 约束内修复暴露的算子代码缺陷；同步受影响的白盒用例，完成全量黑盒、白盒回归并提供证据供代码检视。没有待修复缺陷且当前版本已有有效全量证据时复用并记录依据，否则补齐验证。读取原问题证据、当前代码、测试入口及 $WORK_DIR/7-修复记录.md；给
     repair_file 赋实际路径，多文件逐一检查。
   - 只读核对 $WORK_DIR/7-测试执行记录.md、原问题复现及当前版本的全量黑盒/白盒原始日志、当前源码/测试/构建产物哈希和加载路径，确认问题解决且无遗漏或跳过；检视全部修复变更及受影响分支覆盖。按测试执行记录模板核对证据复用条件、版本差异及受影响项；无代码改动也核对完整证据，不重复构建或运行测试。
   - 由 verifier 按已安装的 $DOC_TEMPLATES_DIR/templates/验收报告.md 写入 $WORK_DIR/7-验收报告.md，执行 test -s "$WORK_DIR/7-验收报告.md"；通过、失败或阻塞均记录逐项结论与证据路径。重试仅追加问题处理和受影响项复核结果；当前版本缺少有效证据即失败，不补造或重跑测试。
@@ -474,30 +480,30 @@ nodes:
   approach:
   - 读取 $USER_PROMPT、$ROUND_INPUTS_DIR/需求分析.md、$ROUND_INPUTS_DIR/环境信息.md、$WORK_DIR/3-方案设计.md、$WORK_DIR/4-方案重设计.md、$WORK_DIR/5-实现记录.md、$WORK_DIR/7-修复记录.md、$WORK_DIR/7-验收报告.md、$WORK_DIR/7-测试执行记录.md、$WORK_DIR/1-黑盒测试设计.md 与
     $WORK_DIR/2-测试工程说明.md；必要输入缺失、失效或冲突时，记录阻塞并结束，不在不稳定版本上采集性能。
-  - 回滚轮次以 Rollback-Advice 与历史归档为依据，说明相对上一轮的验证假设与差异，不复用已证伪的假设；首轮不适用。
+  - '回滚轮次读取本轮 $WORK_DIR/4-方案重设计.md「回滚迭代记录」记录的 Rollback-Advice 与历史归档路径，并按 $WORK_DIR/.workflow/advice/9.to.4.<n>.md、$WORK_DIR/.workflow/history/9.to.4.<n>/ 自行定位核对（Rollback-Advice 不会注入本节点提示词；<n> 取实际存在的最大轮次号，路径未给出或与实际目录不一致时以实际目录为准）；上一轮 8-性能分析报告.md 与 8-性能分析/ 原始日志仅存在于历史归档中（当前 $WORK_DIR 已恢复到 4 执行前快照，不含上一轮性能产物）。以 Rollback-Advice 与历史归档为依据说明相对上一轮的验证假设与差异，不复用已证伪的假设；首轮（无上述 advice 与历史归档）不适用。'
   - 回滚轮次必须对本轮部署候选做实测，并与上一轮交付基线逐 case 对比，给出「保留候选 / 回退上一轮 / 尝试 4 的回退候选」的结论；不得只采集与上一轮相同的实现。
-  - 按 `ops-direct-invoke-kirin-perf-baseline-evaluate`、`ops-direct-invoke-kirin-perf-analysis`、`ops-kirin-simulator` 的公开契约完成环境确认、基线冻结、逐 case 采集与瓶颈分析；SoC 以环境信息中的规范名为准；复用已验收构建与测试入口，不改动用例、golden、阈值或测试框架。
-  - 对照已确认性能目标或基线，把瓶颈追溯到方案设计中的 Tiling、Buffer、多核切分、尾块/非对齐、API 与同步等决策，区分已证实结论与待验证假设，并给出可证伪条件。
+  - 环境确认与基线冻结由本节点负责；逐 case 采集与瓶颈分析按 `ops-kirin-perf-collection`、`ops-kirin-perf-analysis`、`ops-kirin-simulator` 的公开契约完成；SoC 以环境信息中的规范名为准；复用已验收构建与测试入口，不改动用例、golden、阈值或测试框架。
+  - 对照已确认性能目标或基线，把瓶颈追溯到方案设计中的 Tiling、Buffer、多核切分、尾块/非对齐、API 与同步等决策，区分已证实结论与待验证假设，并给出可证伪条件。分析 Skill 报告仅提供瓶颈定位、证据与推断条目（其结论不含原因）；追溯到设计决策与形成根因/证伪条件由本节点基于 Skill 证据完成，写入报告 §4。
   - 给出 PASS/FAIL 分析结论供门禁复核；FAIL 必须给出根因、证据与建议验证方式，不直接修改实现或触发回滚。
   - 只写性能分析报告、执行记录与原始证据，不改动源码、设计、测试资产或 harness 状态；报告按模板写入工作目录，原始证据与身份信息保留在工作目录内并可追溯。
   procedure:
   - 读取 $USER_PROMPT、$ROUND_INPUTS_DIR/需求分析.md、$ROUND_INPUTS_DIR/环境信息.md、$WORK_DIR/8-性能分析报告.md、$WORK_DIR/8-执行记录.md、$WORK_DIR/7-验收报告.md、$WORK_DIR/7-测试执行记录.md、$WORK_DIR/5-实现记录.md、$WORK_DIR/3-方案设计.md、$WORK_DIR/4-方案重设计.md 与
     $WORK_DIR/8-性能分析/ 原始日志；输入缺失或证据对不上当前版本时判定失败。
-  - 核对必需 Skill 已实际加载且产物符合其契约，报告按模板完整填写；回滚轮次还应核对 Rollback-Advice、历史归档与上一轮差异说明。
+  - '核对必需 Skill 已实际加载且产物符合其契约，报告按模板完整填写；回滚轮次还应核对报告的上一轮差异说明与本轮 $WORK_DIR/4-方案重设计.md「回滚迭代记录」、$WORK_DIR/.workflow/advice/9.to.4.<n>.md、$WORK_DIR/.workflow/history/9.to.4.<n>/（<n> 取实际轮次号）一致，不依赖提示词中是否出现 Rollback-Advice。'
   - 核对冻结 case 覆盖完整、逐 case 证据与身份一致，无缺失、跳过、替换或替代口径；理论估算/聚合指标不得替代实测。
-  - 核对分析结论与目标对比、瓶颈证据、根因、改进建议及证伪条件一致；FAIL 但报告完整、证据充分时仍应验收通过，是否回滚由下游门禁决定。
+  - 核对分析结论与目标对比、瓶颈证据、根因、验证建议及证伪条件一致；FAIL 但报告完整、证据充分时仍应验收通过，是否回滚由下游门禁决定。
   - 核对本节点未修改源码、设计、测试、golden、阈值或 harness 状态；按验收模板写报告并记录结论与证据路径。
   acceptance:
   - test -s "$WORK_DIR/8-性能分析报告.md"
   - test -s "$WORK_DIR/8-执行记录.md"
   - test -d "$WORK_DIR/8-性能分析"
-  - 报告按性能分析模板覆盖全部冻结 case，含目标、逐 case 实测、PASS/FAIL 与根因、改进建议；证据、身份与原始日志可追溯。
+  - 报告按性能分析模板覆盖全部冻结 case，含目标、逐 case 实测、PASS/FAIL 与根因、验证建议/证伪条件（为本节点 §4 层产物，数值与口径须与分析 Skill 产物一致；优化方案本身归节点 4，不在本报告展开）；证据、身份与原始日志可追溯。
   - '回滚轮次报告包含本轮部署候选与上一轮基线的逐 case 对比、候选是否优于基线，以及保留/回退建议；若源码和实测均与上一轮相同，明确标记 NO_OPTIMIZATION_INCREMENT: true。'
-  - 必需 Skill 的加载与用途可查，分析/contract/source-isolation 等 Skill 产物与报告一致。
+  - 必需 Skill 的加载与用途可查（本报告或 8-执行记录.md 均可），采集/分析 Skill 产物与报告一致。
   out_of_scope:
   - 修改算子实现、设计文档、测试资产、golden、阈值、测试框架或其他节点产物；性能问题交方案重设计，由实现节点重做。
   - 绕过本节点另起优化工作流或派发独立优化能力；加载清单外 Skill、与 PM/用户交互、派发 Agent、修改 harness 或调度状态、回滚其他节点。
-  - 用理论估算、聚合指标或契约外口径替代实测与 trace 证据；将中间产物写出 $WORK_DIR 或使用非 8- 前缀报告名。
+  - 用理论估算、聚合指标或契约外口径替代实测与 trace 证据；将中间产物写出 $WORK_DIR。8- 前缀要求仅针对节点级报告；分析 Skill 契约产物（M1-pipeline.md、M2-IPC_vf.md 与中间指标 json/csv）以原名保留在 $WORK_DIR/8-性能分析/ 作为证据。
   depends_on:
   - '7'
   executor: ops-direct-invoke-developer
@@ -507,14 +513,14 @@ nodes:
   context:
     execute:
       skills:
-      - ops-direct-invoke-kirin-perf-baseline-evaluate
-      - ops-direct-invoke-kirin-perf-analysis
+      - ops-kirin-perf-collection
+      - ops-kirin-perf-analysis
       - ops-kirin-simulator
       - ops-direct-invoke-doc-templates
     verify:
       skills:
-      - ops-direct-invoke-kirin-perf-baseline-evaluate
-      - ops-direct-invoke-kirin-perf-analysis
+      - ops-kirin-perf-collection
+      - ops-kirin-perf-analysis
       - ops-kirin-simulator
       - ops-direct-invoke-doc-templates
 - id: '9'
@@ -528,26 +534,33 @@ nodes:
   - 读取 $USER_PROMPT、$ROUND_INPUTS_DIR/需求分析.md 与 $WORK_DIR/8-性能分析报告.md；性能目标以需求分析.md 的已确认要求为准；节点 8 已验收的证据（含冻结 case 覆盖）直接采用，不重复判定其有效性。
   - 无性能要求时，按性能门禁模板写报告并判定 PASS，注明门禁不适用，不做 case 比对、不读取性能数值。
   - 有性能要求时，按冻结 case 集的单次实测对照已确认目标逐 case 判定：全部达到目标为 PASS，任一未达到为 FAIL；不得用理论估算或聚合指标替代实测，也不得重采、重选用例或改口径。
-  - FAIL 时保留完整证据，列出未达标 case，并引用节点 8 报告中的根因与证伪条件；由 harness 回滚到方案重设计，本节点不修改实现、设计、测试或证据。
+  - '门禁结论行须独立成行、仅由「门禁结论」与结论词构成，可被脚本 grep 解析：接受 门禁结论：PASS、**门禁结论**：PASS、- 门禁结论：FAIL 等写法（键名可加粗、行首可带 - 或 * 列表符），不得写成表格行或在结论词后追加内容。'
+  - FAIL 时保留完整证据，列出未达标 case，并引用节点 8 报告中的根因与证伪条件；由 harness 回滚到方案重设计，本节点不修改实现、设计、测试或门禁证据。
   - 门禁结论 FAIL 是合法门禁 fail（非节点缺陷）：报告按模板完整、证据充分时，本节点验收裁决落 fail 并附 reason（指向未达标 case 与节点 8 根因），由 harness 按 on_exhaust=rollback 回滚到节点 4（max_retries=0，不重试本节点）；不得以「必须出现 PASS」作为验收条件，也不得把门禁 FAIL 误判为节点缺陷而要求重写报告后重跑门禁。
-  - '回滚轮次核对 EXPERIMENT_DELTA：本轮部署候选、源码 diff 与 8 报告中的新实测至少有一项相对上一轮发生变化；若均无变化，报告标记 NO_OPTIMIZATION_INCREMENT: true，交 harness 按耗尽/终止策略处理，不得在无增量时继续消耗回滚预算。'
-  - 只写门禁报告，不改动其他节点产物。
+  - '回滚轮次核对 EXPERIMENT_DELTA：本轮部署候选、源码 diff 与 8 报告中的新实测至少有一项相对上一轮发生变化；若均无变化，报告标记 NO_OPTIMIZATION_INCREMENT: true。该标记仅作为回滚 Advice 与人工排查的线索，harness 不解析、不提前终止：门禁结论仍按逐 case 判定落 FAIL，按合法门禁 fail 正常回滚到 4 并消耗回滚预算，直至预算耗尽进入 [STUCK]；下一轮方案重设计必须据此给出与上一轮不同的部署候选，避免再次无增量。'
+  - 只写门禁报告与 9-清理清单.json，不改动其他节点产物。
+  - 收尾清理（报告写完后执行）：仅删除 $WORK_DIR 下（$WORK_DIR/.workflow 除外）匹配 Out-of-Scope 允许模式的原始调试产物，含节点 8 采集遗留的深层 sim_log/*.dump 等原始转储，目录骨架保留；删除前将各项路径、大小、mtime 记入 $WORK_DIR/9-清理清单.json（无匹配则写 []）。
   procedure:
   - 读取 $USER_PROMPT、$ROUND_INPUTS_DIR/需求分析.md、$WORK_DIR/9-性能门禁报告.md 与 $WORK_DIR/8-性能分析报告.md；性能目标以需求分析.md 的已确认要求为准，证据有效性不重复判定。
   - 无性能要求时，核对报告结论为 PASS、明确注明不适用且未伪造对比或触发回滚。
-  - 有性能要求时，核对逐 case 判定与已确认目标一致：PASS 覆盖全部冻结 case；FAIL 能列出未达标 case，并指向节点 8 报告中对应的根因与证伪条件，不要求本节点重新分析。
+  - 有性能要求时，核对节点 8 报告的逐 case 判定与已确认目标一致（门禁报告不重抄判定表，只登记覆盖与一致性核对结果）：PASS 覆盖全部冻结 case；FAIL 能列出未达标 case，并指向节点 8 报告中对应的根因与证伪条件，不要求本节点重新分析。
   - 门禁结论 FAIL 时，核对报告已列出未达标 case、根因、证伪条件与下一轮候选/回退建议（供回滚 Advice 使用），并据此写验收裁决 fail、reason 指向未达标 case 与节点 8 根因；报告完整时该 fail 为合法门禁 fail，触发回滚而非重试，不得误判为节点验收缺陷而要求重写报告。
   - '回滚轮次核对本轮 EXPERIMENT_DELTA（候选参数、源码 diff、8 报告新实测）或 NO_OPTIMIZATION_INCREMENT: true。'
-  - 核对报告按性能门禁模板填写、门禁结论行可被脚本解析且与证据一致，本节点未修改其他产物；验收裁决与门禁结论同向（PASS→pass、FAIL→fail），按验收模板写验收报告并记录结论与证据路径。
+  - 核对报告按性能门禁模板填写、门禁结论行可被脚本解析且与证据一致，本节点除收尾清理外未修改其他产物；验收裁决与门禁结论同向（PASS→pass、FAIL→fail），按验收模板写验收报告并记录结论与证据路径。
+  - 核对收尾清理：9-清理清单.json 与实际删除一致、未越出允许模式，复跑 acceptance 残留检查命令；verifier 不代执行者删除文件。
   acceptance:
   - test -s "$WORK_DIR/9-性能门禁报告.md"
-  - grep -Eq '^(\*\*)?门禁结论[:：][[:space:]]*(PASS|FAIL)(\*\*)?[[:space:]]*$' "$WORK_DIR/9-性能门禁报告.md"
-  - 报告按性能门禁模板填写，覆盖全部冻结 case，含可被脚本解析的结论行；结论与节点 8 已验收证据及已确认性能目标一致。
+  - grep -Eq '^([-*][[:space:]]+)?(\*\*)?门禁结论(\*\*)?[:：][[:space:]]*(\*\*)?(PASS|FAIL)(\*\*)?[[:space:]]*$' "$WORK_DIR/9-性能门禁报告.md"
+  - 报告按性能门禁模板填写，含冻结 case 覆盖核对与可被脚本解析的结论行；结论与节点 8 已验收证据及已确认性能目标一致。
   - 门禁结论 FAIL 且与节点 8 已验收证据一致时，验收裁决落 fail（合法门禁 fail，reason 指向未达标 case 与根因），由 on_exhaust=rollback 回滚到节点 4；不得要求 FAIL 轮出现 PASS 结论行，也不得将门禁 FAIL 判为节点验收通过。
   - '回滚轮次报告包含 EXPERIMENT_DELTA 或 NO_OPTIMIZATION_INCREMENT: true。'
   - 无性能要求时注明门禁不适用；有性能要求时 PASS 表示全部冻结 case 达标，FAIL 时逐 case 指向节点 8 性能分析报告的根因，不自行重做分析。
+  - test -s "$WORK_DIR/9-清理清单.json"
+  - 'test -z "$(find "$WORK_DIR" -path "$WORK_DIR/.workflow" -prune -o \( -name "*-simlog*" -o -name "*.dump" -o -name "sim_log_dbg" \) -print -quit 2>/dev/null)"'
+  - 门禁报告附录 A 证据路径逐条仍通过 test -s/test -d，其中已登记于 9-清理清单.json 的被删文件除外；清理未误删清单外被引用证据。
   out_of_scope:
-  - 修改算子、设计、测试资产、golden、阈值、测试框架、性能分析报告、原始日志或其他节点产物。
+  - 修改算子、设计、测试资产、golden、阈值、测试框架、性能分析报告或允许模式外的其他节点产物。
+  - 收尾清理越出允许模式（*-simlog*、*.dump、sim_log_dbg、8-性能分析/trace）删除文件，或触及 $WORK_DIR/.workflow。
   - 无性能要求时强行比对、判 FAIL 或触发回滚。
   - 因节点 8 的证据问题判 FAIL/回滚；应记录为节点 8 问题并交 PM。
   - 重新采集性能、重选用例或改用未冻结的目标/口径；以理论估算或聚合指标替代实测。

@@ -768,10 +768,28 @@ def write_workflow(definition, output, children=None):
     publish_workflow(definition, output)
 
 
-def write_template(source, output):
+KIRIN_OPTIONAL_APPROVAL_IDS = frozenset({"0", "3", "4"})
+
+
+def apply_kirin_review_points(definition, review_points):
+    """Bind optional Kirin review_points (nodes 0, 3, 4) to require_approval."""
+    wanted = {str(p) for p in (review_points or ()) if str(p) in KIRIN_OPTIONAL_APPROVAL_IDS}
+    if not wanted or not isinstance(definition, dict):
+        return definition
+    for node in definition.get("nodes") or []:
+        if isinstance(node, dict) and node.get("task_type") != "subgraph":
+            if str(node.get("id", "")) in wanted and not node.get("require_approval"):
+                node["require_approval"] = True
+    return definition
+
+
+def write_template(source, output, review_points=None, platform=None):
     """Compile all templates before publishing any workflow inputs."""
     children = {}
     definition = assemble_template(source, children)
+    is_kirin = platform == "kirin" if platform is not None else "kirin" in Path(source).parts
+    if is_kirin and review_points:
+        apply_kirin_review_points(definition, review_points)
     write_workflow(definition, output, children)
     return definition
 

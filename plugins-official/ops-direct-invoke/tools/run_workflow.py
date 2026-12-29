@@ -262,13 +262,15 @@ def validate_dsl_delivery(definition):
     validate_delivery_chain(by_id)
 
 
-def prepare_workflow(args, workflow, work):
+def prepare_workflow(args, workflow, work, context=None):
     if args.template is not None:
         template = workflow
         workflow = work / f"{work.name}.yaml"
         if workflow.exists():
             raise ValueError(f"workflow already exists; resume with --yaml {workflow}")
-        write_template(template, workflow)
+        selection = (context or {}).get("selection") or {}
+        review_points = (selection.get("preferences") or {}).get("review_points") or []
+        write_template(template, workflow, review_points=review_points, platform=selection.get("platform"))
     # Observe the final input only; never infer, restore or override a user's cap.
     definition = load_yaml(workflow)
     if not (work / ".workflow/status.json").exists():
@@ -337,7 +339,7 @@ def launch(args):
     workflow = resolve_workflow(args, root)
     harness, orchestrator = resolve_harness(args, context)
     prompt, env_script, tmux = resolve_launch_inputs(args)
-    workflow = prepare_workflow(args, workflow, work)
+    workflow = prepare_workflow(args, workflow, work, context)
     preflight_runtime_tools(workflow, work, env_script)
     command = [
         sys.executable,

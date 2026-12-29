@@ -7,14 +7,20 @@ import { BACK, QuestionnaireScreen, selectChoice, textQuestion } from "./termina
 
 const choices = (values) => (value) => values.includes(value);
 const nonempty = (value) => typeof value === "string" && value.trim().length > 0;
-// Model names verified against CANN 9.3.0 data/platform_config/*.ini.
-// Menus list at most three models per series; the rest are covered by "等".
+// Model names verified against CANN 9.3.0 data/platform_config/*.ini; Kirin9050 and
+// KirinDev0001 per the npu-arch product mapping table (DAV_5101 / DAV_5161).
+// Menus list all registered models per series; sub-model variants are covered by "等".
 const chipSeries = {
   ascend: [
     ["ascend950", "Ascend950 系列（950PR/950DT）"],
     ["ascend910", "Ascend910 系列（910_9391/910B/910A 等）"],
   ],
-  kirin: [["kirin9030", "Kirin9030 系列"], ["kirinx90", "KirinX90 系列"]],
+  kirin: [
+    ["kirin9030", "Kirin9030 系列"],
+    ["kirinx90", "KirinX90 系列"],
+    ["kirin9050", "Kirin9050 系列"],
+    ["kirindev0001", "KirinDev0001 系列"],
+  ],
 };
 const interactionScopes = {
   autonomous: "在当前任务和已有修改权限内自主选择方案、实现及验证方式，不主动请求确认；无法确定的必要输入如实记录为阻塞。",

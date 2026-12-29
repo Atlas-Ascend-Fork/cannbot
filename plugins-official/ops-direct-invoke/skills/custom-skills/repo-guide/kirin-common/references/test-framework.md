@@ -1,6 +1,6 @@
 # 测试框架（直调工程）
 
-测试用例由 `scripts/cases.yaml` 唯一定义，gen_data/verify_result/run_tests 三件套复用 `ascendc-direct-invoke-template` 的 `kirin_add_template/` 参考实现。本文件定义用例格式、编排入口与证据边界；工程布局与构建入口由已选 `ops-direct-invoke-engineering` 的 Kirin 变体提供。
+测试用例由 `scripts/cases.yaml` 唯一定义，gen_data/verify_result/run_tests 三件套复用 `ascendc-kirin-direct-invoke-template` 的 `kirin_add_template/` 参考实现。本文件定义用例格式、编排入口与证据边界；工程布局与构建入口由已选 `ops-direct-invoke-engineering` 的 Kirin 变体提供。
 
 ## cases.yaml 格式（直调版）
 
@@ -33,7 +33,7 @@ cases:
 
 ## 编排执行入口
 
-编译与一键入口由已选 `ops-direct-invoke-engineering` 按其 `ascendc-direct-invoke-template` 模板提供，实际命令以所选模板 README 为准；编排器按用例细粒度控制：
+编译与一键入口由已选 `ops-direct-invoke-engineering` 按其 `ascendc-kirin-direct-invoke-template` 模板提供，实际命令以所选模板 README 为准；编排器按用例细粒度控制：
 
 ```bash
 /usr/bin/python3 scripts/run_tests.py --no-exec --report ./test_report_noexec.json   # 不执行 kernel 的自检

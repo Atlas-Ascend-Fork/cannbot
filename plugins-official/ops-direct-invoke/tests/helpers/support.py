@@ -11,9 +11,11 @@
 """Shared fixtures for workflow public-interface tests; no harness internals imported."""
 import argparse
 import csv
+import json
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 import yaml
@@ -87,6 +89,36 @@ def generate_workflow(case, entry, directory):
     return directory / 'workflow.yaml'
 
 
+def _approve_pending_tasks(work, approve_script, status_path, done):
+    """Approve every awaiting_approval task not yet handled; record success in done."""
+    try:
+        status = json.loads(status_path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        status = {}
+    for task_id, entry in (status.get('tasks') or {}).items():
+        if task_id in done or not isinstance(entry, dict):
+            continue
+        if entry.get('status') != 'awaiting_approval':
+            continue
+        result = subprocess.run(
+            [sys.executable, str(approve_script), '--work-dir', str(work),
+             '--task-id', task_id, '--decision', 'approve'],
+            capture_output=True, text=True, timeout=30)
+        if result.returncode == 0:
+            done.add(task_id)
+
+
+def _approval_feeder(work, stop):
+    """Approve any awaiting_approval task via the public approval CLI, like a PM would."""
+    approve_script = HARNESS_SKILL / 'scripts/approve_task.py'
+    status_path = Path(work) / '.workflow/status.json'
+    done = set()
+    while not stop.is_set():
+        if approve_script.is_file() and status_path.is_file():
+            _approve_pending_tasks(work, approve_script, status_path, done)
+        stop.wait(0.2)
+
+
 def run_workflow(case, definition_flag, definition, work):
     case.assertTrue((HARNESS_SKILL / 'scripts/orchestrator.py').is_file(),
                     f'harness CLI missing: {HARNESS_SKILL}; pass --harness-skill')
@@ -105,7 +137,15 @@ def run_workflow(case, definition_flag, definition, work):
                  '--work-dir', work, '--provider', 'codex', '--prompt', 'registry UT simulation only',
                  '--harness-skill', HARNESS_SKILL, '--foreground', '--dry-run']
     # Deliberately launch outside the Skill directory to check resource path resolution.
-    run_command(case, arguments, work.parent)
+    # Templates with require_approval pause for a human; feed approvals through the public CLI.
+    stop = threading.Event()
+    feeder = threading.Thread(target=_approval_feeder, args=(work, stop), daemon=True)
+    feeder.start()
+    try:
+        run_command(case, arguments, work.parent)
+    finally:
+        stop.set()
+        feeder.join(timeout=10)
 
 
 def run_tests():

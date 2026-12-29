@@ -193,11 +193,6 @@ def select_custom(root, config, language, engineering):
                 "env-check": root / "env-check" / platform / language,
                 "doc-templates": root / "doc-templates" / platform / language,
                 "engineering": root / "engineering" / engineering}
-    if platform == "kirin":
-        # Kirin runs performance analysis on the built-in perf Skills instead of
-        # the performance plugin; baseline is collected before analysis.
-        selected["kirin-perf-baseline-evaluate"] = root / "kirin-perf-baseline-evaluate"
-        selected["kirin-perf-analysis"] = root / "kirin-perf-analysis"
     for name, source in selected.items():
         if metadata(source)["name"] != PREFIX + name:
             raise ValueError(f"Skill name mismatch: {source}")
