@@ -32,6 +32,7 @@ nodes:
       - "Each located competitor framework produces $WORK_DIR/requirements/research/opensource/{framework}/code_walkthrough.md, code_design.md and formula.md; competitor formula.md carries source file:line references, and code_design.md states the op's forward/backward identity."
       - "model_research.md marks graded sources (arxiv / github / huggingface) on its reference links."
       - "§8.1 deliverables derive from the §7.3 invocation method per the mapping table (union for combined invocations), no fixed all-yes list; for a generation-gap (代际补齐) scenario, §8.2 declares the capability union is not narrowed plus the new-kernel subset + IsAiCoreSupport dispatch/fallback."
+      - "State clearly in §8.1 whether a public two-stage ACLNN API (`aclnnAPI`) is requested by the user or is graph/TF-only (do not add an unrequested public ACLNN API when the prompt asks only for graph or TF mode)."
       - "formula.md is extracted from the existing kernel's Compute method (not via TensorFlow mapping); kernel dtype branches are listed separately, and every magic-number constant carries a source file:line reference."
       - "Variant full coverage: every tiling and kernel variant in the overview tables has its own detailed subsection (compute flow + buffer allocation + tiling strategy); no 'same as template 1' skips."
       - "Framework registration is enumerated per evidence: any found plugin (TF/ONNX/Caffe) is listed with its ParseParams attribute mapping and registration code, each marked ✅/❌; none found is recorded as ❌, never silently omitted."

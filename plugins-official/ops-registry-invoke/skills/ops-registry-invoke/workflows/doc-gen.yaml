@@ -98,6 +98,13 @@ nodes:
     CMakeLists.txt, build.sh), the installed public header under
     $WORK_DIR/dev-package/vendors/<OpPascal>/op_api/include/, and the reproducible verification
     results under $WORK_DIR/op/tests/ (not the default per-operator docs layout shown in the agent doc).'
+  - 'Interface scope and executor ownership: when REQUIREMENTS.md §8.1 requests graph/TF mode only
+    (`aclnnAPI` not requested), README.md and any generated ACLNN doc linked from it must not
+    advertise an unrequested public two-stage ACLNN API as a user deliverable (label any
+    package-local ACLNN adapter strictly as internal test code). Any ACLNN interface doc or header
+    comment must state CANN opbase `aclOpExecutor` ownership accurately (default one-shot execution
+    releases `executor` automatically; callers call `aclDestroyAclOpExecutor` only when
+    `aclSetAclOpExecutorRepeatable` is enabled or when the second execution call is never invoked).'
   - 'The validator requires the docs inside the operator root: write
     $WORK_DIR/op/docs/aclnn{OperatorName}.md and overwrite the sample-derived $WORK_DIR/op/README.md.
     Once they validate, expose them at the workflow-level path: ln -sfn $WORK_DIR/op/docs $WORK_DIR/docs
@@ -114,6 +121,10 @@ nodes:
     final tree, its result is recorded non-empty at $WORK_DIR/op/docs/VALIDATION.md with no ERROR,
     and the pairing gate above (doc + README + link) passes.'
   - 'README links the doc it ships with: grep -qF "docs/aclnn${OP_PASCAL}.md" $WORK_DIR/op/README.md.'
+  - 'Interface scope and executor ownership: for graph/TF-only requirements, README.md and any
+    linked ACLNN doc label package-local ACLNN code strictly as internal test code rather than a
+    public user API; `aclnn${OP_PASCAL}.md` states CANN opbase `aclOpExecutor` ownership
+    accurately (default one-shot auto-release vs repeatable-mode caller destruction).'
   out_of_scope:
   - 'Write only $WORK_DIR/op/docs/, $WORK_DIR/op/README.md, and the $WORK_DIR/docs symlink;
     do not modify package sources, tests, CMake, $WORK_DIR/spec/, $WORK_DIR/design/,

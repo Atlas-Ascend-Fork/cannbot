@@ -138,6 +138,9 @@ nodes:
   - 'def.cpp transcribes the snippet: the `this->Input("...")` / `this->Output("...")` names in $WORK_DIR/op/op_host/*_def.cpp
     appear in the same order as in the `## OpDef 代码片段` fenced block of $WORK_DIR/design/Interface.md (same names, same order,
     no extras or missing).'
+  - 'OpDef dtype parity: the `DataType({...})` combination tuples registered in $WORK_DIR/op/op_host/*_def.cpp match
+    $WORK_DIR/spec/spec.yaml''s `supported_combinations` row-for-row with no extra mixed-dtype rows that host validation
+    rejects.'
   - 'No placeholder residue: ! grep -qF ''{OP}'' $WORK_DIR/op/op_host/*_def.cpp && ! grep -qE ''<(Op|op|in[0-9]*|out[0-9]*|optional_in|attr|req_attr|bool_attr|default|soc)>''
     $WORK_DIR/op/op_host/*_def.cpp.'
   out_of_scope:
@@ -190,6 +193,12 @@ nodes:
   - 'Rebuild and reinstall: cd $WORK_DIR/op && bash build.sh with the SoC argument for the architecture
     recorded in $WORK_DIR/npu-arch.json exits 0; install the generated .run into $WORK_DIR/dev-package the
     way the package setup stage did (replacing the template install).'
+  - 'GetWorkspaceSize required pointer checks: in `aclnn<OP_PASCAL>GetWorkspaceSize`, check every required
+    pointer parameter including `workspaceSize` (`uint64_t*`) and `executor` (`aclOpExecutor**`) before
+    dereferencing and return `ACLNN_ERR_PARAM_NULLPTR`.'
+  - 'Executor ownership comments: in `aclnn_<op>.h`, state CANN opbase `aclOpExecutor` ownership accurately
+    (default one-shot execution releases `executor` automatically; callers call `aclDestroyAclOpExecutor`
+    only when `aclSetAclOpExecutorRepeatable` is enabled or when the second execution call is never invoked).'
   - 'aclnn-mode smoke: write a one-case CSV under $WORK_DIR/op/tests/aclnn/ modeled on the ops-test-kit
     aclnn case format (columns testcase_name, api_name, tensor_view_shapes, tensor_dtypes, ...,
     attributes — see $WORK_DIR/ops-test-kit/examples/case_store/aclnn/cases.csv), taking the case from the
@@ -213,6 +222,12 @@ nodes:
     inputs, then attrs, then outputs — same names, same order, tensor for every input/output and the
     attr''s numeric/string type per its declaration (the check script and its PASS output are recorded in
     $WORK_DIR/op/tests/aclnn/signature_check.log).'
+  - 'GetWorkspaceSize null-pointer and executor ownership checks: $WORK_DIR/op/op_api/aclnn_${OP_SNAKE}.cpp
+    checks every required pointer parameter including `workspaceSize == nullptr` and `executor == nullptr`
+    before dereferencing and returns `ACLNN_ERR_PARAM_NULLPTR` (`161001`, verified per required parameter
+    by a lightweight host/aclnn probe); $WORK_DIR/op/op_api/aclnn_${OP_SNAKE}.h comments accurately
+    distinguish default one-shot auto-release from repeatable-mode (`aclSetAclOpExecutorRepeatable`)
+    caller destruction.'
   - 'Empty-tensor early return check: verifier inspects $WORK_DIR/op/op_api/aclnn_${OP_SNAKE}.cpp and
     confirms multi-output or reduction/normalization operators do not early-return `ACLNN_SUCCESS` on empty
     inputs while any output tensor remains non-empty.'
@@ -379,6 +394,10 @@ nodes:
     the sample''s install/); the .so and headers resolve only under its vendors/<OpPascal>/ tree, and OP_HOST_SO_ABS / LD_LIBRARY_PATH
     agree with it. The shared $WORK_DIR/dev-package/ stays byte-identical for parallel tasks.'
   - 'Evidence: keep the setup print of the loaded .so path.'
+  - 'Duplicate-axis UT pair: whenever REQUIREMENTS.md or spec.yaml forbids duplicate axes, include
+    a matching positive/negative UT pair (such as `[0]` expecting success vs `[0, 0]` expecting
+    failure per the tiling-exception-coverage skill''s non-success return and error-log anchor
+    assertions) so the frozen suite pins duplicate-axis rejection before deduplication or sorting.'
   - Where a design doc leaves a short-circuit path's fields undefined, assert only the pinned contract and comment the gap
     in the test.
   - 'Run `cd $WORK_DIR/op/tests/tiling && UT_LOG_FILE=$WORK_DIR/op/tests/tiling/ut-baseline.log bash run.sh` (non-zero exit
@@ -421,6 +440,10 @@ nodes:
     every covered row names its interception layer (infer / tiling / platform); every covered expect-failure row names its
     asserted log anchor; every N/A row cites Interface.md or spec.yaml as evidence, and the citation is valid only when the
     quoted clause grep-matches the file it cites (verifier re-greps each quote against its named file).'
+  - 'Duplicate-axis UT pair frozen before implement-tiling: whenever REQUIREMENTS.md or spec.yaml forbids duplicate axes,
+    test_tiling_gtest.cpp includes both a valid-axis expect-success case and a matching duplicate-axis expect-failure case
+    (non-success return and error-log anchor per the tiling-exception-coverage skill), and both appear in ut-baseline.log
+    as red failures against the stub.'
   - 'Broadly-applicable items never N/A by default: for the checklist items the skill marks as applying to nearly every operator,
     N/A is legitimate only when the op spec provably lacks that degree of freedom (e.g. a single-input operator makes the
     cross-input-dtype item vacuous — the N/A row must say so by quoting the IO table).'
@@ -496,6 +519,9 @@ nodes:
     TilingFunc reads.
   - 'Iterate: implement the common formulas first, then branch by branch, rerunning the full suite after each increment —
     gtest''s failed list is the worklist, and regression means the whole suite stays green, never a subset.'
+  - 'OpDef-Tiling consistency and duplicate axes: accept every dtype combination registered in $WORK_DIR/op/op_host/*_def.cpp
+    (never unconditionally rejecting a registered tuple); when REQUIREMENTS.md or spec.yaml forbids duplicate axes,
+    reject duplicate axes before deduplicating or sorting.'
   - Reuse the existing harness under $WORK_DIR/op/tests/tiling/ as-is (run.sh, CMakeLists.txt, and the isolated install under
     dev-package/); consume platform facts (coreNum / ubSize) from CompileInfo when present, with the platform-info fallback
     the tiling-developer agent doc documents.
@@ -516,6 +542,9 @@ nodes:
     test name listed in ut-baseline.log appears as a TEST_F in test_tiling_gtest.cpp; the source file remains the sole .cpp:
     test $(find $WORK_DIR/op/tests/tiling -maxdepth 1 -name ''*.cpp'' | wc -l) -eq 1.'
   - 'Oracle independence unchanged: ! grep -qE ''#include[[:space:]]+"[^"]*(tiling_struct|tiling_arch35)[.]h"'' $WORK_DIR/op/tests/tiling/test_tiling_gtest.cpp.'
+  - 'OpDef-Tiling consistency and duplicate axes: every dtype combination registered in $WORK_DIR/op/op_host/*_def.cpp is
+    accepted by TilingFunc, and whenever REQUIREMENTS.md or spec.yaml forbids duplicate axes, TilingFunc passes the frozen
+    duplicate-axis UT pair and rejects duplicate axes before deduplicating or sorting.'
   - 'tiling-verifier reviews per the `tiling-verifier` agent instructions in 「Tiling 实现」 mode, with UT artifacts rooted at $WORK_DIR/op/tests/tiling/
     and design docs at $WORK_DIR/design/ (not the packaged template layout shown in the agent doc): dimensions
     0/1/2/3/4/5 all pass — TilingData struct fields match TilingData.md (no missing, no extra), branch constants match the

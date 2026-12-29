@@ -61,6 +61,7 @@ nodes:
       - "Load the ops-design-paradigms skill first (mandatory)."
       - "Copy the design-template skill's templates/design/Interface.md.templ to $WORK_DIR/design/Interface.md (this template carries no {OP} placeholder; do not introduce one)."
       - "Read $WORK_DIR/requirements/REQUIREMENTS.md and $WORK_DIR/spec/spec.yaml, then fill the sections from them: ## 算子原型 (ATen IR plus Inputs/Outputs/Attrs with name, semantics, shape contract, optionality and defaults), ## 算子规格(受支持 dtype 组合) (a table laid out by Inputs/Outputs, one row per supported combination), ## 数据 Format 支持, ## 约束与限制 (shape range / rank cap / per-axis length cap, dtype / format / attr-value constraints, alignment, broadcast rules, explicitly unsupported scenarios), and ## OpDef 代码片段 (a complete OpDef class body generated from the prototype + spec, DataType({...}) arrays expanded per combination, all Input/Output lists equal length)."
+      - "In ## 算子原型, state whether a public two-stage ACLNN API is requested in REQUIREMENTS.md §8.1 or the operator is graph/TF-only. In ## OpDef 代码片段, expand `DataType({...})` row-for-row from `spec.yaml`'s `supported_combinations` only — do not register any mixed dtype tuple that InferDataType or TilingFunc will unconditionally reject."
       - "Fill the ## 算子规格(受支持 dtype 组合) table row by row from spec.yaml: its rows/content must match spec.yaml exactly (no placeholder rows, no `<...>` residue in that table)."
       - "Replace every `>` lead-in line with actual design content; keep the section headings; do not touch any other design file."
     acceptance:
@@ -88,6 +89,7 @@ nodes:
       - "Load the ops-design-paradigms skill first (mandatory)."
       - "Copy the design-template skill's templates/design/InferShapeDtype.md.templ to $WORK_DIR/design/InferShapeDtype.md (this template carries no {OP} placeholder; do not introduce one)."
       - "Read $WORK_DIR/requirements/REQUIREMENTS.md and $WORK_DIR/spec/spec.yaml, then fill the two sections: ## InferShape (per-output shape derivation; broadcast alignment rule and per-dim output size; DynamicShape value/attr-driven derivation logic when applicable; empty/scalar/rank-mismatch edge cases) and ## InferDataType (per-output dtype source and any dtype promotion; the consistency check point against Interface.md's 算子规格 table)."
+      - "For any rank-independent checks handled by InferShape (such as attribute ranges, fixed-rank auxiliary input shapes, or forbidden duplicate axes), run them before early-returning on unknown input rank (`IsUnknownRank()` / `[-2]`), and reject forbidden duplicate axes before deduplicating or sorting."
       - "Replace every `>` lead-in line with actual derivation rules consistent with $WORK_DIR/spec/spec.yaml's supported_combinations; keep the section headings; do not touch any other design file."
     acceptance:
       - "$WORK_DIR/design/InferShapeDtype.md exists and is non-empty: test -s $WORK_DIR/design/InferShapeDtype.md."
@@ -169,6 +171,7 @@ nodes:
       - "Read $WORK_DIR/spec/spec.yaml's determinism block (accumulation_order + bitwise_reproducible) and consult the ops-spec-gen skill's `references/accumulation_order.md` §0/§1/§3; make the split/tiling decisions consistent with it (stable_in_axis → partials merged in fixed order; bitwise_reproducible: true → document how the kernel path is fixed) and record this in the determinism guarantees subsection."
       - "Copy the design-template skill's templates/design/HostTiling.md.templ to $WORK_DIR/design/HostTiling.md, replacing every {OP} with the operator name (sed \"s/{OP}/${OP_NAME}/g\" with OP_NAME from spec.yaml)."
       - "Fill each subsection per the template's 须包含 checklist (liveness-node analysis, framework prerequisites, input preprocessing/axis fusion, UB split, multi-core split, group/2D split, fill TilingData + set TilingKey, host registration, overall Tiling structure, determinism guarantees); replace every `>` lead-in line with actual content; do not touch any other design file."
+      - "Keep 异常值校验 consistent with Interface.md's OpDef dtype combinations (do not reject registered tuples); when REQUIREMENTS.md or spec.yaml forbids duplicate axes, reject duplicate axes before deduplicating or sorting."
     acceptance:
       - "$WORK_DIR/design/HostTiling.md exists and is non-empty: test -s $WORK_DIR/design/HostTiling.md."
       - "No operator-name placeholder residue: ! grep -qF '{OP}' $WORK_DIR/design/HostTiling.md."
@@ -219,6 +222,7 @@ nodes:
       - "Copy the design-template skill's templates/design/API.md.templ to $WORK_DIR/design/API.md (this template carries no {OP} placeholder; do not introduce one)."
       - "Fill each item per the template's 须包含 checklist (VF function signatures, API mapping table, API verification record, data-flow design, memory management, UB capacity verification); replace every `>` lead-in line with actual content."
       - "Per the template, if any API verification fails, roll back to $WORK_DIR/design/HostTiling.md to re-derive with a different API — this task may revise HostTiling.md / Kernel.md at the corresponding places until all API verifications pass."
+      - "For public two-stage ACLNN APIs, record: (1) null-pointer checks in `GetWorkspaceSize` for every required pointer parameter including `workspaceSize` and `executor` (returning `ACLNN_ERR_PARAM_NULLPTR` before dereference), and (2) CANN opbase `aclOpExecutor` ownership (default one-shot execution releases `executor` automatically; callers call `aclDestroyAclOpExecutor` only when `aclSetAclOpExecutorRepeatable` is enabled or when the second execution call is never invoked)."
     acceptance:
       - "$WORK_DIR/design/API.md exists and is non-empty: test -s $WORK_DIR/design/API.md."
       - "No operator-name placeholder residue: ! grep -qF '{OP}' $WORK_DIR/design/API.md."
