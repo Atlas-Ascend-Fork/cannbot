@@ -12,13 +12,16 @@
 #
 # 统一负责：定位项目级/全局 knowledge.env、解析平台、discover 一次、检索、
 # 去重、限流。无命中或知识不可用时只打印状态并以 0 退出，不阻断主流程。
+# --save-platform 把 Phase 0 解析出的平台写回 knowledge.env：每次 Bash 调用都是新 shell，
+# 靠 export 传不到后面的检索。
 set -euo pipefail
 
 usage() {
     cat <<'EOF'
 Usage: knowledge_search.sh --query <text> --profile <profile> [options]
+       knowledge_search.sh --save-platform <id> [options]
 
-Required:
+Required (unless --save-platform is used):
   --query <text>          检索词（Phase 4 报错用精确报错原文或 API 名）
   --profile <profile>     路径 Profile：guides|runbooks|optimizations|apis|operators|concepts|examples
 
@@ -33,6 +36,10 @@ Options:
   --allow-unlocated       主查询无命中时补查缺 platforms 的卡（平台待核验）
   --project-root <dir>    从该目录向上查找 .cannbot/knowledge.env，默认 $PWD
   --knowledge-root <dir>  覆盖知识仓根
+
+Save the platform resolved in Phase 0 (run once, right after detecting the SoC):
+  --save-platform <id>    把平台 ID 写入 .cannbot/knowledge.env 的 CANNBOT_KNOWLEDGE_PLATFORM，
+                          之后的检索不必再传 --platform；平台必须是知识仓注册值
 EOF
 }
 
@@ -44,6 +51,7 @@ MATCH="text"
 LIMIT=5
 STATUS="stable"
 PLATFORM=""
+SET_PLATFORM=""
 PROJECT_ROOT=""
 KNOWLEDGE_ROOT=""
 INCLUDE_SHARED=0
@@ -52,7 +60,7 @@ UNVERIFIED=0
 
 is_known_option() {
     case "$1" in
-        --query|--profile|--technology|--domain|--match|-k|--limit|--status|--platform|--project-root|--knowledge-root|--include-shared|--allow-unlocated|-h|--help)
+        --query|--profile|--technology|--domain|--match|-k|--limit|--status|--platform|--project-root|--knowledge-root|--include-shared|--allow-unlocated|--save-platform|-h|--help)
             return 0
             ;;
         *)
@@ -84,12 +92,13 @@ while [ $# -gt 0 ]; do
         --knowledge-root) require_option_value "$@"; KNOWLEDGE_ROOT="$2"; shift 2 ;;
         --include-shared) INCLUDE_SHARED=1; shift ;;
         --allow-unlocated) ALLOW_UNLOCATED=1; shift ;;
+        --save-platform) require_option_value "$@"; SET_PLATFORM="$2"; shift 2 ;;
         -h|--help) usage; exit 0 ;;
         *) echo "knowledge: unknown argument: $1" >&2; usage >&2; exit 2 ;;
     esac
 done
 
-if [ -z "$QUERY" ] || [ -z "$PROFILE" ]; then
+if [ -z "$SET_PLATFORM" ] && { [ -z "$QUERY" ] || [ -z "$PROFILE" ]; }; then
     usage >&2
     exit 2
 fi
@@ -138,7 +147,7 @@ if [ ! -f "$KQ" ]; then
 fi
 
 PLATFORM="${PLATFORM:-${CANNBOT_KNOWLEDGE_PLATFORM:-}}"
-if [ -z "$PLATFORM" ]; then
+if [ -z "$PLATFORM" ] && [ -z "$SET_PLATFORM" ]; then
     echo "knowledge: unavailable (platform unresolved; resolve SoC first)"
     exit 0
 fi
@@ -159,6 +168,62 @@ platform_registered() {
         }
     ' "$registry" | grep -Fxq -- "$platform"
 }
+
+if [ -n "$SET_PLATFORM" ]; then
+    # 写错平台会让之后的每次检索都静默返回 unavailable，所以这里直接失败
+    if ! platform_registered "$KNOWLEDGE_ROOT/governance/schemas/registries.yaml" "$SET_PLATFORM"; then
+        echo "knowledge: unknown platform: $SET_PLATFORM" >&2
+        exit 2
+    fi
+    # 显式传了 --knowledge-root 时上面不会查找 env 文件：这里补一次，
+    # 避免父目录已有配置时另建一份，或者把工程里已有的配置文件覆盖掉
+    if [ -z "$env_file" ]; then
+        dir="$(CDPATH= cd -- "$PROJECT_ROOT" 2>/dev/null && pwd)" \
+            || { echo "knowledge: cannot access project root: $PROJECT_ROOT" >&2; exit 2; }
+        while :; do
+            if [ -f "$dir/.cannbot/knowledge.env" ]; then
+                env_file="$dir/.cannbot/knowledge.env"
+                break
+            fi
+            [ "$dir" = "/" ] && break
+            dir="$(dirname "$dir")"
+        done
+    fi
+    if [ -z "$env_file" ]; then
+        env_file="$PROJECT_ROOT/.cannbot/knowledge.env"
+        mkdir -p "$(dirname "$env_file")"
+        printf 'export CANNBOT_KNOWLEDGE_ROOT=%q\n' "$KNOWLEDGE_ROOT" > "$env_file"
+    fi
+    # env 文件是符号链接（dotfiles 管理）时写到它指向的文件，mv 不会把链接换成普通文件
+    if [ -L "$env_file" ]; then
+        env_file="$(realpath -m "$env_file" 2>/dev/null || echo "$env_file")"
+    fi
+    # 同目录临时文件 + mv 原子替换：并发保存时别的会话不会读到半写文件，写失败也不会留下截断的配置
+    tmp_env="$(mktemp "$(dirname "$env_file")/.knowledge.env.XXXXXX")" || {
+        echo "knowledge: cannot create a temp file next to $env_file" >&2
+        exit 2
+    }
+    save_failed() {
+        rm -f "$tmp_env"
+        echo "knowledge: cannot update $env_file" >&2
+        exit 2
+    }
+    if grep -q '^export CANNBOT_KNOWLEDGE_PLATFORM=' "$env_file"; then
+        # 平台 ID 只含字母数字，直接拼进 sed 是安全的
+        sed 's|^export CANNBOT_KNOWLEDGE_PLATFORM=.*|export CANNBOT_KNOWLEDGE_PLATFORM='"$SET_PLATFORM"'|' "$env_file" > "$tmp_env" || save_failed
+    else
+        cat "$env_file" > "$tmp_env" || save_failed
+        # 末行没有换行符时先补一个，否则两条 export 会被拼在一起
+        if [ -n "$(tail -c 1 "$tmp_env")" ]; then
+            printf '\n' >> "$tmp_env" || save_failed
+        fi
+        printf 'export CANNBOT_KNOWLEDGE_PLATFORM=%q\n' "$SET_PLATFORM" >> "$tmp_env" || save_failed
+    fi
+    mv -f "$tmp_env" "$env_file" || save_failed
+    echo "knowledge: platform saved ($SET_PLATFORM) -> $env_file"
+    exit 0
+fi
+
 if ! platform_registered "$KNOWLEDGE_ROOT/governance/schemas/registries.yaml" "$PLATFORM"; then
     echo "knowledge: unavailable (unknown platform: $PLATFORM)"
     exit 0

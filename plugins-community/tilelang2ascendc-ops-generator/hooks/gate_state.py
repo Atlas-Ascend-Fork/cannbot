@@ -27,22 +27,63 @@ except ImportError:  # Windows 平台没有 fcntl，退化为无锁
     _fcntl = None
 
 
-def plugin_root() -> str:
-    """本文件位于 <plugin_root>/hooks/，上一级即插件根。"""
-    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+class StateRootUnresolved(RuntimeError):
+    """宿主没有给出工程根，无法判断门禁状态属于哪个工程。"""
+
+
+def project_root():
+    """宿主给出的工程根：PROJECT_ROOT（OpenCode 桥接等显式注入）优先，其次 Claude Code 的 CLAUDE_PROJECT_DIR。"""
+    return (
+        os.environ.get("PROJECT_ROOT") or os.environ.get("CLAUDE_PROJECT_DIR") or None
+    )
+
+
+def active_precision_tasks(root: str) -> list:
+    """状态根下处于 D 类锁定的任务目录（按分片名排序）；分片缺失、损坏或不是对象时跳过。"""
+    shard_dir = os.path.join(root, "precision_gate")
+    if not os.path.isdir(shard_dir):
+        return []
+    active = []
+    for name in sorted(os.listdir(shard_dir)):
+        if not (name.startswith("task-") and name.endswith(".json")):
+            continue
+        state = load_state(os.path.join(shard_dir, name), {})
+        task_dir = str(state.get("output_dir", "") or "")
+        if state.get("d_class_active") and task_dir:
+            active.append(task_dir)
+    return active
 
 
 def state_root() -> str:
-    """门禁状态根目录：显式覆盖 > 项目目录 > 插件根。"""
+    """门禁状态根目录：显式覆盖 > 工程目录下的 .cannbot/state；解析不出工程根时抛 StateRootUnresolved。
+
+    早期版本在 Claude Code 下把状态放在 <工程>/.claude/hooks/state。该目录还在、且新目录
+    尚未建立时继续沿用；新旧目录同时存在时，只要旧目录里还有 D 类锁定的任务分片也沿用旧目录，
+    否则升级前锁定的任务会被静默放行。
+    """
     explicit = os.environ.get("CANNBOT_STATE_DIR")
     if explicit:
         return os.path.abspath(os.path.expanduser(explicit))
-    root = (
-        os.environ.get("PROJECT_ROOT")
-        or os.environ.get("CLAUDE_PROJECT_DIR")
-        or plugin_root()
-    )
-    return os.path.join(root, ".claude", "hooks", "state")
+    root = project_root()
+    if not root:
+        raise StateRootUnresolved(
+            "PROJECT_ROOT / CLAUDE_PROJECT_DIR / CANNBOT_STATE_DIR 均未设置，无法确定门禁状态属于哪个工程"
+        )
+    neutral = os.path.join(root, ".cannbot", "state")
+    legacy = os.path.join(root, ".claude", "hooks", "state")
+    if os.path.isdir(legacy) and (
+        not os.path.isdir(neutral) or active_precision_tasks(legacy)
+    ):
+        return legacy
+    return neutral
+
+
+def try_state_root():
+    """同 state_root()，解析不出时返回 None。"""
+    try:
+        return state_root()
+    except StateRootUnresolved:
+        return None
 
 
 def slug(raw: str, prefix: str) -> str:

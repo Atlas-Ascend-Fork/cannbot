@@ -69,7 +69,15 @@ Phase 7: Trace 记录 + 知识演进  (tilelang2ascend-trace-recorder: trace.md 
 
 ## Hook 机制说明
 
-本项目的 `.claude/settings.json` 已配置 **toolUse hook**，用于拦截 agent 对 skill 相关脚本的 Bash 调用。
+文档门禁与精度门禁以 hook 形式落地，**只在接了适配的宿主上生效**：
+
+| 宿主 | 接入方式 | 是否生效 |
+|------|---------|---------|
+| Claude Code | `settings.json` 里的 toolUse hook | 生效 |
+| OpenCode | `cannbot-gate.ts` 桥接插件转调同一批 Python 钩子 | 生效 |
+| Codex / DSH / TRAE / Cursor / Copilot / CodeArts | 未适配 | **不生效** |
+
+hook 不生效的宿主上，下文所有“hook 拦截”“以 Hook 输出为准”的说法都不适用：脚本由 Bash 直接执行，错误分类按 4.4 的判定表自行完成。流程约束不变——改 kernel 代码前照样要先读完必备文档，D 类精度失败后照样要先调用对应的 Skill。
 
 ### 被拦截的脚本
 
@@ -82,8 +90,8 @@ Phase 7: Trace 记录 + 知识演进  (tilelang2ascend-trace-recorder: trace.md 
 | 构建脚本 | `.claude/skills/tilelang2ascend-translator/scripts/build_ascendc.py` | AscendC kernel 编译 |
 | 验证脚本 | `.claude/skills/tilelang2ascend-translator/scripts/verification_ascendc.py` | AscendC 正确性验证 |
 | 验证脚本 | `.claude/skills/tilelang2ascend-tilelang-designer/scripts/verification_tilelang.py` | TileLang 正确性验证 |
-| 性能测试 | `msprof_profile_run.sh --quick` | 性能对比测试（--quick 模式） |
-| 批处理 | `msprof_profile_run.sh --batch` | 批量性能测试 |
+
+> `ops-profiling` 的 `msprof_profile_run.sh` 不在拦截范围内，由 Bash 直接执行。
 
 ### Hook 行为
 
@@ -182,11 +190,16 @@ Phase 7: Trace 记录 + 知识演进  (tilelang2ascend-trace-recorder: trace.md 
    | 早期 Ascend910 | `910` |
 
    无法映射时记录 `knowledge: unavailable` 并继续，不阻断主流程。
-2. 确认知识根和索引：
+2. 把解析出的平台写入工程的知识配置（**必须执行**）。每次 Bash 调用都是新的 shell，`export` 的变量不会保留到后面的检索；不写入的话，后面所有固定知识检索都会返回 `platform unresolved`：
+
+   ```bash
+   "<config>/scripts/knowledge_search.sh" --save-platform "<第 1 步解析出的平台 ID>"
+   ```
+
+3. 确认知识根和索引：
 
    ```bash
    source .cannbot/knowledge.env   # 项目级；全局安装为 $HOME/.cannbot/knowledge.env
-   export CANNBOT_KNOWLEDGE_PLATFORM="<第 1 步解析出的平台 ID>"
    python3 "$CANNBOT_KNOWLEDGE_ROOT/.agents/skills/knowledge-query/scripts/knowledge_query.py" \
      --knowledge-root "$CANNBOT_KNOWLEDGE_ROOT" discover
    ```
@@ -404,7 +417,7 @@ npu-smi info -t board -i ${npu} 2>/dev/null || npu-smi info 2>/dev/null
 ### 1.1 复制算子文件
 
 1. 创建 `{output_dir}/` 目录（如不存在）
-2. 复制 `{op_file}` 到 `{output_dir}/model.py`。复制后检查 model.py 中 `get_input_groups()` 的 `json_path` 解析逻辑：如果使用了 `os.path.splitext(os.path.basename(__file__))[0] + '.json'` 这种基于 `__file__` 动态推导文件名的方式（文件重命名为 model.py 后会导致路径指向不存在的 model.json），则将该行改为直接引用原算子同名的 JSON 文件名（即 `op_file` 去掉 .py 后缀后加 .json，例如 `op_file` 为 `8_QuantScatter.py` 则改为 `"8_QuantScatter.json"`）。如果是其他写法（已硬编码文件名或使用绝对路径），则不修改。
+2. 复制 `{op_file}` 到 `{output_dir}/model.py`。复制后检查 model.py 中 `get_input_groups()` 的 `json_path` 解析逻辑：如果使用了 `os.path.splitext(os.path.basename(__file__))[0] + '.json'` 这种基于 `__file__` 动态推导文件名的方式（文件重命名为 model.py 后会导致路径指向不存在的 model.json），则把该行改成**相对 `model.py` 自身所在目录**引用原算子同名的 JSON 文件：`json_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "<op_name>.json")`（`<op_name>` 是 `op_file` 去掉 `.py` 后缀，例如 `8_QuantScatter`）。不能写裸文件名：`evaluate_ascendc.sh` 会先切到项目根再启动验证，裸文件名按项目根解析，会报 `FileNotFoundError`。如果是其他写法（已硬编码文件名或使用绝对路径），则不修改。
 3. 查找 `{op_file}` 同级目录下与算子同名的 `.json` 文件，若存在则复制到 `{output_dir}/`
 4. 后续所有操作都在 `{output_dir}/` 目录下进行
 
@@ -560,7 +573,7 @@ elif op_type == "complex":
 
 ### Phase 3-S: 简单算子 — 架构设计 (ops-direct-invoke 模式)
 
-参考 ops-direct-invoke 工作流的 Step 2 + Step 2.5，完成架构设计和设计串讲。
+按下面 3-S.1、3-S.2 完成架构设计和设计串讲。这两个小节是完整步骤，不依赖其他插件的文档；工程里另装了 ops-direct-invoke 插件时，它的 Architect 角色定义可以作为参考。
 
 #### 3-S.1 架构设计
 
@@ -726,6 +739,8 @@ while tl_iteration < max_tl_iterations:
 产物齐全 → Phase 3 成功，进入 Phase 4
 ```
 
+> **环境不可用不是 F 类**：`import tilelang.language` 失败、TileLang 包不完整、评测依赖的远端环境连不上、NPU 设备无权限，都属于 B 类——停止流程并报告用户，由用户处理环境后重跑。F 类只指带对照实验证据的“编译器/框架不支持”。不得因为环境不可用就跳过 Phase 3，直接在 AscendC 里实现算子。
+
 **3.5 执行约束**：
 - 性能迭代的修改对象是 `design/tile_level/` 与 `model_new_tilelang.py`；禁止在 3.5 中修改 kernel/（AscendC 产物尚不存在）
 - 3.5 中每轮精度复验使用 evaluate_tilelang.sh（或其代理验证）；TileLang 精度复验不过的优化点必须回退或修复后再计入性能收益
@@ -756,7 +771,7 @@ while tl_iteration < max_tl_iterations:
 ```
 if op_type == "simple":
     ── 简单算子: 开发实现 + 代码审查 + 修复循环 (ops-direct-invoke) ──
-    参考 ops-direct-invoke Step 3-5：渐进式开发 → REVIEW.md → 修复循环
+    按 4-S.1 到 4-S.3：渐进式开发 → REVIEW.md → 修复循环
     产出 → {output_dir}/kernel/* + {output_dir}/model_new_ascendc.py + {output_dir}/docs/REVIEW.md
 
 elif op_type == "complex":
@@ -770,7 +785,7 @@ elif op_type == "complex":
 
 ### Phase 4-S: 简单算子 — 开发实现 (ops-direct-invoke 模式)
 
-参考 ops-direct-invoke 工作流的 Step 3-5，完成渐进式开发、代码审查和修复循环。
+按下面 4-S.1 到 4-S.4 完成渐进式开发、代码审查、修复循环和性能验收。这几个小节是完整步骤，不依赖其他插件的文档；工程里另装了 ops-direct-invoke 插件时，它的 Developer / Reviewer 角色定义可以作为参考。
 
 #### 4-S.1 渐进式开发
 
@@ -1180,12 +1195,12 @@ trace.md 包含内容：
 | Phase 4-S | 开发实现失败 | 最多 3 轮修复循环，超限暂停上报用户 |
 | Phase 4-S | REVIEW.md 判定 FAIL | 进入修复循环，最多 3 轮 |
 | Phase 3-C | TileLang 退化检测失败 | 标记 A-TileLangFallback-Type{N}，不执行功能验证，直接修复迭代 |
-| Phase 3-C | TileLang 验证失败 | 记录；若属 TileLang 自身问题，可跳过并继续 Phase 4 |
+| Phase 3-C | TileLang 验证失败 | 按 3.4 分类：只有带对照实验证据的 F 类才允许跳过并继续 Phase 4；TileLang 环境不可用属 B 类，停止并报告 |
 | Phase 4 | AscendC 退化检测失败 | 标记 A-AscendCFallback-Type{N}，不执行功能验证，消耗迭代次数修复 |
 | Phase 4 | AscendC 编译/验证失败 (A类) | 最多 5 次迭代（a_retry: 0→4），A/D 计数器独立，A 类用完后若转入 D 类则 D 类仍有完整 12 次机会 |
 | Phase 4 | D 类精度不匹配 | D-1 (ascendc-precision-debug) 最多 7 次 → D-2 (tilelang2ascend-precision-tuning) 最多 5 次，合计 12 次（d_retry: 0→11），与 A 类计数器独立 |
 | Phase 4 | B 类环境错误 | 立即终止，任务失败 |
-| Phase 6 | 全量验证失败 | 记录结果，不修复，继续 Phase 7 |
+| Phase 6 | 全量验证失败 | 只改 `kernel/op_kernel/`、`kernel/op_host/`，最多尝试 3 次（含首次验证）；仍失败则记录结果，继续 Phase 7 |
 | Phase 7 | Trace 记录失败 | 不影响主流程，仅记录失败状态 |
 
 ### Conductor 错误分类
@@ -1196,7 +1211,7 @@ trace.md 包含内容：
 | A-TileLangFallback-Type{1-4} | TileLang 实现退化 | 按退化脚本 suggestion 修复 |
 | A-AscendCFallback-Type{1-4} | AscendC 实现退化 | 按退化脚本 suggestion 修复 |
 | B 类 — 环境/基础设施错误 | 不可修复 | 立即终止 |
-| C 类 — 重复失败 | 同一 A 类子类型连续 ≥ 3 次 | 立即终止 |
+| C 类 — 重复失败 | 同一 A 类子类型连续达到该阶段的上限（Phase 3-C 为 3 次，Phase 4 为 5 次） | 立即终止 |
 
 ---
 

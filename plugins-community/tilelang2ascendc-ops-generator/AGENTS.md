@@ -108,7 +108,7 @@ Ascend C Kernel 算子自动生成工具 CANNBot，通过双路径（ops-direct-
 ### 工作流程
 
 ```
-Phase 0: 参数确认 + 算子分类  (解析 npu, op_file, output_dir, 判定简单/复杂路径)
+Phase 0: 参数确认 + 算子分类  (解析 npu, op_file, output_dir, 判定简单/复杂路径，保存知识平台)
 Phase 1: 环境准备 + 工程初始化  (复制算子文件 + 初始化 kernel 工程 + 算子注册)
 Phase 2: Case 精简           (tilelang2ascend-case-simplifier)
 Phase 3: 设计表达            (分支)
@@ -195,8 +195,8 @@ Subagent 返回
   │     确认 Phase 4 (AscendC 生成与验证) 的最终结果
   │
   ├─ 步骤 2: 读取门禁状态目录下与本任务 output_dir 对应的分片
-  │     Claude Code: .claude/hooks/state/precision_gate/
-  │     OpenCode: .cannbot/state/precision_gate/
+  │     Claude Code 与 OpenCode 相同: .cannbot/state/precision_gate/
+  │     （旧版 Claude Code 安装为 .claude/hooks/state/precision_gate/）
   │     （task-*.json；文件名含规范化路径的 slug 与 8 位哈希）
   │     交叉验证 d_class_active 状态
   │
@@ -253,7 +253,7 @@ Subagent 返回
 - AscendC Phase 4 迭代: A 类（编译/运行时错误）上限 5 次（a_retry），D 类（精度不匹配）上限 D1 7 次 + D2 5 次 = 12 次（d_retry）。A/D 计数器相互独立，A 类用完后若转入 D 类则 D 类从 0 开始有完整 12 次机会。
 - 禁止修改 `{output_dir}/` 与项目暂存知识目录 `.tilelang2ascendc/knowledge/learned/`（仅 Phase 7 知识写回使用）之外的任何文件
 - TileLang 功能验证（evaluate_tilelang.sh）默认必须执行且精度必须通过——精度通过是 Phase 3 Step 4 性能迭代的强制前置；仅当对照实验证明属 TileLang 编译器/框架底层不支持时才可跳过（需记录证据）并继续 Phase 4，其余失败必须迭代修复
-- 禁止手动修改或删除门禁状态目录下的分片文件（Claude Code: `.claude/hooks/state/precision_gate/`；OpenCode: `.cannbot/state/precision_gate/`；由 Hook 自动管理，绕过即违规）
+- 禁止手动修改或删除门禁状态目录下的分片文件（`.cannbot/state/precision_gate/`；旧版 Claude Code 安装为 `.claude/hooks/state/precision_gate/`；由 Hook 自动管理，绕过即违规）
 
 ---
 

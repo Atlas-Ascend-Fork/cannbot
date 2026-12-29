@@ -49,6 +49,14 @@ _protocol_handler = logging.StreamHandler(sys.stdout)
 _protocol_handler.setFormatter(logging.Formatter("%(message)s"))
 _protocol_logger.addHandler(_protocol_handler)
 
+# 给人看的诊断信息走 stderr：stdout 只能输出 PreToolUse 协议 JSON
+_diag_logger = logging.getLogger("skill_script_hook.diag")
+_diag_logger.propagate = False
+_diag_logger.setLevel(logging.INFO)
+_diag_handler = logging.StreamHandler(sys.stderr)
+_diag_handler.setFormatter(logging.Formatter("[skill_script_hook] %(message)s"))
+_diag_logger.addHandler(_diag_handler)
+
 
 # 每个条目: (interpreter_regex, script_basename_regex)
 # 只匹配“某个解释器 + 脚本路径”这种真正的脚本调用，
@@ -80,13 +88,11 @@ _LEADING_PREFIX = (
 )
 
 # 项目根目录（被拦截命令的默认 cwd）：
-#   1. 显式设置的 PROJECT_ROOT
+#   1. 显式设置的 PROJECT_ROOT（OpenCode 桥接注入）
 #   2. Claude Code 传入的 CLAUDE_PROJECT_DIR（用户启动 claude 的目录）
-#   3. 插件根：hooks/ 的上一级
-# 注意不要多剥一层——再多一层会落到 plugins-community/，命令就会在错误目录执行。
+# 两者都没有时不接管命令：既不知道命令该在哪个目录执行，也不知道门禁状态属于哪个工程。
+# 早期版本回落到插件根，结果是在插件源码目录里跑评测脚本、把状态写进插件目录。
 PROJECT_ROOT = os.environ.get("PROJECT_ROOT") or os.environ.get("CLAUDE_PROJECT_DIR")
-if not PROJECT_ROOT:
-    PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def should_intercept(command: str) -> bool:
@@ -385,8 +391,10 @@ _CLASS_LABELS = {"D": "D类-精度不匹配", "A": "A类-代码/编译错误", "
 
 
 def _default_cwd() -> str:
-    """被拦截命令的默认工作目录。"""
-    return PROJECT_ROOT if os.path.isdir(PROJECT_ROOT) else os.getcwd()
+    """被拦截命令的默认工作目录：宿主给出的工程根。"""
+    if PROJECT_ROOT and os.path.isdir(PROJECT_ROOT):
+        return PROJECT_ROOT
+    return os.getcwd()
 
 
 def _resolve_cwd(cd_target) -> str:
@@ -551,7 +559,13 @@ def main():
 
     try:
         if should_intercept(command):
-            execute_intercepted(command, session_id)
+            if not PROJECT_ROOT:
+                _diag_logger.warning(
+                    "PROJECT_ROOT / CLAUDE_PROJECT_DIR 未设置，未接管命令: %s", command
+                )
+                emit_pretooluse("allow")
+            else:
+                execute_intercepted(command, session_id)
         else:
             # 不拦截 —— 让 harness 正常处理（不在此重复执行）
             emit_pretooluse("allow")

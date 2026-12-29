@@ -15,8 +15,34 @@ echo "[tilelang2ascendc-ops-generator] Session started."
 if [ -n "${CANNBOT_STATE_DIR:-}" ]; then
     GATE_DIR="${CANNBOT_STATE_DIR}/precision_gate"
 else
-    PROJECT_STATE_ROOT="${PROJECT_ROOT:-${CLAUDE_PROJECT_DIR:-${CLAUDE_PLUGIN_ROOT}}}"
-    GATE_DIR="${PROJECT_STATE_ROOT}/.claude/hooks/state/precision_gate"
+    # 没有工程根就不检查：状态不属于插件目录，不能回落到 CLAUDE_PLUGIN_ROOT
+    PROJECT_STATE_ROOT="${PROJECT_ROOT:-${CLAUDE_PROJECT_DIR:-}}"
+    if [ -z "$PROJECT_STATE_ROOT" ]; then
+        echo "[tilelang2ascendc-ops-generator] 跳过 Precision Gate 恢复检查：未设置 PROJECT_ROOT / CLAUDE_PROJECT_DIR。"
+        exit 0
+    fi
+    GATE_STATE_ROOT="${PROJECT_STATE_ROOT}/.cannbot/state"
+    LEGACY_STATE_ROOT="${PROJECT_STATE_ROOT}/.claude/hooks/state"
+    # 旧版安装的状态目录还在时沿用：新目录尚未建立，或旧目录里还有 D 类锁定的任务
+    # （与 gate_state.active_precision_tasks 同一口径）
+    if [ -d "$LEGACY_STATE_ROOT" ] && { [ ! -d "$GATE_STATE_ROOT" ] || python3 - "$LEGACY_STATE_ROOT" <<'PY' 2>/dev/null
+import json
+import pathlib
+import sys
+
+for shard in sorted(pathlib.Path(sys.argv[1], "precision_gate").glob("task-*.json")):
+    try:
+        state = json.loads(shard.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        continue
+    if isinstance(state, dict) and state.get("d_class_active") and state.get("output_dir"):
+        sys.exit(0)
+sys.exit(1)
+PY
+    }; then
+        GATE_STATE_ROOT="$LEGACY_STATE_ROOT"
+    fi
+    GATE_DIR="${GATE_STATE_ROOT}/precision_gate"
 fi
 if [ -d "$GATE_DIR" ]; then
     for GATE_FILE in "$GATE_DIR"/task-*.json; do

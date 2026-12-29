@@ -21,8 +21,9 @@ State files 按 session / 任务分片，写入走原子替换并加文件锁：
     <state_root>/precision_gate/session-<sid>.json      当前任务指针（供 Skill 调用定位分片）
 
 <state_root> = $CANNBOT_STATE_DIR
-               → $PROJECT_ROOT 或 $CLAUDE_PROJECT_DIR 下的 .claude/hooks/state
-               → 插件根下的 .claude/hooks/state（两者都未设置时）
+               → $PROJECT_ROOT 或 $CLAUDE_PROJECT_DIR 下的 .cannbot/state
+               （旧版 Claude Code 安装留下的 .claude/hooks/state 还在时沿用）
+解析不出工程根时不回落到插件目录：前置门禁拒绝并说明原因，后置记录放行并提示。
 
 Protocol: reads tool invocation JSON from stdin, outputs PreToolUse/PostToolUse response JSON to stdout.
 """
@@ -33,6 +34,7 @@ import os
 import sys
 
 from gate_state import (
+    active_precision_tasks,
     atomic_write_state,
     canonical_path,
     doc_state_path,
@@ -40,7 +42,7 @@ from gate_state import (
     locked as _locked,
     precision_state_path,
     session_pointer_path,
-    state_root,
+    try_state_root,
 )
 
 
@@ -68,6 +70,19 @@ TUNING_EDIT_BUDGET = 5
 DOC_STATE_DEFAULT = {"docs_read": [], "edits_remaining": 0}
 PRECISION_STATE_DEFAULT = {"d_class_active": False, "edits_allowed": 0}
 
+# 宿主没有注入工程根时的提示：前置门禁必须拒绝，否则状态会写进插件源码目录
+_STATE_ROOT_UNRESOLVED_REASON = (
+    "[Doc Gate] BLOCKED: 无法确定工程根，门禁状态无处记录\n"
+    "\n"
+    "宿主没有设置 PROJECT_ROOT / CLAUDE_PROJECT_DIR / CANNBOT_STATE_DIR 中的任何一个。\n"
+    "请让宿主在调用 hook 时注入工程根（Claude Code 自带 CLAUDE_PROJECT_DIR，"
+    "OpenCode 由 cannbot-gate.ts 注入），或手动 export PROJECT_ROOT=<工程根>。"
+)
+_STATE_ROOT_UNRESOLVED_CONTEXT = (
+    "[Doc Gate] 无法确定工程根（PROJECT_ROOT / CLAUDE_PROJECT_DIR / CANNBOT_STATE_DIR 均未设置），"
+    "本次调用未被记录。"
+)
+
 # Files under these path segments are considered kernel source code.
 KERNEL_SEGMENTS = ("/kernel/", "/op_kernel/", "/op_host/")
 KERNEL_EXTENSIONS = (".cpp", ".h", ".hpp", ".cc")
@@ -80,19 +95,28 @@ DOC_SEGMENTS = ("/asc-devkit/docs/", "/asc-devkit/examples/")
 # An agent must read at least ONE doc matching each category to unlock editing.
 FOUNDATIONAL_CATEGORIES = {
     "矢量编程流水线指南": {
+        # 英文文档目录是 vector_programming/，中文文档目录是 vector_programming_basic_api/
         "patterns": [
-            "/guide/operator_practice/simd_operator_impl/vector_programming/",
+            "/simd_operator_impl/vector_programming/",
+            "/simd_operator_impl/vector_programming_basic_api/",
         ],
         "desc": "CopyIn→Compute→CopyOut 正确流水线模式",
-        "example": "asc-devkit/docs/zh/guide/operator_practice/simd_operator_impl/vector_programming/basic_vector_operator.md",
+        "hint": (
+            "asc-devkit/docs/zh/guide/operator_practice/simd_operator_impl/vector_programming_basic_api/"
+            "basic_vector_operator.md（英文文档在 …/simd_operator_impl/vector_programming/ 下）"
+        ),
     },
     "UB缓冲区/TBuf-TQue管理指南": {
         "patterns": [
-            "/guide/operator_practice/simd_operator_impl/vector_programming/tbuf_usage.md",
-            "/guide/programming_guide/programming_model/ai_core_simd_programming/tpipe_tque_programming/",
+            "/simd_operator_impl/vector_programming/tbuf_usage.md",
+            "/simd_operator_impl/vector_programming_basic_api/tbuf_usage.md",
+            "/tpipe_tque_programming/",
         ],
         "desc": "UB 临时缓冲区正确分配与 TQue/TBuf 使用模式",
-        "example": "asc-devkit/docs/zh/guide/operator_practice/simd_operator_impl/vector_programming/tbuf_usage.md",
+        "hint": (
+            "同目录下的 tbuf_usage.md，或 …/programming_model/ai_core_simd_programming/"
+            "tpipe_tque_programming/ 下的文档"
+        ),
     },
     "API参考文档": {
         "patterns": [
@@ -100,16 +124,19 @@ FOUNDATIONAL_CATEGORIES = {
             "/SIMD-API/tensor_api/",
         ],
         "desc": "所用 API 的完整签名、dtype 支持矩阵、参数约束",
-        "example": "asc-devkit/docs/zh/api/SIMD-API/basic_api/memory_vector_compute/data_move/DataCopyPad_GMToUB.md",
+        "hint": (
+            "asc-devkit/docs/zh/api/SIMD-API/basic_api/memory_vector_compute/data_move/"
+            "DataCopyPad_GMToUB.md"
+        ),
     },
     "官方示例代码": {
         "patterns": [
             "/asc-devkit/examples/01_simd_cpp_api/",
         ],
         "desc": "官方 CopyIn→Compute→CopyOut 完整 kernel 实现，验证 TQue 管道的正确用法",
-        "example": (
-            "asc-devkit/examples/01_simd_cpp_api/02_features/99_acl_based/"
-            "00_acl_compilation/parallel_ops_package/add_custom/add_custom_kernel.cpp"
+        "hint": (
+            "asc-devkit/examples/01_simd_cpp_api/02_features/99_acl_based/00_acl_compilation/"
+            "parallel_ops_package/add_custom/add_custom_kernel.cpp"
         ),
     },
 }
@@ -337,6 +364,10 @@ def handle_pre(tool_name: str, tool_input: dict, session_id: str) -> None:
         _allow(event)
         return
 
+    if try_state_root() is None:
+        _deny(event, _STATE_ROOT_UNRESOLVED_REASON)
+        return
+
     doc_path = doc_state_path(session_id)
     doc_state = load_state(doc_path, DOC_STATE_DEFAULT)
     docs_read = doc_state.get("docs_read", [])
@@ -380,7 +411,7 @@ def _doc_gate_reason(coverage, total_categories, missing) -> str:
     ]
     for i, (name, cat) in enumerate(missing.items(), 1):
         lines.append(f"  [{i}] {name} — {cat['desc']}")
-        lines.append(f"      示例: {cat['example']}")
+        lines.append(f"      查找: {cat['hint']}")
         lines.append("")
     lines.append("请先完成上述文档的查阅，然后再修改 kernel 代码。")
     return "\n".join(lines)
@@ -408,6 +439,10 @@ def handle_post(tool_name: str, tool_input: dict, session_id: str) -> None:
         _allow(event)
         return
 
+    if try_state_root() is None:
+        _allow(event, context=_STATE_ROOT_UNRESOLVED_CONTEXT)
+        return
+
     path = doc_state_path(session_id)
     with _locked(path):
         state = load_state(path, DOC_STATE_DEFAULT)
@@ -425,7 +460,7 @@ def handle_post(tool_name: str, tool_input: dict, session_id: str) -> None:
     missing = get_missing_categories(docs_read)
     if coverage < len(FOUNDATIONAL_CATEGORIES):
         missing_lines = "\n".join(
-            f"  - {name}: {cat['example']}" for name, cat in missing.items()
+            f"  - {name}: {cat['hint']}" for name, cat in missing.items()
         )
         msg = (
             f"[Doc Gate] 文档已记录 ({coverage}/{len(FOUNDATIONAL_CATEGORIES)} 类已覆盖)\n"
@@ -442,18 +477,10 @@ def handle_post(tool_name: str, tool_input: dict, session_id: str) -> None:
 
 def _active_task_dirs() -> list:
     """扫描精度状态分片，返回处于 D 类锁定的任务目录。"""
-    shard_dir = os.path.join(state_root(), "precision_gate")
-    if not os.path.isdir(shard_dir):
+    root = try_state_root()
+    if root is None:
         return []
-    active = []
-    for name in sorted(os.listdir(shard_dir)):
-        if not (name.startswith("task-") and name.endswith(".json")):
-            continue
-        state = load_state(os.path.join(shard_dir, name), {})
-        task_dir = str(state.get("output_dir", "") or "")
-        if state.get("d_class_active") and task_dir:
-            active.append(task_dir)
-    return active
+    return active_precision_tasks(root)
 
 
 def _current_task_dir(session_id: str) -> str:
@@ -529,6 +556,10 @@ def handle_skill_post(tool_name: str, tool_input: dict, session_id: str) -> None
         PRECISION_TUNING_SKILL,
     ):
         _allow(event)
+        return
+
+    if try_state_root() is None:
+        _allow(event, context=_STATE_ROOT_UNRESOLVED_CONTEXT)
         return
 
     task_dir = _current_task_dir(session_id)
