@@ -66,25 +66,24 @@ Phase 6: 会话导出          (session.jsonl + session.md)
 
 **适用范围（先看 `single_launch_required`）**：
 - `single_launch_required=true`（单 launch 硬约束）：**G1–G5 全部强制**，缺一即未完成。
-- `single_launch_required=false`（按 `multi_kernel_best` 交付，launch 数不限）：**只强制 G1、G2**；
-  G3–G5 属于单 launch 交付路径，**不适用**，不得因缺它们判违规；若主动做了融合，记录 G4 仅作过程证据，不作为交付前提。
+- `single_launch_required=false`（按 `multi_kernel_best` 交付，launch 数不限）：**强制 G1、G2 及交付前契约复核**。G3、G4 和单次启动形态检查不适用。
 
 | 门 | 必跑命令 | 记录 | 启用条件 |
 |---|---|---|---|
 | G1 Phase 2 退出 | `check_launch_path.py --op-dir {工作目录} --phase precheck` | `G1 precheck pass_precheck` | **全部任务** |
 | G2 基线验证 | `verify.py`（`iter_0`，要求必测用例全过） | `G2 iter_0 14/14 sha=<前12位>` | **全部任务** |
 | G3 交付路径 | `check_launch_path.py --phase iteration --baseline dev/<基线>` | `G3 iteration pass_iteration` | 仅 `single_launch_required=true` |
-| **G3.5 多 kernel 性能门** | `check_launch_path.py --phase fusion …`（内部先校验**最新一轮基线 `iter_N`** 的 `perf_result.json` per-case 下限） | `G3.5 perf min=<case>=<x>` | 仅 `single_launch_required=true`（**进入融合的前置**） |
+| **G3.5 多 kernel 性能门** | `check_launch_path.py --phase fusion …`（内部先校验**本次指定的基线轮次 `iter_N`** 的 `perf_result.json` per-case 下限） | `G3.5 perf min=<case>=<x>` | 仅 `single_launch_required=true`（**进入融合的前置**） |
 | G4 融合 | `check_launch_path.py --phase fusion --fused-epilogue dev/fused_epilogue.py` | `G4 fusion pass_baseline_verify` | 仅 `single_launch_required=true`（**单 kernel 尝试的前置**） |
-| G5 终检 | `check_launch_path.py --phase final ...`（或 `--fallback` + attempts） | `G5 final <verdict>` | 仅 `single_launch_required=true` |
+| G5 终检 | `check_launch_path.py --phase final ...` | `G5 final <verdict>` | 全部任务复核原约束，单次启动任务另查交付形态 |
 
 ## 多 kernel 基线（通用，single_launch_required=true 时为硬门）
 
 - **`single_launch_required=true` 的强制路径**：Phase 3 必须先交付 multi-kernel 基线（>=2 个 `@triton.jit` / >=2 次 launch）并通过全部必测用例的正式精度验证；Phase 4 在该基线上做 stage-level fused epilogue；Phase 4 迭代内实现并验证 1 个 `@triton.jit` / 1 次 launch 的候选，Phase 5 归档已验收的候选。
 - **过程基线 ≠ 交付物**：prompt 里“只允许单个 Triton kernel / 不得拆分为多个 kernel 串联”约束的是**最终交付物**（`output/` 下参与 verify/benchmark 的实现）。Phase 3/4 的 multi-kernel 基线是**过程证据**，规范位置在 `{工作目录}/dev/`（如 `dev/k1_<stage>.py`、`dev/fused_epilogue.py`、`dev/baseline_note.md`）；Phase 3 运行时把同一份内容复制到 `output/iter_{n}/generated_code.py` 供 `verify.py` / `benchmark.py` 使用，**两处 sha256 必须一致**，`output/` 下那份只是被验证的副本、不计入最终交付物的 launch 数。两者不冲突，不得以 prompt 的单 kernel 约束为由跳过基线。
 - **不允许**跳过 multi-kernel 基线直接写单 kernel；直接单 kernel 视为 `delivery_path_violation`，不得进入 benchmark。`contract_conflict` 只用于 Phase 4 取证后仍无精度全过且满足 launch 契约的候选，**不得**用于豁免基线缺失或 launch 路径违规。
-- Phase 2 precheck 必须记录 `delivery_path=multi-kernel baseline -> fused epilogue -> single launch`；sketch 必须写出三阶段（三阶段的代码落点见 Phase 3 的 `dev/` 约定）。
-- 生成代码后必须按 3.2c 用 `check_launch_path.py --phase iteration` 检查 sketch 声明的基线；没有 multi-kernel 基线证据、或直接单 kernel，直接 fail。
+- Phase 2 precheck 按 Step 1 记录 `delivery_path`。单 launch 任务的 sketch 必须写出三阶段，代码落点见 Phase 3 的 `dev/` 约定。
+- 仅在 `single_launch_required=true` 时，生成代码后按 3.2c 用 `check_launch_path.py --phase iteration` 检查 sketch 声明的基线；没有 multi-kernel 基线证据、或直接单 kernel，直接 fail。
 - `single_launch_required=false` 时，按 `multi_kernel_best` 交付，launch 数不限制；不得把“再融合为单 launch”写成交付要求。
 - `single_launch_required=true` 时：融合保持中间量 dtype/舍入点与消费者顺序；逐输出对比；记录 fusion tax；精度或 launch 契约经修复仍无法满足时才回退多 kernel，记 `contract_conflict`；单 kernel 版本必须复用多 kernel 的 per-case 证据。
 
@@ -197,7 +196,8 @@ Phase 6: 会话导出          (session.jsonl + session.md)
 **一致性校验（强制）**：`precheck.json` 的 `golden_source` 必须等于 `output/.baseline_anchor.json` 的 `source_mode`。
 prompt 提供了用户标杆文件时，若用户文件未被改写而记录却是 `auto`（或反之），判 `delivery_path_violation`：
 先确认副本 sha 是否等于源 sha，再决定 `user`/`auto`，不得凭默认值填写。
-- 默认 `golden_device=npu`（Ascend 算子）；用户代码/提示词明确 CPU 时用 CPU；NPU 不可用回退 CPU 并记录原因。
+
+- 默认 `golden_device=npu`，用户明确使用 CPU 参考时选 cpu。托管验证按冻结设备运行，显式环境变量须与之相符。设备不可用时报告阻塞，禁止静默切换。
 - precheck/sketch 必须写 `golden_device`（npu/cpu）与 `golden_source`（user/auto）。
 - verifier 读 `CANNBOT_VERIFY_GOLDEN_DEVICE`；CPU/NPU 同一代码结果可能差 1-ulp，CPU golden 失败先判 golden device，再判 kernel。
 
@@ -209,13 +209,13 @@ prompt 提供了用户标杆文件时，若用户文件未被改写而记录却�
 - 高目标时性能主路径是 multi fused epilogue；full single launch 仅作为 `single_launch_required=true` 的交付目标，不作为高目标性能路径。
 - 禁止把单 kernel 约束当无限调试许可证；单 launch 与 multi 的 fusion tax 必须逐 case 记录。
 
-## 交付契约选择（prompt-driven）
+## 交付契约选择
 
-- 判定后**必须在 Phase 0 结束前写入本工程 `triton_op_generator.config.json`** 的 `single_launch_required`、`max_kernel_launches`（`golden_device` 一并写入），写后回读并打印；不得只写在 sketch 或对话里。Phase 0 未写入即禁止进入 Phase 1（见「Phase 0」的「交付契约写入」）。
+- Phase 0 在任务目录锁定原始启动约束与参考设备。项目配置可用于读取默认值，各任务不得把这些判定写回共享配置。
 
-- 先解析用户 prompt：明确要求 one launch / 单 kernel / 单次 launch ⇒ 设置 `single_launch_required=true`、`max_kernel_launches=1`，进入 single-launch 路径。
-- prompt 未要求 ⇒ `single_launch_required=false`、`max_kernel_launches=null`，走常规多 kernel 路径；不得用固定 config 强制 single。
-- config 只作默认/覆盖；`prompt 优先`**只用于决定 `single_launch_required` 的取值**，不构成跳过 Phase 3/4/5 交付路径（multi-kernel 基线 → fused epilogue → 单 launch）的理由；prompt 中的单 kernel 约束只作用于交付物，见「多 kernel 基线」的“过程基线 ≠ 交付物”；Phase 2 sketch 必须记录判定结果与依据。
+- 分布式任务以 `_dist.json` 显式声明的 `delivery` 或旧版顶层 `max_kernel_launches` 为准。若与用户明确要求冲突，先澄清再锁定。任务文件未声明时，按用户要求判定，未指定时可读取项目配置的默认值。
+- 普通新任务按完整用户要求判定。明确要求单 kernel 或单次 launch 时取 `single_launch_required=true`，否则取 `false`，不得用固定配置强制单次启动。
+- Phase 2 sketch 记录判定依据。仅当 `single_launch_required=true` 时强制执行三阶段路径。单次启动约束只作用于交付物，Phase 3 先做多 kernel 基线，Phase 4 再做 fused epilogue 和单 launch 候选。
 - `single_launch_required=true` 时 Phase 4 按 single-launch 交付；融合失败标 `contract_conflict`；verifier 强制 `max_kernel_launches=1`。`single_launch_required=false` 时 `max_kernel_launches` 不生效，不检查 launch 数。
 
 ## Phase 0: 参数确认
@@ -235,7 +235,7 @@ prompt 提供了用户标杆文件时，若用户文件未被改写而记录却�
 - GPU Triton kernel 作为**参考实现**，附加传入 Phase 2（sketch 设计）和 Phase 3（代码生成），辅助理解已有算法结构和 Triton API 用法，加速 Ascend 适配
 - 若同时提供了 `gpu_perf.csv`，在报告中额外输出 Ascend/GPU 延迟对比
 - **Phase 1 输入文件分流**：torch 标杆文件传给 `triton-task-extractor` 构建 `Model` + `get_inputs`；GPU Triton kernel 文件原样复制到 `{工作目录}/gpu_kernel_ref.py` 供 Phase 2/3 使用
-- **多 shape 泛化**：若 torch 标杆为单 case（无 `get_input_groups` / 同名 `.json`），`triton-task-extractor` 必须**自动扩展为至少 5 种 shape 的多 case 任务**，输出 `get_input_groups()` + `.json`，确保泛化验证和性能测试覆盖多种维度
+- **多 shape 泛化**：单 case 标杆仍扩展至少 5 种 shape 验证泛化。额外诊断在独立任务执行，正式任务的精度和性能均须覆盖全部冻结用例。
 
 **优先级 2：GPU Kernel 输入模式（Mode B）**
 当用户仅提供 GPU Triton kernel（无 PyTorch 标杆）且满足以下任一条件时进入：
@@ -254,11 +254,11 @@ prompt 提供了用户标杆文件时，若用户文件未被改写而记录却�
 
 任务 `.py` 同目录存在 `{op_name}_dist.json` 时，本次任务按多卡/融合任务处理（`dist_mode=true`）：
 
-- 读 `world_size`（缺省 `1`）、`delivery.mode`（缺省 `host_orchestrated`）、`test.harness`（缺省 `fused`），Phase 0 记录 `dist_mode`、`dist_world_size`、`delivery_source="task_file"`。
+- 读 `world_size`（必填正整数）、交付模式（`delivery` 内省略 `mode` 时，要求单次启动取 `fused`，否则取 `host_orchestrated`）、`test.harness`（缺省 `fused`），Phase 0 记录 `dist_mode`、`dist_world_size` 和交付契约来源。
 - `golden_device` 仍为 `npu`；拓扑（world_size / roles / capacity）**只来自 `_dist.json`**，不得写死进任务 `.py` 或生成代码。
 - NPU 预检：需要 `dist_world_size` 张可用卡；用 `fused_verify.py --self-check --cases 0`（金标与实现同源）验证 HCCL 进程组链路，失败按 B 类终止并记录错误原文。
 - `_dist.json` 不可读、`world_size` 非正整数、`delivery` 与顶层扁平旧字段（`max_kernel_launches`）冲突时，A 类终止，不进入 Phase 1。
-- 任务契约优先于项目 config：`delivery` 覆盖 `triton_op_generator.config.json`；precheck 记录生效值与来源（`task` / `config` / `prompt`）。
+- 锁定前确保工作目录根下只有本任务的 `{op_name}_dist.json`，若在其他目录则原样复制。显式声明交付契约时记录 `delivery_source="task_file"`，precheck 按 Phase 0 的实际判定记录 `delivery_contract_source`。
 
 **路径推导规则**（必须通过 bash 工具探测确认）：
 
@@ -322,27 +322,24 @@ python3 "$KB_INDEX" build --knowledge-root "$KB_REPO" > kb-index-build.log 2>&1
 - **KB 不可用**（依赖仓克隆被跳过/离线）：告警并在 report.md 标注 `kb_unavailable: true`，流程继续（骨架模式，无知识增强）。
 - 后续所有 Phase 中 `$KB_ROOT` 均指此处解析结果；卡片用 Read 工具按 `$KB_ROOT/<doc-id>` 直接读取（doc-id = 相对 knowledge 根的 .md 路径）。
 
-### 交付契约写入（强制，Phase 0 收尾）
+### 交付契约锁定（强制，Phase 0 收尾）
 
 进入 Phase 1 前必须完成以下动作，任一项未完成禁止进入 Phase 1：
 
-1. 按 prompt 判定并记下四项：`single_launch_required`（true/false）、`max_kernel_launches`（true→1、false→null）、`golden_device`（默认 `npu`，用户明确 CPU 才 cpu）、`golden_source`（**由 Phase 1 冻结模式决定**：原始标杆逐字节复制→`user`；经 extractor 重建/扩 case→`auto`；冻结前暂记 `user`，冻结后以锚文件的 `source_mode` 为准）。
-2. 用脚本**合并**写入 `triton_op_generator.config.json`（保留 `metric_mode`/`target_policy`/`target_speedup` 等既有键，禁止整文件覆盖）：
+1. 按「交付契约选择」记下四项：`single_launch_required`（true/false）、`max_kernel_launches`（true→1、false→null）、`golden_device`（分布式固定 `npu`，普通任务仅在用户明确要求时用 `cpu`）、`golden_source`（**由 Phase 1 冻结模式决定**：原始标杆逐字节复制→`user`；经 extractor 重建/扩 case→`auto`；冻结前暂记 `user`，冻结后以锚文件的 `source_mode` 为准）。
+2. 在 precheck 记录原始要求与判定依据。主控在新任务目录执行一次锁定命令，按任务保存输出并向本任务的冻结、预检和终检进程注入摘要。不要跨任务共享环境变量。 `_dist.json` 显式声明交付契约时省略 `--single-launch-required`，由脚本读取任务值。否则显式传入判定结果。
 
-```bash
-python3 - <<'PY'
-import json
-p = "triton_op_generator.config.json"
-cfg = json.load(open(p, encoding="utf-8"))
-cfg.update({"single_launch_required": True, "max_kernel_launches": 1, "golden_device": "npu"})
-json.dump(cfg, open(p, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
-print(json.dumps(cfg, ensure_ascii=False))
-PY
-```
+   ```bash
+   launch_args=(--single-launch-required "{true或false}")
+   # 仅当 _dist.json 声明 delivery 或顶层 max_kernel_launches 时，改用 launch_args=()
+   CANNBOT_LAUNCH_SHA256=$(python3 skills/triton-op-verifier/scripts/check_launch_path.py --op-dir "{工作目录}" --phase lock "${launch_args[@]}" --golden-device "{npu或cpu}") || exit 1
+   export CANNBOT_LAUNCH_SHA256
+   printf '%s\n' "$CANNBOT_LAUNCH_SHA256"
+   ```
 
-- 回读打印三键；与实际判定不一致视为 A 类，重写后再继续。
-- 在 report/precheck 记录判定依据（prompt 原文片段 → 结论映射）。
-- 任务带 `_dist.json` 时，`delivery` 以任务文件为准（`delivery_source="task_file"`）；config 中的上述三键只作为无任务覆盖时的默认值，仍写入并在 precheck 记录 `delivery_contract_source`。
+   独立 shell 或恢复会话时，由主控从执行 Agent 无法改写的原始任务记录恢复并注入摘要，也可显式传 `--launch-contract-sha256`，两者不得冲突。缺失时停止验收，禁止从现场文件重新计算替代。
+
+3. 同一任务禁止放宽单次启动要求。性能未达标、融合失败、续跑时用户未重述要求都不构成授权。只有用户明确改变要求，才记录新指令与原任务标识，在**新任务目录**重新冻结并验收，保留旧目录及其结论。不得删除或改写 `.launch_contract.json` 和基线锚点。
 
 ---
 
@@ -350,39 +347,33 @@ PY
 
 ### 基线冻结（强制，所有模式通用）
 
-**调用时机**：任务与用例构造完成，`validate_task.py` 已遍历全部用例通过后冻结；适配器还须先完成与原始 oracle 的独立对拍。所有模式在进入 Phase 2 前调用：
+任务构造完成且 `validate_task.py` 遍历全部正式用例通过后冻结。若 `triton-task-extractor` Step 4.5 已成功，直接复用该锚点。否则主控在进入 Phase 2 前调用一次，继承本任务的 `CANNBOT_LAUNCH_SHA256`。
 
 ```bash
 python3 skills/triton-op-verifier/scripts/freeze_baseline.py \
     --op_name {op_name} \
     --work_dir {工作目录} \
-    --mode {auto|user|oracle-adapter} \
-    [--source_path <用户源 .py 绝对路径>] \
-    [--dependency <codec 绝对路径>] \
-    [--dependency <case JSON 或 oracle 数据绝对路径>]
+    --mode {auto|user} [--source_path <用户源 .py 绝对路径>]
 ```
 
-`user` 与 `oracle-adapter` 都必须传 `--source_path`；每个实际读取依赖分别重复传一次 `--dependency`（不限上述两项）。
+冻结脚本自动绑定工作目录中的 `{op_name}.py` 和同名 `{op_name}.json`（如有）。user 模式同时核对源文件旁的同名 JSON 与工作副本，文件有无及内容均须一致。
 
 `--mode` 取值：
 - `user`：用户提供 benchmark（模式 A 标杆文件、模式 A 优先级 1 的 torch 标杆）—— **必传 `--source_path`**，freeze 会校验工作目录副本 sha256 == 源 sha256，不等则 exit 5
 - `auto`：Agent 自动生成 benchmark（模式 B 兜底，从 `.pt` 翻译或手写 PyTorch 参考）—— 不传 `--source_path`
-- `oracle-adapter`：用户给出函数式 NumPy 等数学 oracle，或现有文件需要独立包装才能接入 Model；原文件只读，生成另一份适配任务，必传原始 `--source_path`，允许任务与原文件字节不同。通过重复 `--dependency <绝对路径>` 冻结 codec、输入规格、oracle 数据及其他实际读取依赖；记录适配前后语义与独立对拍证据。不能把缺少 Model 接口判为原始数学标杆有 bug。
+- 仅支持以上两种模式。需要函数式 oracle 适配或其他外部依赖时，按下文说明处理，不得以 auto 绕过源文件校验。
 
 **强制约束**：
 
 1. **冻结后禁止修改** `{工作目录}/{op_name}.py`。后续 Phase 2/3/4 任何对该文件的 Edit/Write 会被 verify.py / benchmark.py 启动时的基线闸门检测到（exit 4）。
 2. **源 benchmark 路径只读**：`npu_benchmark/`、`ascendc-kernelgen-data*/` 等用户数据目录由 PreToolUse hook 强制拦截 Edit/Write（已通过 `bash init.sh project claude` 注册）。
-3. **user 模式的完整任务副本必须字节级等于源**：freeze 会校验 `{工作目录}/{op_name}.py` 的 sha256 == `--source_path` 指向的源文件 sha256。**Agent 不得在 Phase 1 内重写用户 Model 类、改 forward 签名、补确定性常数权重等**——这些都会让 freeze 失败（exit 5）。模式 A 的完整用户 Model 确有原始逻辑错误（如已提供的 `__init__` 参数与 `get_init_inputs()` 不匹配）时，在 report.md 标注 `baseline_buggy: true` 后失败退出，**不要修复源 benchmark 或用 adapter 绕过真实 bug**。函数式 NumPy oracle 或缺少 Model/输入协议接口属于独立 `oracle-adapter` 接入场景，不是此类原始逻辑错误；按下节包装、保持原文件只读并对拍，不得据此标记 `baseline_buggy`。
-4. **freeze 不可重入**：锚文件 `{工作目录}/output/.baseline_anchor.json` 一旦写入，重跑 freeze 会 exit 1 拒绝覆盖。若需重 freeze，需人工删除锚文件并审计原因。
-5. **下游依赖**：verify.py / benchmark.py 启动时会校验 `{工作目录}/{op_name}.py` 的 sha256 等于锚文件记录值；`user` 与 `oracle-adapter` 都校验只读源文件哈希，并核验已声明的各项依赖和实际执行参考副本——
-   - 锚文件缺失 → exit 3（Phase 1 未执行 freeze）
-   - sha256 不匹配 → exit 4（基线被篡改）
-   - 两者都属于 C 类终止，**不退回 Phase 3 重试**。
+3. **user 模式的完整任务副本必须字节级等于源**：freeze 会校验 `{工作目录}/{op_name}.py` 的 sha256 == `--source_path` 指向的源文件 sha256。**Agent 不得在 Phase 1 内重写用户 Model 类、改 forward 签名、补确定性常数权重等**——这些都会让 freeze 失败（exit 5）。模式 A 的完整用户 Model 确有原始逻辑错误（如已提供的 `__init__` 参数与 `get_init_inputs()` 不匹配）时，在 report.md 标注 `baseline_buggy: true` 后失败退出，**不要修复源 benchmark 或用 adapter 绕过真实 bug**。函数式 NumPy oracle 或缺少 Model/输入协议接口时按下节说明处理，保持原文件只读，不得据此标记 `baseline_buggy`。
+4. **freeze 不可重入**：锚文件 `{工作目录}/output/.baseline_anchor.json` 一旦写入，重跑 freeze 会 exit 1 拒绝覆盖。需求变更后保留旧锚文件，在新任务目录执行 Phase 0。
+5. **冻结后的检查**。verify.py 和 benchmark.py 核对工作目录与 user 源文件，并在执行前后检查实际参考副本和同名 JSON。锚点缺失或冻结内容变化时停止审计。如果只有验证目录的副本不符，按错误处理表恢复副本。旧锚点未冻结的多用例 JSON 不能视为已验证，须保留旧目录，使用原始输入另建任务。
 
 ### 模式 A：标准算子任务
 
-调用 `triton-task-extractor` skill，先按 `source_kind` 区分完整用户任务（user 原字节复制）、函数式 oracle/缺接口（oracle-adapter 独立包装）与自主构造（auto）；再独立判断 single/multi case。若为优先级 1 场景，需传入 `expand_shapes=true` 激活单 case → 多 case 自动扩展，但不得裁剪用户必测 cases。case 判定依据源 `.py` 是否含 `get_input_groups` / 同目录是否存在同名 `.json`，再走对应分支：
+调用 `triton-task-extractor` skill，先按 `source_kind` 区分完整用户任务（user 原字节复制）、函数式 oracle/缺接口（独立适配）与自主构造（auto）；再独立判断 single/multi case。优先级 1 场景的 `expand_shapes=true` 按上述多 shape 泛化规则使用。所有用户必测 cases 都要运行精度验证；有明确性能集合时，诊断任务的验证结果单独保存，正式 benchmark 使用原冻结任务的全量精度报告。case 判定依据源 `.py` 是否含 `get_input_groups` / 同目录是否存在同名 `.json`，再走对应分支：
 
 #### A.1 单 case 子模式
 
@@ -393,10 +384,11 @@ python3 skills/triton-op-verifier/scripts/freeze_baseline.py \
 #### A.2 多 case 子模式
 
 - 源 `.py` 含 `get_input_groups()`，**同目录**配套 `{op_name}.json`（JSONL，每行一个 case 输入规格）
-- 完整 user 任务由 skill **原样透传两个文件**到工作目录；oracle-adapter 独立任务保留全部必测 groups，并将原始输入规格列为只读依赖：
+- 完整 user 任务由 skill **原样透传两个文件**到工作目录。
   - user：`{工作目录}/{op_name}.py`（源 `.py` 字节级副本，禁止改写）
   - user：`{工作目录}/{op_name}.json`（源 JSON 字节级副本，必须与 `.py` 同名同目录）
 - **严禁**将多 case 源裁剪为单 case 任务文件（会丢失 N-1 个 shape 的评测结果）
+- 正式验收对全部原始编号逐项检查。部分用例的探索结果只能单独报告，不能据此宣布正式任务达标。
 
 **通用要求**：
 
@@ -408,9 +400,9 @@ python3 skills/triton-op-verifier/scripts/freeze_baseline.py \
 
 用户指定的必测 shape/参数必须逐项保留；额外的小尺寸、尾块用例可用于精度诊断，不能替换或混入用户要求的性能用例集合。
 
-对于函数式 oracle，保留原始文件与依赖，生成独立 Model 适配器并采用 `oracle-adapter` 冻结。大尺寸 oracle 可流式计算并缓存经过独立验证的结果；缓存返回必须逐项核验输入 dtype、shape、全部有效载荷和标量属性，绑定来源、适配器、数据哈希，拒绝未知输入，禁止仅按 shape 返回答案。
+保留原始函数式 oracle、输入和依赖，独立验证适配器与原始参考的语义。当前冻结脚本仅支持完整 Model 任务与可选的同名 JSON。若仍需适配器或任意外部依赖，明确报告正式验收阻塞，不得改写用户源文件或省略依赖后宣布通过。
 
-`Model` 始终表示数学精度 oracle。用户另指定性能对手时，在同一冻结任务中定义 `PERFORMANCE_BASELINE_CLASS = "BenchmarkModel"`，由该类调用真实对手；benchmark 显式传 `--framework-class BenchmarkModel`。需要预备性能对手的输入时使用 `prepare_benchmark_inputs(inputs)`，仅允许对手已声明的调用范围之外的预备工作放在计时外；结果中注明输入、dtype、设备和计时边界。DUT 的完整 forward 必须全部计时，禁止把静态缩放所需全局归约、稀疏表构造等主计算移到计时外。不得计时缓存 oracle 或 NumPy 数学实现来代表用户指定的 torch_npu 基线。
+`Model` 始终表示数学精度 oracle。用户另指定性能对手时，必须单独测量真实对手并说明比较口径。当前脚本不支持通过命令参数切换参考类。仅允许对手已声明的调用范围之外的预备工作放在计时外；结果中注明输入、dtype、设备和计时边界。DUT 的完整 forward 必须全部计时，禁止把静态缩放所需全局归约、稀疏表构造等主计算移到计时外。不得计时缓存 oracle 或 NumPy 数学实现来代表用户指定的 torch_npu 基线。
 
 若固定绝对容差不足以辨别低幅值结果，Phase 1 在冻结任务中补充 `PRECISION_CONTRACT` 的 `relative_l2_max` / `cosine_min`（依据原始 oracle 指标），与默认精度标准同时满足。用全零/明显缩放错误输出做负向测试，确认真实判定路径能够拦截；不能只检查 fallback 或放宽生态阈值。
 
@@ -491,8 +483,8 @@ python3 skills/triton-op-verifier/scripts/freeze_baseline.py \
    `$KB_ROOT/ops/triton/guides/constraints/{category}_constraints.md`
    （类别名换算：`-` 换 `_` 加 `_constraints.md` 后缀；例外：`activation` → `elementwise_constraints.md`，`attention-paged` → `paged_attention_constraints.md`）。
    **无论卡是否存在**，都必须产出 `{工作目录}/precheck.json`，记录 `category`、`constraint_card`（KB 相对路径）、`card_exists`、`layer1_constraints_loaded`（卡存在时逐条原文摘录 Layer 1 约束，不得为空）、`loaded_via`（只允许 `kb_explicit_path`、`kb_explicit_path+search` 或 `kb_explicit_path+search+preflight`，**禁止自动发现、禁止凭记忆**），以及 `delivery_contract` 对象中的五个字段：`single_launch_required`、`max_kernel_launches`、`delivery_path`、`golden_device`、`golden_source`，并记录 `delivery_contract_source`（`task` / `config` / `prompt`）与生效值。
-   **取值顺序**：`_dist.json` 的 `delivery`（`dist_mode=true` 时）→ `triton_op_generator.config.json` → Phase 0 判定。任务契约优先于项目 config，`source=task` 时允许二者不一致，以任务值为准。
-   **`delivery_path` 合法值**：`host_orchestrated`（`delivery.mode=host_orchestrated`，host 编排通信与计算）、`fused_single_kernel`（`delivery.mode=fused` 且 `single_launch_required=true`、`max_kernel_launches=1`）、`multi-kernel baseline -> fused epilogue -> single launch`（单卡单 launch 任务或 `delivery.mode=multi_kernel` 的三段式过程路径）。`single_launch_required=true` 时 `max_kernel_launches` 固定 `1`；`delivery.mode=multi_kernel` 时 `max_kernel_launches` 写 `null`（不约束）。
+   启动要求和参考设备须与 Phase 0 的冻结值一致，参考来源须与 Phase 1 的锚点一致。`max_kernel_launches` 在要求单次启动时为 `1`，否则为 `null`。不得用当前共享配置覆盖已锁定的任务。
+   `delivery_path` 按任务文件解析出的模式填写（旧版顶层 `max_kernel_launches` 为 `1` 时按 `fused`，大于 `1` 时按 `multi_kernel`）。`host_orchestrated` 对应 `host_orchestrated`，`fused` 对应 `fused_single_kernel`，`multi_kernel` 对应 `multi-kernel baseline -> fused epilogue -> single launch`。无显式任务契约时，单次启动用上述三阶段路径，普通多 kernel 用 `multi_kernel_best`。
 2. 若该卡存在，`precheck.json` 中记录的 Layer 1 约束视为本次草图设计的**硬性边界**；若不存在，标记 `new_category` 并在 Phase 7 归档时新建该约束卡。
 3. **检索补充**：KB 索引就绪时执行
    `python3 "$KB_QUERY" search --knowledge-root "$KB_REPO" --query "{op_name} {category} 设计约束 已知坑" --platform <arch> --technology triton -k 8 --text`，
@@ -500,7 +492,7 @@ python3 skills/triton-op-verifier/scripts/freeze_baseline.py \
    检索必须带 `--platform <arch>` 与 `--technology triton`：不带域名过滤会被 ascendc / catlass-dsl 卡挤占；命中不足时改用 `--include-unlocated --status all`（该选项不能与 `--platform` 同用，且必须带 `--status draft|all`）。若 Phase 0 复查后检索仍不可用，记 `kb_search_unavailable` 及实际错误，并显式读卡。
 4. **KB 不可用时**（Phase 0 判定 `kb_unavailable`）：`precheck.json` 记 `loaded_via: "unavailable"`、`card_exists: false`、`layer1_constraints_loaded: []`，流程继续但不享有 Layer 1 保护。
 
-**门禁**：`precheck.json` 未产出、`loaded_via` 非上述合法值、或缺少上述五个交付契约字段（`single_launch_required` / `max_kernel_launches` / `delivery_path` / `golden_device` / `golden_source`）中任一项时，**禁止进入 Step 2**。`single_launch_required=true` 时，另执行 `check_launch_path.py --op-dir {工作目录} --phase precheck` 校验字段类型及嵌套字段与旧顶层字段的一致性。
+**门禁**：`precheck.json` 未产出、`loaded_via` 非上述合法值、或缺少上述五个交付契约字段（`single_launch_required` / `max_kernel_launches` / `delivery_path` / `golden_device` / `golden_source`）中任一项时，**禁止进入 Step 2**。字段类型及嵌套声明一致性由 Phase 2 退出时的 G1 统一校验。
 
 #### Step 1.5：生成形态分流（dist 任务，强制）
 
@@ -584,12 +576,12 @@ while iteration < max_iterations:
 2. **立刻**把同一份内容复制到 `output/iter_0/generated_code.py`（两处 sha256 必须一致）；
 3. **立刻**跑 `verify.py`（`iter_0`）：**必测用例未全过前，禁止任何 benchmark、禁止 `.scratch/` 性能脚本**；
    若 `single_launch_required=true` 并计划融合，**同时禁止在此之前写 `dev/fused_epilogue.py`**；
-4. 验证通过后记 `G2 iter_0 <通过数>/<总数> sha=<前12位>`，再跑 `check_launch_path.py --phase iteration` 记 `G3`。
+4. 验证通过后记 `G2 iter_0 <通过数>/<总数> sha=<前12位>`。仅在 `single_launch_required=true` 时继续运行 `check_launch_path.py --phase iteration` 并记 `G3`；普通多 kernel 任务跳过 G3。
 
 **只写基线不验证就去做融合或调优 = 顺序违规**：即使最终 14 例全过，也按 `delivery_path_violation` 记录（无法区分基线错误与融合错误）。
 
 **G3.5 多 kernel 性能门（强制）**：`single_launch_required=true` 时，**在写 `dev/fused_epilogue.py` 或进入融合阶段之前**，
-多 kernel 基线必须先在 `output/iter_0/perf_result.json` 上过 per-case 下限（`min(case) ≥ --perf-floor`，默认 1.0）。
+多 kernel 基线必须先在同轮的 `output/iter_{phase3_last_iter}/perf_result.json` 上过 per-case 下限（`min(case) ≥ --perf-floor`，默认 1.0）。
 未过下限时，**继续优化多 kernel 版**（tile/面板/并行度/访存），不得进入融合；`check_launch_path.py --phase fusion`
 会直接以 `delivery_path_violation` 拒绝，并指出最差 case 与数值。
 
@@ -691,20 +683,20 @@ python3 skills/triton-op-verifier/scripts/check_launch_path.py --op-dir {工作�
 
 **调用 Skill**：`triton-op-verifier` (`verify.py`)
 
-**分布式 / 融合任务（`dist_mode=true`）**：verify 改调 `fused_verify.py`（评测方法照 mr408：逐 rank 造数、逐 rank 比对、跨 rank 聚合；阈值仍由 `accuracy.py` 单一来源提供）。命令形态：
+**分布式 / 融合任务（`dist_mode=true`）**：先将原始 `{op_name}_dist.json` 复制到本轮 `verify/`，验证改调 `fused_verify.py`（评测方法照 mr408：逐 rank 造数、逐 rank 比对、跨 rank 聚合；阈值仍由 `accuracy.py` 单一来源提供）。命令形态：
 
 ```bash
 torchrun --nproc_per_node {dist_world_size} \
   skills/triton-op-verifier/scripts/fused_verify.py \
-  --op_name {op_name} --verify_dir {工作目录}/output/iter_{iteration}/verify \
-  --impl-name triton_ascend_impl --output verify_result.json
+  --op_name "{op_name}" --verify_dir "{工作目录}/output/iter_{iteration}/verify" \
+  --impl-name triton_ascend_impl
 ```
 
 `dist_world_size=1` 时可直接用 `python3` 执行（脚本内部以单 rank 组跑通同一条链路）。产物与判定口径不变：读 `verify_result.json` 的 `passed_cases == total_cases > 0`。任务只能通过 `_dist.json.test.accuracy.outputs[].role` 声明输出类别，**不得声明容差**。
 
 **产物目录**：`{工作目录}/output/iter_{iteration}/verify/`
 
-- `{op_name}_torch.py`（来自任务文件）
+- `{op_name}_torch.py`（原样复制冻结的 `{op_name}.py`）。若有同名输入规格，同时将 `{op_name}.json` 按原名原样复制到本轮 verify 目录。不得混入独立诊断用例。
 - `{op_name}_triton_ascend_impl.py`（来自生成代码）
 - `verify_result.json`
 
@@ -718,7 +710,7 @@ torchrun --nproc_per_node {dist_world_size} \
 
 **判定来源（强制）**：
 
-- 当前会话必须打开 `verify_result.json`，读取数值字段 `passed_cases` 和 `total_cases` 做相等比较。
+- 先检查本次命令。exit 3/4 优先按文末错误处理表处理，禁止读取残留结果。正常完成验证后打开本轮 `verify_result.json`，比较 `passed_cases` 和 `total_cases`。
 - **禁止**仅依赖 console 输出文字、退出码或日志片段推断。多 shape 场景下"大部分通过"不等于通过。
 
 **分支**：
@@ -727,7 +719,7 @@ torchrun --nproc_per_node {dist_world_size} \
   - 复制 `iter_{iteration}/generated_code.py` → `{工作目录}/output/generated_code.py`
   - 记录 `phase3_last_iter = iteration`（供 Phase 4 复用基线结果）
   - → 跳到 **3.5 性能测试**
-- **验证失败** (`passed_cases < total_cases` 或 `total_cases == 0` 或 `exit != 0`):
+- **验证失败**（排除上述基线与配置错误后，`passed_cases < total_cases` 或 `total_cases == 0` 或 `exit != 0`）：
   - 删除 `{工作目录}/output/generated_code.py`（如存在）
   - 从 `verify_result.json` 读取 **全部 failures**，汇总为 `verifier_error`
   - → 跳到 **3.4 Conductor**（Conductor 收到所有失败 shape 的错误清单，不只是第一个）
@@ -767,27 +759,18 @@ torchrun --nproc_per_node {dist_world_size} \
 
 ### 3.5 性能测试（基线）
 
+基线及优化轮均对全部冻结用例计时，不得筛掉慢例或失败用例。
+
 **产物断言（强制）**：本步骤必须产出 `output/iter_{iteration}/perf_result.json`，且其记录的实现 sha256 与同轮
 `generated_code.py` 一致；缺失或不一致时禁止进入 Phase 4。
 
-**前置断言（强制）**：
+**计时前**重新读取本轮 `verify_result.json`，确认 `passed_cases == total_cases > 0`。不满足时不得计时。报告异常或 `benchmark.py` exit 2 按文末「计时失败恢复」处理，禁止用 `--verify_not_required` 绕过。
 
-- 进入本步骤前重新读取 `verify_result.json`，再次确认 `passed_cases == total_cases > 0`。
-- 任何不符立即返回 **3.4**，不得调用 `benchmark.py`，也不得以 `--verify_not_required` 绕过。
+**调用 Skill**：`triton-op-verifier`（`benchmark.py`）。默认显式传入 `--no-lock-frequency`，并指定 `--output "{工作目录}/output/iter_{iteration}/perf_result.json"`。
 
-**L1 兜底**：
+**分布式 / 融合任务（`dist_mode=true`）**：按 3.3 的 `torchrun`、`--op_name`、`--verify_dir` 和 `--impl-name` 改调 `fused_bench.py`，显式指定 `--output "{工作目录}/output/iter_{iteration}/perf_result.json"`，不传 `--no-lock-frequency`。按 mr408 协议，forward 用 `npu_event`、backward 用 `host_wall`，warmup / iterations / reduction 取 `_dist.json.test.perf`，缺省 `5` / `50` / `rank_max`。加速比为同协议基线中位数 / 候选中位数，取报告 `thresholds.target_speedup`（默认 `1.0`），不套用生成器的 5× 目标。
 
-- `benchmark.py` 默认开启 verify 闸门。若当前会话误判越过前置断言，`benchmark.py` 会以 **exit 2** 拒绝运行（stderr 打印 verify_json 路径 + passed/total + failures 摘要）。
-- **处理方式**：
-  - 视为等价于 3.3 verify 失败
-  - 重新读 `iter_{iteration}/verify/verify_result.json` 取 failures 汇总成 `verifier_error`
-  - 在 `iter_{iteration}/log.md` 标注 "L1 兜底触发：当前会话越过 3.3 闸门"
-  - 删除 `{工作目录}/output/generated_code.py`（如存在）
-  - → 跳到 **3.4 Conductor**
-
-**调用 Skill**：`triton-op-verifier` (`benchmark.py`)
-
-**分布式 / 融合任务（`dist_mode=true`）**：benchmark 改调 `fused_bench.py`（协议照 mr408：forward 用 `npu_event`、backward 用 `host_wall`；warmup / iterations / reduction 取 `_dist.json.test.perf`，缺省 `5` / `50` / `rank_max`）。同一 `torchrun --nproc_per_node {dist_world_size}` 启动；加速比口径为**同协议基线中位数 / 候选中位数**，默认阈值 `1.0`（`threshold_source=default:mr408-relative`），不套用生成器的 5× 目标。launch 契约取 `test.launch`，运行时 launch 数按实现模块声明的 `DIST_KERNEL_NAMES` 统计并与 `test.launch.max_kernel_launches` 比对，不一致 exit 2（按 `contract_conflict` 处理）。
+准备进入融合的多 kernel 基线传 `--stage multi_kernel`。需要校验运行时启动次数时，按 `test.launch` 和 `DIST_KERNEL_NAMES` 用 `--check-launch-count` 单独采集。`fused_bench.py` 即使写出全量计时也可能以 exit 2 报告 `contract_conflict`，须处理融合入口下限或启动次数冲突，禁止用该报告判定达标。
 
 **GPU Kernel 模式**：
 
@@ -800,7 +783,7 @@ torchrun --nproc_per_node {dist_world_size} \
 
 **多 shape 全量执行 + 几何平均聚合**：
 
-- `benchmark.py` 为每个 shape 独立 `try/except`，全部跑完后写 JSON；exit 恒为 0（除非脚本崩溃）。
+- `benchmark.py` 为每个 shape 独立执行 `try/except`，全部跑完写入 JSON 后返回 0。命令失败不得复制或使用旧文件。
 - 顶层汇总字段：
   - `total_cases` / `passed_cases` / `failed_cases`
   - `nan_indices` / `inf_indices` / `zero_indices` / `negative_indices` / `none_indices`：异常 `s_i` 的 case_idx 列表（异常 shape 仍计入 `passed_cases`，但不进入几何平均）
@@ -930,7 +913,8 @@ simulator_attempted = false                         # triton-simulator-optimizer
 在执行 4.1 之前，必须打开 `{工作目录}/output/iter_{phase3_last_iter}/verify/verify_result.json`
 读取数值字段，确认 `passed_cases == total_cases > 0`。
 
-- 断言通过 → 保留 3.2c 的全部 `--baseline` 参数，执行 `check_launch_path.py --op-dir {工作目录} --phase fusion --baseline dev/multi_kernel_baseline.py --fused-epilogue dev/fused_epilogue.py --baseline-verify output/iter_{phase3_last_iter}/verify/verify_result.json`，核对完整精度结果与所测基线源码哈希（`single_launch_required=true` 时强制）：PASS 才进入 4.1；FAIL 记 `delivery_path_violation`，C 类终止，不得调用 benchmark。
+- 普通多 kernel 任务通过精度断言后，跳过单 launch 的融合门禁，继续后续优化。
+- 仅当 `single_launch_required=true` 且精度断言通过时，保留 3.2c 的全部 `--baseline` 参数。首次融合前执行 `check_launch_path.py --op-dir {工作目录} --phase fusion --baseline dev/multi_kernel_baseline.py --baseline-verify output/iter_{phase3_last_iter}/verify/verify_result.json`。性能低于下限时按 G3.5 继续优化多 kernel 基线。融合文件已生成后再加 `--fused-epilogue dev/fused_epilogue.py` 复核，按 G4 留存证据。缺失基线证据、哈希不符等契约错误按 `delivery_path_violation` 处理，C 类终止。
 - 断言失败 → **C 类终止整个任务**。此时意味着 Phase 3 的闸门被违反但流程仍走到了
   Phase 4，这是流程级 bug，禁止继续优化也禁止退回 Phase 3（退回只会再次误判）。
   写 summary.json：
@@ -1041,13 +1025,13 @@ while opt_iteration < max_opt_iterations:
 
 **调用 Skill**：`triton-op-verifier` (`verify.py`)
 
-**分布式 / 融合任务（`dist_mode=true`）**：与 3.3 相同，改调 `fused_verify.py`（多 rank）；基线侧仍复制 Phase 3 的 `verify_result.json`，不重跑。
+**分布式 / 融合任务（`dist_mode=true`）**：与 3.3 相同，将原始 `{op_name}_dist.json` 复制到本轮 `verify/`。优化侧用 `torchrun` 启动 `fused_verify.py`，沿用下方优化侧命令的算子名、验证目录、实现名和 `--output` 路径。基线侧仍复制 Phase 3 的 `verify_result.json`，不重跑。
 
 **产物目录**：`{工作目录}/output/{current_iter_dir}/verify/`
 
 > `current_iter_dir` 由 4.1 决定：普通轮 / simulator 轮为 `opt_iter_{opt_iteration}`，IR 轮为 `opt_iter_{opt_iteration}_ir_{ir_iteration}`。下文 4.2/4.3/4.4/4.5 中所有 `opt_iter_{opt_iteration}` 路径均以 `{current_iter_dir}` 为准。
 
-- `{op_name}_torch.py`（PyTorch 参考）
+- `{op_name}_torch.py` 和可选的 `{op_name}.json`（与 3.3 相同，按冻结任务逐字节复制）。
 - `{op_name}_triton_baseline.py`（Phase 3 基线，保留以便复盘）
 - `{op_name}_triton_optimized.py`（优化后）
 
@@ -1059,18 +1043,23 @@ while opt_iteration < max_opt_iterations:
      {工作目录}/output/{current_iter_dir}/verify/verify_result_baseline.json
   ```
 
-````
-
 - ⚠️ 基线代码等于 Phase 3 产出的 `generated_code.py`，Phase 3.3 已严格校验 `passed == total`。
   `verify_result_baseline.json` 原样复制即可。
 
 **优化侧**：
 
-- 运行 `verify.py --triton_impl_name triton_optimized`
-- 产物：`verify_result_optimized.json`
+- 在任务项目目录执行，显式写入本轮精度报告。
+
+```bash
+python3 skills/triton-op-verifier/scripts/verify.py \
+    --op_name "{op_name}" --verify_dir "{工作目录}/output/{current_iter_dir}/verify" \
+    --triton_impl_name triton_optimized \
+    --output "{工作目录}/output/{current_iter_dir}/verify/verify_result_optimized.json"
+```
 
 **判定**：
 
+- 先检查本次 verify 退出码，exit 3/4 优先按文末错误处理表处理。缺少本轮有效报告时先恢复验证，不读取旧结果。
 - **optimized 全过**（`passed_cases == total_cases > 0`）→ 进入 **4.3 性能测试**
 - **optimized 未全过** → 跳到 **4.5（A 类）**，读取 `verify_result_optimized.json` 的 `failures` 供优化器分析
 
@@ -1080,22 +1069,12 @@ while opt_iteration < max_opt_iterations:
 
 **前置断言（强制）**：
 
-- 进入本步骤前重新读取 `verify_result_optimized.json`，确认 `passed_cases == total_cases > 0`。
-- 任何不符立即跳到 **4.5（A 类）**，不得调用 `benchmark.py`，也不得以 `--verify_not_required` 绕过。
-- baseline 侧无需校验：`verify_result_baseline.json` 来自 Phase 3，已在 4.0 断言中确保全过。
-
-**L1 兜底**：
-
-- `benchmark.py` 默认开启 verify 闸门。若当前会话误判越过断言，`benchmark.py` 会以 **exit 2** 拒绝。
-- **处理方式**：
-  - 视为等价于 4.2 optimized verify 失败
-  - 重新读 `verify_result_optimized.json` 取 `failures` 汇总成错误信息
-  - 在 `{current_iter_dir}/log.md` 标注 "L1 兜底触发：当前会话越过 4.3 断言"
-  - → 跳到 **4.5（A 类）**
+- 计时前重读本轮 `verify_result_optimized.json`，确认 `passed_cases == total_cases > 0`。不满足时不得计时。报告异常或 `benchmark.py` exit 2 按文末「计时失败恢复」处理，禁止用 `--verify_not_required` 绕过。
+- baseline 侧复用 Phase 3 已验证的基线。
 
 **调用 Skill**：`triton-op-verifier` (`benchmark.py`)，仅测试优化侧
 
-**分布式 / 融合任务（`dist_mode=true`）**：改调 `fused_bench.py`（多 rank）；加速比仍按同协议基线中位数 / 候选中位数，阈值来源 `default:mr408-relative`（默认 `1.0`，多 kernel 融合入口下限 `0.95`）。基线侧复制 Phase 3 的 `perf_result.json`，不重跑。
+**分布式 / 融合任务（`dist_mode=true`）**：按 3.5 用 `torchrun` 启动 `fused_bench.py`，沿用下方优化侧命令的算子名、验证目录、实现名和 `--output` 路径，不传 `--no-lock-frequency`。沿用同协议中位数之比和分布式阈值（默认 `1.0`，多 kernel 融合入口下限 `0.95`）。基线侧复制 Phase 3 的 `perf_result.json`，不重跑。
 
 **基线侧**：
 
@@ -1105,18 +1084,26 @@ while opt_iteration < max_opt_iterations:
      {工作目录}/output/{current_iter_dir}/baseline_perf_result.json
   ```
 - ⚠️ 基线代码与 Phase 3 `generated_code.py` 完全一致，已在 Phase 3.5 完成 benchmark。
-  `perf_result.json` 原样复制即可；下游判定仅依赖 `speedup_vs_torch`。
+  原样复制 `perf_result.json`，保留实现与依赖哈希。
 
   **GPU Kernel 模式**：优化侧 benchmark 仍需附加 `--skip_framework --framework_latency_ms <gpu_reference_ms>`，其中 `gpu_reference_ms` 从 `vllm_gpu_perf.csv` 读取并转换为毫秒。非 GPU 模式保持原样。基线侧因为是复制 Phase 3 结果，天然继承 Phase 3 时的参数配置，无需额外处理。
 
 **优化侧**：
 
-- 运行 `benchmark.py --triton_impl_name triton_optimized [--skip_framework ...]`
-- 产物：`optimized_perf_result.json`
+- 将结果写入本轮目录。GPU Kernel 模式按上文追加参考延迟参数。
+
+```bash
+python3 skills/triton-op-verifier/scripts/benchmark.py \
+    --op_name "{op_name}" --verify_dir "{工作目录}/output/{current_iter_dir}/verify" \
+    --triton_impl_name triton_optimized \
+    --no-lock-frequency --output "{工作目录}/output/{current_iter_dir}/optimized_perf_result.json"
+```
 
 **目标策略与加速比判定**：
 
-Phase 3 基线及每轮 Phase 4 性能结果都调用本插件 `workflows/evaluate_performance.py --perf-result <JSON> --target-speedup <项目目标> --target-policy <项目策略>`。缺失、失败、非有限或非正数的必测用例不能被几何平均丢弃后宣布达标。
+Phase 3 基线及每轮 Phase 4 都调用 `workflows/evaluate_performance.py --perf-result <JSON> --verify-result <同一任务的 Phase 3 全量 verify_result.json> --target-speedup <项目目标> --target-policy <项目策略>`。分布式任务的目标取 `thresholds.target_speedup`。全量范围以 Phase 3 为准，逐一检查原始编号，允许乱序。禁止用诊断报告代替正式结果。
+
+在本轮原目录评估 `optimized_perf_result.json`，脚本自动读取同轮 `verify/verify_result_optimized.json`，核对任务、冻结输入摘要、全量通过情况、入口哈希及报告提供的本地依赖清单。基线及其副本与 Phase 3 配对。不同轮次可用不同实现。恢复时先核对所选轮次与当前代码，评估失败先找回匹配报告，缺少有效证据时只补相应验证或计时，禁止手填或直接选优。
 
 以下控制流中的 `baseline_speedup`、`optimized_speedup`、`best_speedup` 统一使用该脚本的 `decision_metric`；`geometric_mean` 时为几何平均，`each_required_case` 时为最小用例加速比。原始 benchmark 的 `speedup_vs_torch` 仍保持几何平均用于展示；summary 同时记录 `target_policy`、`minimum_case_speedup` 与全部逐例结果。所有 target_reached、选优和终止判断采用同一策略，禁止在其他阶段退回只读几何平均。
 
@@ -1141,9 +1128,7 @@ Phase 3 基线及每轮 Phase 4 性能结果都调用本插件 `workflows/evalua
     mfu 模式:     optimized_mfu（mfu_decompose.json 的 mfu_achievable_pct）/ best_mfu / baseline_mfu / target_mfu
   本节所有 `optimized_speedup > baseline_speedup` 判断在 mfu 模式下即 `optimized_mfu > baseline_mfu`。
   **前置检查**：
-  - 若 `{current_iter_dir}/optimized_perf_result.json` 不存在或读取失败
-    （通常意味着 4.3 被 L1 拒绝、benchmark 未实际产出 JSON），跳过本步骤直接
-    进入 4.5（A 类分析），不得写入任何 speedup 数值。
+  - 本次计时或评估失败、报告缺失或不可读时，不得更新成绩或选优。按「计时失败恢复」处理，不能凭旧文件存在判定成功。
   - 若 `baseline_speedup` 或 `optimized_speedup` 任一为 `null`（全部 shape 异常，
     无几何平均可算），直接判定为优化失败（拒绝优化），跳到 4.5 A 类分析。
 
@@ -1223,8 +1208,6 @@ Phase 3 基线及每轮 Phase 4 性能结果都调用本插件 `workflows/evalua
   improvement_made 仅描述是否曾有提升，不重新选择文件；若没有候选优于 Phase 3，
   普通任务的 best_code 保持为已验证的 Phase 3 baseline_code。单 launch 任务按 Phase 5 的交付条件选择。
 
-````
-
 ### 4.3.B MFU 测定——mfu 模式（固定极限 case，每轮执行）
 
 进入条件：`metric_mode == "mfu"`。**前置断言（强制）**：进入前重新读取 `verify_result_optimized.json`，确认 `passed_cases == total_cases > 0`（4.2 优化侧全 case 闸）；另外还必须通过 4.2 的「MFU 极限 case 精度验证」闸（当前轮 `optimized_code.py` 在 `extreme_case.jsonl` 的极限 case 上 `passed == total == 1`）。
@@ -1254,7 +1237,7 @@ Phase 3 基线及每轮 Phase 4 性能结果都调用本插件 `workflows/evalua
 
 复制 `best_code` 到 `{工作目录}/{op_name}_generated.py`，核对复制前后 SHA256 一致。
 
-**交付路径终检（强制，`single_launch_required=true` 时）**：复制后按 sketch 声明的阶段文件及实际交付文件执行：
+**交付前均须复核 Phase 0 契约**。不限制启动次数的任务执行 `check_launch_path.py --op-dir {工作目录} --phase final`，应返回 `not_required`。单次启动任务不可用 `not_required` 交付，复制后按 sketch 声明的阶段文件及实际交付文件执行下列命令。摘要不符或契约丢失时停止交付。
 
 ```bash
 python3 skills/triton-op-verifier/scripts/check_launch_path.py --op-dir {工作目录} \
@@ -1262,7 +1245,7 @@ python3 skills/triton-op-verifier/scripts/check_launch_path.py --op-dir {工作�
   --fused-epilogue dev/fused_epilogue.py --final-code {op_name}_generated.py
 ```
 
-`pass_final_shape` 仅确认静态交付形态。以同一 SHA256 绑定逐 case 的 profiler 计算 kernel launch 计数、完整精度结果和端到端性能结果；每 case 恰好一次计算 kernel launch 且全部必测用例精度通过，即可记录单 launch 交付。以交付文件的实测性能写入 `target_reached`，并在报告中列出未达到的性能指标。经过 Phase 4 取证的多 kernel 回退在终检命令加 `--fallback`，将 exit 2 / `contract_conflict` 和回退性能单独写入报告；缺阶段证据仍记 `delivery_path_violation`。
+`pass_final_shape` 仅确认静态交付形态。以同一 SHA256 绑定全部用例的运行时启动计数、全量精度和性能结果。复用同一交付实现的逐例 profiler 或运行时包装计数。每 case 恰好一次计算 kernel launch 且全部必测用例精度通过，即可记录单 launch 交付。以交付文件的实测性能写入 `target_reached`，并在报告中列出未达到的性能指标。经过 Phase 4 取证的多 kernel 回退在终检命令加 `--fallback`，将 exit 3 / `contract_conflict` 和回退性能单独写入报告；缺阶段证据仍记 `delivery_path_violation`。
 
 **写入 `{工作目录}/report.md`**：
 
@@ -1538,12 +1521,14 @@ ${pwd}/triton_ascend_output/op_{op_name}_{timestamp}_{rid}/
 | Phase 1 (模式 A) | 任务文件验证失败          | 修复重试（最多 2 次）；多 case 模式下禁止"降级为单 case"绕过                                             |
 | Phase 1 (模式 B) | `.pt` 文件不存在          | 报错终止，提示用户上传同名 `.pt`                                                                         |
 | Phase 1 (模式 B) | `Model` 翻译验证失败      | 修复重试（最多 2 次）                                                                                    |
-| Phase 1          | freeze_baseline.py exit 1 | 锚文件已存在，拒绝重写。审计为何二次 freeze；若确需重 freeze，人工删除锚文件后重跑                        |
+| Phase 1 | freeze_baseline.py exit 1 | 已有锚点。核对首次冻结结果及原摘要，匹配则复用，不匹配则停止审计。禁止删除或覆盖锚点。用户明确变更需求后在新任务目录从 Phase 0 开始。 |
 | Phase 1          | freeze_baseline.py exit 2 | `{op_name}.py` 不存在，Phase 1 落盘步骤异常，回退修复                                                     |
-| Phase 1          | freeze_baseline.py exit 3 | user/oracle-adapter 未传 `--source_path`，或锚文件写入失败。补全参数或审计 IO 错误；不据此标记 baseline_buggy |
-| Phase 1          | freeze_baseline.py exit 5 | **user 副本 sha256 ≠ 源 sha256**，属于复制完整性失败，保持源只读并审计复制过程；不是原始 Model bug。函数式 oracle/缺接口应事先按 oracle-adapter 独立接入，不得重写源或把真实 Model bug 伪装成适配问题 |
+| Phase 1 | freeze_baseline.py exit 3 | 检查 user 的 `--source_path`、JSON 读取、冻结摘要与锚点写入错误。 |
+| Phase 1 | freeze_baseline.py exit 5 | 核对用户源文件与工作目录的 Python、JSON 副本，保留原文件并纠正复制过程，禁止改写源文件。 |
 | Phase 3/4        | verify/benchmark exit 3   | **C 类终止任务**，`failure_phase: "phase1_freeze_missing"`。Phase 1 未执行 freeze，流程级 bug，不退回重试 |
-| Phase 3/4        | verify/benchmark exit 4   | **C 类终止任务**，`failure_phase: "baseline_tampered"`。基线被篡改，回滚到 freeze 时状态或人工审计       |
+| Phase 3/4 | verify/benchmark exit 4 且 stderr 含 `[reference_copy]` | 仅从已核验的工作目录恢复本轮参考副本与同名 JSON，保留算子，原轮重跑验证并计时，不复用残留成绩。 |
+| Phase 3/4 | verify exit 4 且 stderr 含 `[golden_device_conflict]` | 按冻结设备修正或取消 `CANNBOT_VERIFY_GOLDEN_DEVICE`，原轮重试，不改代码、不计入迭代。设备不可用则报告阻塞。 |
+| Phase 3/4 | 其他 verify/benchmark exit 4 | **C 类终止任务**，记录 `failure_phase: "baseline_tampered"` 和具体错误。审计基线与冻结记录，禁止重写锚点。 |
 | Phase 3          | 达到 max_iterations       | 输出失败报告，任务结束                                                                                   |
 | Phase 3          | B 类环境错误              | 立即终止，任务失败                                                                                       |
 | Phase 3          | C 类重复错误              | 立即终止，任务失败                                                                                       |
@@ -1551,17 +1536,17 @@ ${pwd}/triton_ascend_output/op_{op_name}_{timestamp}_{rid}/
 | Phase 4          | 无更多优化点 + 无效果     | 保留已验证的 best_code 继续；没有候选优于 Phase 3 时才是 Phase 3 结果                                      |
 | Phase 4          | B 类环境错误              | 终止优化，保留此前已验证的 best_code 继续                                                                  |
 
-### L1 闸门触发的失败映射
+### 计时失败恢复
 
-L1 闸门由 benchmark.py 在 Phase 3.5 / 4.3 启动时执行，不通过即 **exit 2** 拒绝运行。
-当前会话收到 exit 2 时，必须按下表把它**等价映射**到对应 verify 失败的现有处理路径，
-不得视为脚本崩溃也不得视为成功。
+`benchmark.py` exit 2 时先读 stderr，禁止使用同路径残留成绩。恢复报告或修正调用均保留代码，不增加迭代次数。只有当前实现确有验证失败时才进入对应分析分支。
 
-| 触发位置                             | 信号                                         | 等价处理                                                                                        | 备注                                             |
-| ------------------------------------ | -------------------------------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------ |
-| Phase 3.5 benchmark exit 2           | stderr 含 `[L1 闸门]`                        | 等价 3.3 verify 失败 → 读 verify_result.json failures → 3.4 Conductor → iteration++             | log.md 标注 "L1 兜底触发：当前会话越过 3.3 闸门" |
-| Phase 4.3 optimized benchmark exit 2 | 同上                                         | 等价 4.2 optimized 失败 → 读 verify_result_optimized.json failures → 4.5 A 类 → opt_iteration++ | log.md 标注 "L1 兜底触发：当前会话越过 4.3 断言" |
-| Phase 4 入口断言失败                 | 当前会话自检 verify_result.json passed<total | **C 类终止任务**，写 `summary.json.failure_phase = "phase3_gate_violation"`                     | 不允许退回 Phase 3（会无限循环）                 |
+| 信号 | 处理 |
+| --- | --- |
+| `[verify_required]` 或计时前发现报告缺失、损坏、错配、过期 | 核对任务、路径和本轮实现。找回匹配报告或在原轮补跑 verify，全过后重试计时。 |
+| `[verify_failed]` 或计时前发现验证未全过 | 核实报告属于当前实现并读取全部 failures。过期则先重新验证。真实失败在 Phase 3 进入 3.4，在 Phase 4 进入 4.5 分析。 |
+| `[invalid_arguments]` 或参数解析报错 | 修正命令后在原轮重试。 |
+| 其他计时或评估异常 | 按具体错误处理，无法恢复时报告阻塞，禁止当作精度失败修改算子。 |
+| Phase 4 入口断言失败，Phase 3 精度未全过 | **C 类终止任务**，写 `summary.json.failure_phase = "phase3_gate_violation"`，不退回 Phase 3。 |
 
 ---
 
@@ -1571,7 +1556,7 @@ L1 闸门由 benchmark.py 在 Phase 3.5 / 4.3 启动时执行，不通过即 **e
 | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 安装前置条件       | 首次使用前必须经 cannbot 统一安装器安装（`npx @cannbot-plugin/cannbot install triton-op-generator --tool claude` 或源码仓 `bash plugins-official/triton-op-generator/init.sh project claude`）：自动完成 skills 软链、cannbot-knowledge 知识库克隆、PreToolUse 基线保护 hook 注册（claude 工具）。**未安装会导致源路径保护失效、知识库不可用**                                |
 | 源 benchmark 只读  | `npu_benchmark/`、`ascendc-kernelgen-data*/` 路径下的 `.py` 由 PreToolUse hook 强制拦截 Edit/Write（hook 由安装器注册，保护路径配置在 `.cannbot/plugins/triton-op-generator/hooks/guard-config.json`）。源文件有 bug 也不允许改，需标注 `baseline_buggy: true` 后失败退出 |
-| 工作目录基线冻结   | Phase 1 末尾必须调 `freeze_baseline.py` 落锚。锚文件 `{工作目录}/output/.baseline_anchor.json` 写入后，`{工作目录}/{op_name}.py` 禁止再被 Edit/Write。verify/benchmark 启动时校验 sha256，不匹配 exit 4 (C 类终止)                          |
+| 工作目录基线冻结 | Phase 1 复用已成功冻结的锚点或首次调用 `freeze_baseline.py` 落锚。禁止改写基线及锚点。基线 SHA-256 不匹配时 exit 4，按错误处理表终止。 |
 | GPU Kernel 模式    | `.pt` 必须与 `.py` 同名同目录；`gpu_perf.csv` 向上查找最多 3 级                                                                                                                                                                          |
 | Phase 3 最大迭代   | 5 次，禁止超出                                                                                                                                                                                                                           |
 | Phase 4 迭代策略   | max_opt_iterations = triton-latency-optimizer 优化点个数 + 1，达到上限后，或者直到 latency-optimizer 优化耗尽（普通点 1-30 + IR 点 31 均耗尽）则退出指令级循环                                                                                         |

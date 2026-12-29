@@ -64,6 +64,7 @@ INPUT="$(cat)"
 
 TOOL_NAME="$(printf '%s' "$INPUT" | jq -r '.tool_name // empty')"
 FILE_PATH="$(printf '%s' "$INPUT" | jq -r '.tool_input.file_path // empty')"
+FILE_PATH="${FILE_PATH//\\//}"
 
 # Only Edit/Write carry a file_path we care about. matcher is set in settings.json
 # to "Edit|Write", but double-check here for safety.
@@ -103,6 +104,12 @@ match_any() {
 }
 
 # ---- decision order: self_guard → allowlist → protected → allow ----
+
+# Task locks take priority over the output allowlist, including config fallback.
+if [[ "$FILE_PATH" =~ (^|/)triton_ascend_output/[^/]+/(\.launch_contract|output/\.baseline_anchor)\.json$ ]]; then
+    emit_deny "Frozen task contract: do not edit the launch requirement or baseline anchor."
+    exit 0
+fi
 
 # 1. self_guard first: never let the agent disable the guard
 if match_any "$SELF_GUARD_PATTERNS" "$FILE_PATH"; then

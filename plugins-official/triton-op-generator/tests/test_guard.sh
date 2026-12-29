@@ -98,6 +98,10 @@ echo "  hook:  $HOOK"
 echo "  config: $CONFIG"
 echo ""
 
+case_ "task launch contract is protected before allowlist" "$(mk_input Edit /tmp/triton_ascend_output/op_x/.launch_contract.json)" deny
+case_ "task baseline anchor is protected before allowlist" "$(mk_input Write /tmp/triton_ascend_output/op_x/output/.baseline_anchor.json)" deny
+case_ "ordinary task output stays writable" "$(mk_input Write /tmp/triton_ascend_output/op_x/output/launch_path.json)" allow
+
 # ---------- protected paths (must live under ascendc-kernelgen-data*/) ----------
 
 case_ "protected: kernelgen-data/npu_benchmark/level4 .py" \
@@ -245,6 +249,7 @@ echo ""
 echo "  -- with config moved aside (fallback path) --"
 mv "$CONFIG" "$CONFIG.bak"
 trap 'mv "$CONFIG.bak" "$CONFIG"' EXIT
+case_ "fallback: launch lock remains protected" "$(mk_input Write 'C:\tmp\triton_ascend_output\op_x\.launch_contract.json')" deny
 case_ "fallback: protected npu_benchmark still denied without config" \
     "$(mk_input Edit /home/x/ascendc-kernelgen-data/npu_benchmark/op.py)" \
     deny
