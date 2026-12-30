@@ -467,6 +467,48 @@ class TestExcelOutputContracts:
         assert second_run[1].name.endswith("_1.xlsx")
         assert original.read_bytes() == b"original"
 
+    @staticmethod
+    def test_arch_falls_back_to_batch_report_header(gbe, tmp_path, monkeypatch):
+        parsed = getattr(gbe, "_build_argparser")().parse_args(["--output-dir", "."])
+        assert parsed.arch == ""
+
+        (tmp_path / "batch_report.md").write_text(
+            "# 批跑报告\n- level: 2\n- arch: ascend910b3\n",
+            encoding="utf-8",
+        )
+        captured = {}
+
+        def fake_write_excel(out_path, rows, ctx):
+            captured["arch_full"] = ctx.arch_full
+            return {
+                "total": 0,
+                "success": 0,
+                "precision_ok": 0,
+                "perf_06": 0,
+                "perf_target": 0,
+            }
+
+        monkeypatch.setattr(gbe, "write_excel", fake_write_excel)
+        monkeypatch.setattr(
+            sys, "argv", ["gen_batch_excel.py", "--output-dir", str(tmp_path)]
+        )
+        gbe.main()
+        assert captured["arch_full"] == "ascend910b3"
+
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "gen_batch_excel.py",
+                "--output-dir",
+                str(tmp_path),
+                "--arch",
+                "ascend310p",
+            ],
+        )
+        gbe.main()
+        assert captured["arch_full"] == "ascend310p"
+
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-v"]))

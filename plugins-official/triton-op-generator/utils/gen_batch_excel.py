@@ -652,7 +652,11 @@ def _build_argparser():
     ap.add_argument(
         "--level", default="", help="Level 编号（缺省从 batch_report.md 读取）"
     )
-    ap.add_argument("--arch", default="ascend910b2", help="目标架构，默认 ascend910b2")
+    ap.add_argument(
+        "--arch",
+        default="",
+        help="目标架构（缺省从 batch_report.md 读取，默认 ascend910b2）",
+    )
     ap.add_argument(
         "--target-speedup",
         type=float,
@@ -679,7 +683,7 @@ def main():
     ctx = ReportContext(
         output_dir=output_dir,
         header=header,
-        arch_full=args.arch or header.get("arch", "ascend910b2"),
+        arch_full=args.arch or header.get("arch") or "ascend910b2",
         level=args.level or header.get("level", ""),
         benchmark_dir=args.benchmark_dir,
         target_speedup=args.target_speedup,
