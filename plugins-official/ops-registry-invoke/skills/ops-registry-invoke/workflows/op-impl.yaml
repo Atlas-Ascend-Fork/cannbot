@@ -304,7 +304,10 @@ nodes:
     rounding or comparison depends on a specified intermediate dtype as above and a legal boundary input exists where
     float64 promotion changes that result, also check such an input with both declared-dtype and float64-promoted inputs
     against the spec''s required output.'
+  - "Before writing the registered TestSpec golden, read the blackbox-tester skill's references/ttk-aclnn-guide.md (Pitfall 3). Check the installed TTK call path and intended ACLNN header or API specification. For a positional method, match the param plan in header order, accept injected metadata and give output slots optional placeholders so kernel calls may omit them. Preserve optional inputs, scalar and attribute ordering, and multiple outputs. Do not invent slots for a named or output-free plan."
+  - "In golden_invariant_check.py exercise both the kernel/GE input form and the ACLNN param-plan form on the same legal inputs. Call the registered function directly with the real argument order, including output placeholders where applicable and runner keywords. When only the specification is available, model its expected call shape in this check and verify the real plan during ACLNN smoke. Use representative tensors and normalize only the backend-specific return wrappers. Compare every output (count, shape, dtype and values) to the same independent reference. Include a nonzero case and check that caller-owned buffers stay unchanged."
   acceptance:
+  - "golden_invariant_check.py exits 0 for both invocation forms. A binding error, a swallowed positional input, a changed input or a differing result fails the check. Preserve the existing invariant checks."
   - '$WORK_DIR/golden.py exists and parses: python3 -c "import ast; ast.parse(open(''$WORK_DIR/golden.py'').read())" exits
     0; it contains __spec__ registration and a class definition (TestSpec format).'
   - 'Oracle independence: ! grep -qE ''from op|import op/'' $WORK_DIR/golden.py (no kernel artifact reuse); golden math matches
