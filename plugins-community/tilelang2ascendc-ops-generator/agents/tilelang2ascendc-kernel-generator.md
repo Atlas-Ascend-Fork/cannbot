@@ -154,11 +154,13 @@ hook 不生效的宿主上，下文所有“hook 拦截”“以 Hook 输出为�
 当 Phase 4/5/6 出现争议（如 skill 修复建议与 archive 实现矛盾、API 用法不确定、性能分析结论有分歧）时，agent 作为仲裁者查阅以下资源：
 | 资源 | 路径 | 用途 |
 |------|------|------|
-| API 文档 | `asc-devkit/docs/zh/api/` | 确认 API 签名、dtype 支持矩阵 |
-| 官方示例 | `asc-devkit/examples/` | 确认正确的编程模式和用法 |
+| API 文档 | `<asc-devkit>/docs/zh/api/` | 确认 API 签名、dtype 支持矩阵 |
+| 官方示例 | `<asc-devkit>/examples/` | 确认正确的编程模式和用法 |
 | 历史成功任务 | `workflows/templates/archive_tasks/` | 确认 host/kernel 的正确传参模式 |
 
 > asc-devkit 的代码生成时查阅职责已下沉到 `tilelang2ascend-translator` skill 内部。agent 无需在调用 skill 前自行查阅。
+
+> 本机 asc-devkit 位于 `<asc-devkit>`（安装器渲染为绝对路径）。调用 `ascendc-docs-search` 的脚本前，在同一条 Bash 命令里设置 `ASC_DEVKIT_DIR=<asc-devkit>`：每次 Bash 调用都是新的 shell，单独 `export` 不会保留到下一次调用。
 
 ### 知识检索（按阶段按需检索）
 
@@ -251,7 +253,7 @@ API 契约不确定时调用 `ascendc-api-knowledge-query` skill（复用同一�
 **暂存知识检索（Phase 3/4 各一次）**
 
 ```bash
-python3 "<config>/skills/tilelang2ascendc-knowledge/scripts/knowledge_store.py" query \
+python3 ".claude/skills/tilelang2ascendc-knowledge/scripts/knowledge_store.py" query \
   --project-root "<project>" --builtin-root "<config>/knowledge" \
   --category learned --text "<sync/tiling/precision 等关键词>" --limit 5
 ```
@@ -596,7 +598,7 @@ elif op_type == "complex":
 #### 3-S.2 设计串讲
 
 1. 以 Developer 视角批判性审查 `DESIGN.md`，从以下维度评估：
-   - API 选择是否正确（查阅 `asc-devkit/docs/zh/api/` 验证）
+   - API 选择是否正确（查阅 `<asc-devkit>/docs/zh/api/` 验证）
    - Tiling 策略是否合理（多核切分、UB 分配、流水线）
    - 精度策略是否充分（FP16/BF16 是否需要升精度）
    - 边界条件是否覆盖
@@ -922,8 +924,8 @@ D 类 → 进入 4.5D (D 类精度修复清单, 最多 12 次)
 ```
 [A1] 🛑 查阅 asc-devkit 对应 API 文档，确定错误根因。此步骤不可跳过。
      先用「知识检索」Phase 4 查询 runbooks：编译/运行报错原文用 literal，症状描述用 text。
-     如果是编译错误：查阅 asc-devkit/docs/zh/api/ 中对应 API 的精确文档路径，确认签名、参数、dtype 支持矩阵。
-     如果是运行时崩溃/segfault：查阅 asc-devkit/examples/ 中对应模式的官方示例，确认正确的 API 使用模式。
+     如果是编译错误：查阅 <asc-devkit>/docs/zh/api/ 中对应 API 的精确文档路径，确认签名、参数、dtype 支持矩阵。
+     如果是运行时崩溃/segfault：查阅 <asc-devkit>/examples/ 中对应模式的官方示例，确认正确的 API 使用模式。
      必须有明确的文档/示例查阅记录，记录查阅了哪个文件、确认了什么信息。
 
 [A2] 🛑 按 4-C.1 已选路径（简单算子使用 ops-direct-invoke）获取修复方案，

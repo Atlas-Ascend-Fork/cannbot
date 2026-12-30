@@ -91,6 +91,10 @@ Examples:
   init.sh project codearts             # Project-level, CodeArts
   init.sh project trae                 # Project-level, Trae
 
+An existing project CLAUDE.md / AGENTS.md is kept; the plugin instructions are
+rendered into the tool's config directory. At global level the plugin instructions
+are merged into an existing user file as a managed block.
+
 Existing user-owned symlinks, files and directories at install targets are always
 preserved (the installer only replaces entries it created itself).
 An existing Claude settings.json is merged instead of overwritten: only this
@@ -165,6 +169,8 @@ STAGING_BUILTIN_DIR=""
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PLUGIN_ROOT="$SCRIPT_DIR"
+# 官方文档仓的本地 clone（第 4 步维护；渲染 Agent 定义时就要知道它的位置）
+ASC_DEVKIT_DIR="$PLUGIN_ROOT/asc-devkit"
 # 调用时的原始工作目录：project 级 CLAUDE.md/AGENTS.md 安装在此处；
 # asc-devkit 更新步骤会 cd 到 SCRIPT_DIR，健康检查需以此目录为准
 INVOCATION_DIR="$PWD"
@@ -481,20 +487,28 @@ is_rendered_agent_file() {
 }
 
 render_agent_definition() {
-    local src="$1" dest="$2" tmpdir tmp config_abs skill_abs hooks_abs
+    local src="$1" dest="$2" tmpdir tmp config_abs skill_abs hooks_abs devkit_abs
     config_abs="$(sed_escape_replacement "$(realpath -m "$CONFIG_ROOT")")"
     skill_abs="$(sed_escape_replacement "$(realpath -m "$SKILL_DISCOVERY_ROOT")")"
     hooks_abs="$(sed_escape_replacement "$(realpath "$PLUGIN_ROOT/hooks")")"
+    # <config> / <skills> / <asc-devkit> 是定义里的占位符，按安装位置换成绝对路径。
+    # asc-devkit 到第 4 步才 clone，这里按预期位置渲染即可。
+    devkit_abs="$(sed_escape_replacement "$(realpath -m "$ASC_DEVKIT_DIR")")"
     tmpdir="$(dirname "$dest")"
     mkdir -p "$tmpdir" || return 1
     # 临时文件建在目标同目录：mv 即 rename，替换是原子的，也不会跨文件系统退化复制
     tmp="$(mktemp "$tmpdir/.cannbot-render.XXXXXX")" || return 1
-    # workflows/ 只在后面紧跟路径段时替换，避免把说明性文字（如 "workflows/ 目录"）改坏
+    # workflows/ 只在后面紧跟路径段时替换，避免把说明性文字（如 "workflows/ 目录"）改坏。
+    # 相对路径规则必须排在占位符展开之前：工程放在 .../workflows/demo 这类路径下时，
+    # 展开出的绝对路径会被排在其后的 workflows/ 规则再加一次前缀。
     if ! sed \
+        -e "s|workflows/\([A-Za-z]\)|${config_abs}/workflows/\1|g" \
         -e "s|\.claude/skills/|${skill_abs}/|g" \
         -e "s|\.claude/hooks/|${hooks_abs}/|g" \
         -e "s|\.claude/settings\.json|${config_abs}/settings.json|g" \
-        -e "s|workflows/\([A-Za-z]\)|${config_abs}/workflows/\1|g" \
+        -e "s|<config>|${config_abs}|g" \
+        -e "s|<skills>|${skill_abs}|g" \
+        -e "s|<asc-devkit>|${devkit_abs}|g" \
         "$src" > "$tmp"; then
         rm -f "$tmp"
         return 1
@@ -507,6 +521,46 @@ render_agent_definition() {
     fi
     chmod 644 "$tmp"
     mv -f "$tmp" "$dest"
+}
+
+# 编排指令（CLAUDE.md / AGENTS.md）的渲染。与 Agent 定义不同：这里的 .claude/hooks/state/
+# 是 Claude Code 门禁状态目录的说明，不能替换；只处理占位符和 workflows/ 相对路径。
+CANNBOT_RENDERED_INSTRUCTIONS_MARKER="<!-- cannbot-rendered-instructions -->"
+
+is_rendered_instructions_file() {
+    [ -f "$1" ] && grep -qF "$CANNBOT_RENDERED_INSTRUCTIONS_MARKER" "$1" 2>/dev/null
+}
+
+render_orchestrator_instructions() {
+    local src="$1" dest="$2" tmpdir tmp config_abs skill_abs devkit_abs
+    config_abs="$(sed_escape_replacement "$(realpath -m "$CONFIG_ROOT")")"
+    skill_abs="$(sed_escape_replacement "$(realpath -m "$SKILL_DISCOVERY_ROOT")")"
+    devkit_abs="$(sed_escape_replacement "$(realpath -m "$ASC_DEVKIT_DIR")")"
+    tmpdir="$(dirname "$dest")"
+    mkdir -p "$tmpdir" || return 1
+    tmp="$(mktemp "$tmpdir/.cannbot-render.XXXXXX")" || return 1
+    # 同上：workflows/ 相对路径先替换，再做占位符展开
+    if ! sed \
+        -e "s|workflows/\([A-Za-z]\)|${config_abs}/workflows/\1|g" \
+        -e "s|<config>|${config_abs}|g" \
+        -e "s|<skills>|${skill_abs}|g" \
+        -e "s|<asc-devkit>|${devkit_abs}|g" \
+        "$src" > "$tmp"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    if [ ! -s "$tmp" ]; then
+        rm -f "$tmp"
+        return 1
+    fi
+    chmod 644 "$tmp"
+    mv -f "$tmp" "$dest"
+}
+
+# 项目级指令文件写成带标记的渲染副本，不用软链：软链保留的是仓库相对路径，在用户工程里解析不到。
+render_project_instructions() {
+    render_orchestrator_instructions "$PLUGIN_ROOT/AGENTS.md" "$1" || return 1
+    printf '\n%s\n' "$CANNBOT_RENDERED_INSTRUCTIONS_MARKER" >> "$1"
 }
 
 # --- Discovery roots (Codex uses a skill root separate from its config root) ---
@@ -562,6 +616,29 @@ is_installer_link() {
 # Codex Agent TOML 是本安装器生成的真实文件（非软链）
 is_installer_generated_file() {
     [ -f "$1" ] && grep -q "This is the Codex custom-agent adapter" "$1" 2>/dev/null
+}
+
+# 指令文件（CLAUDE.md / AGENTS.md）是否由本安装器创建：带渲染标记的副本，
+# 或早期版本留下的"指向插件 AGENTS.md 的软链"。工程里用户自己的同名文件一律保留。
+is_installer_instructions() {
+    if [ -L "$1" ]; then
+        [ "$(readlink -f "$1" 2>/dev/null)" = "$(realpath "$PLUGIN_ROOT/AGENTS.md")" ]
+    else
+        is_rendered_instructions_file "$1"
+    fi
+}
+
+# 早期版本整份写入的指令文件：以插件 frontmatter 开头的文件（含软链指向的文件），同样属于安装器
+is_installer_full_copy() {
+    [ -f "$1" ] \
+        && head -n 1 "$1" | tr -d '\r' | grep -qx -- '---' \
+        && head -n 5 "$1" | grep -q 'name: tilelang2ascendc-ops-generator'
+}
+
+# 整份属于安装器的指令文件（软链、渲染副本、早期整份副本）。预览与全局级合并共用这一判定：
+# 用户文件里提到插件名不算，只有以插件 frontmatter 开头的整份副本才由安装器替换。
+is_installer_owned_instructions() {
+    is_installer_instructions "$1" || is_installer_full_copy "$1"
 }
 
 # --- Knowledge helpers -------------------------------------------------------
@@ -952,10 +1029,14 @@ fi
 config_src="$PLUGIN_ROOT/AGENTS.md"
 if [ "$AGENTS_MD_TOOL" = true ] && [ "$LEVEL" = "project" ] && [ "$config_target" = "$config_src" ]; then
     echo -e "  ${GREEN}$(basename "$config_target")${NC} (已存在，无需操作)"
-elif { [ "$TOOL" = "codex" ] || [ "$TOOL" = "dsh" ]; } && [ "$LEVEL" = "project" ] && { [ -e "$config_target" ] || [ -L "$config_target" ]; }; then
-    echo -e "  ${YELLOW}$(basename "$config_target")${NC} (已存在，将保留原文件)"
 elif [ -e "$config_target" ] || [ -L "$config_target" ]; then
-    echo -e "  ${YELLOW}$(basename "$config_target")${NC} (将被替换)"
+    if is_installer_owned_instructions "$config_target"; then
+        echo -e "  ${YELLOW}$(basename "$config_target")${NC} (安装器创建，将更新)"
+    elif [ "$LEVEL" = "project" ]; then
+        echo -e "  ${YELLOW}$(basename "$config_target")${NC} (已存在，将保留原文件)"
+    else
+        echo -e "  ${YELLOW}$(basename "$config_target")${NC} (已存在，将合并为受管块，写前备份)"
+    fi
 else
     echo -e "  ${GREEN}$(basename "$config_target")${NC} (将创建)"
 fi
@@ -1130,95 +1211,152 @@ if [ "$AGENTS_MD_TOOL" = true ] && [ "$LEVEL" = "project" ] && [ "$config_target
     ok "$(basename "$config_target") already in current directory"
 else
     if [ "$LEVEL" = "global" ]; then
-        PLUGIN_ROOT_ABS="$(realpath "$PLUGIN_ROOT")"
-        ESCAPED_ROOT="$(echo "$PLUGIN_ROOT_ABS" | sed 's/#/\\#/g')"
         RENDERED_AGENTS="$(mktemp)"
-        sed \
-          -e "s#bash workflows/scripts/#bash ${ESCAPED_ROOT}/workflows/scripts/#g" \
-          -e "s#](workflows/#](${ESCAPED_ROOT}/workflows/#g" \
-          -e "s#\`workflows/#\`${ESCAPED_ROOT}/workflows/#g" \
-          "$config_src" > "$RENDERED_AGENTS"
+        if ! render_orchestrator_instructions "$config_src" "$RENDERED_AGENTS"; then
+            rm -f "$RENDERED_AGENTS"
+            err "cannot render instructions from $config_src"
+            exit 1
+        fi
 
-        if [ "$TOOL" = "dsh" ]; then
-            # DSH 全局 AGENTS.md 常被用户自定义指令占用：只替换本插件的受管块，
-            # 保留用户内容与 dsh/ 派发协议的受管块。
-            # 写前先备份（命名与 dsh/install.sh 一致，便于 uninstall.sh --purge 统一清理），
-            # 使旧版整份写入的正文被替换时，用户内容仍可从备份回退。
-            if [ -f "$config_target" ]; then
-                DSH_AGENTS_BACKUP="${config_target}.bak.$(date +%Y%m%d%H%M%S)"
-                cp -p "$config_target" "$DSH_AGENTS_BACKUP" \
-                    || { err "cannot back up $config_target"; exit 1; }
-                info "backup : $DSH_AGENTS_BACKUP"
-                # 旧版整份写入的特征是文件以插件 frontmatter 的 "---" 开头。受管块以 <!-- 开头，
-                # 但合并后的受管块正文里也含同样的 name 行，故必须同时判断首行，重复安装才不会误报。
-                if head -n 1 "$config_target" | tr -d '\r' | grep -qx -- '---' \
-                    && head -n 5 "$config_target" | grep -q 'name: tilelang2ascendc-ops-generator'; then
-                    warn "检测到旧版整份写入的插件正文：将替换为受管块（原文件已备份，可回退）"
-                fi
-            fi
-            python3 - "$config_target" "$RENDERED_AGENTS" <<'PY'
-import os, pathlib, re, sys
+        # 全局指令文件（~/.claude/CLAUDE.md、~/.codex/AGENTS.md、$DSH_HOME/AGENTS.md 等）常被
+        # 用户自己的指令占用：已有用户内容时只替换本插件的受管块，绝不整份覆盖。
+        # DSH 另需保留 dsh/ 派发协议的受管块。
+        # 该文件也可能是 dotfiles 管理的软链：内容写进软链指向的真实文件，不用普通文件顶掉软链。
+        INSTRUCTIONS_LINK="$config_target"
+        [ -L "$INSTRUCTIONS_LINK" ] && [ -f "$INSTRUCTIONS_LINK" ] \
+            && config_target="$(realpath "$INSTRUCTIONS_LINK")"
+        MERGED_AGENTS="$(mktemp)"
+        MERGE_STATUS="$(python3 - "$config_target" "$RENDERED_AGENTS" "$TOOL" "$MERGED_AGENTS" \
+            "$(is_installer_owned_instructions "$config_target" && echo yes || echo no)" <<'PY'
+import pathlib, re, sys
 
-target, rendered = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+target, rendered, output = (pathlib.Path(sys.argv[index]) for index in (1, 2, 4))
+tool, full_copy = sys.argv[3], sys.argv[5] == "yes"
 instr_begin = "<!-- cannbot:tilelang2ascendc-ops-generator:instructions:start -->"
 instr_end = "<!-- cannbot:tilelang2ascendc-ops-generator:instructions:end -->"
 proto_begin = "<!-- cannbot:tilelang2ascendc-ops-generator:dsh-protocol:start -->"
 proto_end = "<!-- cannbot:tilelang2ascendc-ops-generator:dsh-protocol:end -->"
+keep_protocol = tool == "dsh"
+
 
 def pattern(begin, end):
     return re.compile(re.escape(begin) + r".*?" + re.escape(end) + r"\n?", re.DOTALL)
 
-existing = target.read_text(encoding="utf-8") if target.exists() else ""
-proto = pattern(proto_begin, proto_end).search(existing)
-proto_block = proto.group(0).strip("\n") if proto else ""
-rest = pattern(proto_begin, proto_end).sub("", existing)
+
+def emit(status, text):
+    output.write_text(text, encoding="utf-8")
+    print(status)
+    raise SystemExit(0)
+
+
+body = rendered.read_text(encoding="utf-8").strip("\n")
+block = f"{instr_begin}\n{body}\n{instr_end}"
+existing = target.read_text(encoding="utf-8") if target.is_file() else ""
+
+if not existing.strip():
+    # 首次写入一律用受管块：用户之后追加的内容落在块外，重装时才不会被当成插件正文
+    emit("create", f"{block}\n")
+
+rest, protocol = existing, ""
+if keep_protocol:
+    match = pattern(proto_begin, proto_end).search(existing)
+    protocol = match.group(0).strip("\n") if match else ""
+    rest = pattern(proto_begin, proto_end).sub("", existing)
 rest = pattern(instr_begin, instr_end).sub("", rest).strip("\n")
-
-# 旧版本整份写入的插件 AGENTS.md（无受管块）：直接替换，不当作用户内容保留
-if "name: tilelang2ascendc-ops-generator" in rest[:400]:
-    rest = ""
-
-new_block = f"{instr_begin}\n{rendered.read_text(encoding='utf-8').strip()}\n{instr_end}"
-target.parent.mkdir(parents=True, exist_ok=True)
-new_text = (
-    (rest + "\n\n" if rest else "") + new_block + "\n"
-    + ("\n" + proto_block + "\n" if proto_block else "")
-)
-# 原子写：同目录临时文件 + os.replace，避免中途失败留下半写文件
-tmp = target.with_name(target.name + f".tmp.{os.getpid()}")
-tmp.write_text(new_text, encoding="utf-8")
-os.replace(tmp, target)
+# 除受管块外只剩安装器写入的内容（is_installer_owned_instructions 判定，与预览同源）才算安装器
+# 文件：只认以插件 frontmatter 开头的整份副本，用户文件里提到插件名不算
+owned = not rest.strip() or full_copy
+tail = f"\n\n{protocol}\n" if protocol else "\n"
+new_text = f"{block}{tail}" if owned else f"{rest}\n\n{block}{tail}"
+if new_text == existing:
+    print("same")
+    raise SystemExit(0)
+emit("replace-owned" if owned else "merge-user", new_text)
 PY
-            ok "$(basename "$config_target") (merged, absolute paths for global mode)"
-        else
-            [ -e "$config_target" ] || [ -L "$config_target" ] && rm -f "$config_target"
-            cp "$RENDERED_AGENTS" "$config_target"
-            ok "$(basename "$config_target") (absolute paths for global mode)"
-        fi
+        )" || MERGE_STATUS="error"
+        case "$MERGE_STATUS" in
+            same)
+                rm -f "$MERGED_AGENTS"
+                ok "$(basename "$INSTRUCTIONS_LINK") already up to date (absolute paths for global mode)"
+                ;;
+            create)
+                mv -f "$MERGED_AGENTS" "$config_target"
+                ok "$(basename "$INSTRUCTIONS_LINK") (absolute paths for global mode)"
+                ;;
+            replace-owned|merge-user)
+                chmod --reference="$config_target" "$MERGED_AGENTS"
+                # 写前备份，放在软链所在目录（命名与 dsh/install.sh 一致，便于 uninstall.sh --purge 统一清理）。
+                # 被替换的整份副本后面可能跟着用户追加的内容，所以 replace-owned 同样要备份
+                INSTRUCTIONS_BACKUP="${INSTRUCTIONS_LINK}.bak.$(date +%Y%m%d%H%M%S)"
+                cp -p "$config_target" "$INSTRUCTIONS_BACKUP" \
+                    || { rm -f "$MERGED_AGENTS"; err "cannot back up $config_target"; exit 1; }
+                info "backup : $INSTRUCTIONS_BACKUP"
+                mv -f "$MERGED_AGENTS" "$config_target"
+                if [ "$MERGE_STATUS" = "merge-user" ]; then
+                    ok "$(basename "$INSTRUCTIONS_LINK") (merged into existing file, user content kept, absolute paths for global mode)"
+                else
+                    ok "$(basename "$INSTRUCTIONS_LINK") (absolute paths for global mode)"
+                fi
+                ;;
+            *)
+                rm -f "$MERGED_AGENTS"
+                err "cannot write instructions into $config_target"
+                exit 1
+                ;;
+        esac
         rm -f "$RENDERED_AGENTS"
-    elif [ "$TOOL" = "codex" ] || [ "$TOOL" = "dsh" ]; then
-        # 项目级 Codex/DSH：绝不覆盖项目已有的 AGENTS.md（可能是用户自己的规范）
-        if [ -L "$config_target" ] && [ "$(readlink "$config_target")" = "$config_src" ]; then
-            ok "$(basename "$config_target") already linked"
-        elif [ -e "$config_target" ] || [ -L "$config_target" ]; then
-            CONFIG_SKIPPED=true
-            warn "$config_target 已存在，未覆盖（保留原文件）"
-            info "插件编排协议（AGENTS.md）未加载：如需启用请手动合并 $config_src，或改用 init.sh global $TOOL"
+    elif is_installer_instructions "$config_target"; then
+        # 早期版本的软链或上次的渲染副本：刷新成当前内容
+        if render_project_instructions "$config_target"; then
+            ok "$(basename "$config_target") (rendered, absolute paths)"
         else
-            ln -sf "$config_src" "$config_target"
-            ok "$(basename "$config_target")"
+            warn "渲染失败，保留原有指令文件: $config_target"
+        fi
+    elif [ -e "$config_target" ] || [ -L "$config_target" ]; then
+        # 项目级：工程里已有的指令文件可能是用户自己的规范，绝不覆盖（与 Codex/DSH 的既有规则一致）。
+        CONFIG_SKIPPED=true
+        if [ "$AGENTS_MD_TOOL" = true ]; then
+            warn "$config_target 已存在，未覆盖（保留原文件）"
+        else
+            # Claude Code 会同时加载工程根与 .claude/ 下的 CLAUDE.md：编排协议改写到配置根
+            alt_target="$CONFIG_ROOT/CLAUDE.md"
+            mkdir -p "$CONFIG_ROOT"
+            if [ -e "$alt_target" ] || [ -L "$alt_target" ]; then
+                is_installer_instructions "$alt_target" \
+                    || { warn "保留已存在条目（非本安装器创建）: $alt_target"; CONFIG_SKIPPED=blocked; }
+            fi
+            if [ "$CONFIG_SKIPPED" != "blocked" ] && render_project_instructions "$alt_target"; then
+                info "插件编排协议（CLAUDE.md）写入 $alt_target"
+            fi
+            warn "$config_target 已存在，未覆盖（保留原文件）"
         fi
     else
-        ln -sf "$config_src" "$config_target"
-        ok "$(basename "$config_target")"
+        if render_project_instructions "$config_target"; then
+            ok "$(basename "$config_target") (rendered, absolute paths)"
+        else
+            err "cannot render instructions into $config_target"
+            exit 1
+        fi
     fi
 fi
 
-if [ "$AGENTS_MD_TOOL" = true ] && [ "$LEVEL" = "project" ]; then
-    if [ "$CONFIG_ROOT/AGENTS.md" != "$config_target" ]; then
-        mkdir -p "$CONFIG_ROOT"
-        ln -sf "$config_src" "$CONFIG_ROOT/AGENTS.md"
-        ok "AGENTS.md → $(basename "$CONFIG_ROOT")/"
+# 工程根 AGENTS.md 是用户文件时，协议只落在配置目录。除 Claude Code 的 .claude/CLAUDE.md 外，没有宿主
+# 会加载配置目录下的指令文件（Codex / OpenCode / TRAE / Cursor / Copilot / CodeArts / DSH 都只读工程根）：
+# 这份渲染副本是供用户合并的底稿，必须提示协议未生效，不能报成安装成功。
+if [ "$AGENTS_MD_TOOL" = true ] && [ "$LEVEL" = "project" ] && [ "$CONFIG_ROOT/AGENTS.md" != "$config_target" ]; then
+    mkdir -p "$CONFIG_ROOT"
+    config_alt="$CONFIG_ROOT/AGENTS.md"
+    if [ -e "$config_alt" ] || [ -L "$config_alt" ]; then
+        is_installer_instructions "$config_alt" || config_alt=""
+    fi
+    if [ -z "$config_alt" ]; then
+        warn "保留已存在条目（非本安装器创建）: $CONFIG_ROOT/AGENTS.md"
+    elif ! render_project_instructions "$config_alt"; then
+        warn "渲染失败：$config_alt"
+    elif [ "$CONFIG_SKIPPED" = true ]; then
+        warn "编排协议未生效：工程根 AGENTS.md 未覆盖，$TOOL 也不读取 $config_alt；请合并：cat $config_alt >> $config_target"
+    else
+        info "AGENTS.md → $(basename "$CONFIG_ROOT")/"
     fi
 fi
 
@@ -1661,17 +1799,20 @@ fi
 
 if [ "$LEVEL" = "project" ]; then
     if [ "$AGENTS_MD_TOOL" = true ]; then
-        if [ "$TOOL" = "codex" ] || [ "$TOOL" = "dsh" ]; then
-            if [ "$CONFIG_SKIPPED" = true ]; then
-                health_errors="${health_errors}\n  ${YELLOW}⚠${NC} 项目 AGENTS.md 未替换：插件编排协议未加载（skills/agents 已安装）"
-            elif [ ! -f "$PROJECT_ROOT/AGENTS.md" ]; then
-                health_errors="${health_errors}\n  ${RED}✗${NC} AGENTS.md missing in project root"; health_ok=false
-            fi
-        else
-            [ -f "$INVOCATION_DIR/AGENTS.md" ] || { health_errors="${health_errors}\n  ${RED}✗${NC} AGENTS.md missing in current directory"; health_ok=false; }
+        if [ "$CONFIG_SKIPPED" != false ]; then
+            health_errors="${health_errors}\n  ${YELLOW}⚠${NC} 项目 AGENTS.md 已存在，未覆盖（保留原文件）；编排协议未生效：$TOOL 只读工程根 AGENTS.md，需手动合并"
+        elif { [ "$TOOL" = "codex" ] || [ "$TOOL" = "dsh" ]; } && [ ! -f "$PROJECT_ROOT/AGENTS.md" ]; then
+            health_errors="${health_errors}\n  ${RED}✗${NC} AGENTS.md missing in project root"; health_ok=false
+        elif [ "$TOOL" != "codex" ] && [ "$TOOL" != "dsh" ] && [ ! -f "$INVOCATION_DIR/AGENTS.md" ]; then
+            health_errors="${health_errors}\n  ${RED}✗${NC} AGENTS.md missing in current directory"; health_ok=false
         fi
     else
         [ -f "$INVOCATION_DIR/CLAUDE.md" ] || { health_errors="${health_errors}\n  ${RED}✗${NC} CLAUDE.md missing in current directory"; health_ok=false; }
+        if [ "$CONFIG_SKIPPED" = true ]; then
+            health_errors="${health_errors}\n  ${YELLOW}⚠${NC} 项目 CLAUDE.md 已存在，未覆盖（保留原文件）；编排协议位于 $CONFIG_ROOT/CLAUDE.md"
+        elif [ "$CONFIG_SKIPPED" = "blocked" ]; then
+            health_errors="${health_errors}\n  ${YELLOW}⚠${NC} 项目 CLAUDE.md 与 $CONFIG_ROOT/CLAUDE.md 都是用户文件，均未覆盖：插件编排协议未加载"
+        fi
     fi
 else
     if [ "$AGENTS_MD_TOOL" = true ]; then

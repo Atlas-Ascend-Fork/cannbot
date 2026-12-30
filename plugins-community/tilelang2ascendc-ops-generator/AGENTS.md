@@ -263,8 +263,8 @@ Subagent 返回
 
 | 资源类型 | 路径 | 说明 |
 |---------|------|------|
-| API 文档 | `asc-devkit/docs/zh/api/` | 仲裁 API 争议时查阅 |
-| 官方示例 | `asc-devkit/examples/` | 仲裁开发争议时参考 |
+| API 文档 | `<asc-devkit>/docs/zh/api/` | 仲裁 API 争议时查阅 |
+| 官方示例 | `<asc-devkit>/examples/` | 仲裁开发争议时参考 |
 | 精度调试 Skill | `/tilelang2ascend-precision-tuning` | 仲裁精度争议时参考 |
 | 性能采集 Skill | `/ops-profiling` | 仲裁性能争议时参考 |
 | 历史成功任务 | `workflows/templates/archive_tasks/` | 仲裁开发模式争议时参考 |
@@ -277,6 +277,6 @@ Subagent 返回
 
 | Skill | 用途 | 使用阶段 |
 |-------|------|----------|
-| `ops/tilelang-op-design/SKILL.md` | 算子设计文档生成：技术约束检测、编程模式决策树、信息收集、Block 级设计 | Phase 3 Step 1 |
-| `ops/tilelang-op-develop/SKILL.md` | 算子代码生成：编码规范、GEMM/CV 融合、V 核并行化、TileLang 编程指南 | Phase 3 Step 2 |
-| `ops/tilelang-perf-optimization/SKILL.md` | 性能优化：反模式清单、优化指南、CV 同步调试、Cube 高级策略 | Phase 3 Step 1e, 2e（设计门禁）+ Step 4（性能迭代本体） |
+| `<skills>/tilelang-op-design/SKILL.md` | 算子设计文档生成：技术约束检测、编程模式决策树、信息收集、Block 级设计 | Phase 3 Step 1 |
+| `<skills>/tilelang-op-develop/SKILL.md` | 算子代码生成：编码规范、GEMM/CV 融合、V 核并行化、TileLang 编程指南 | Phase 3 Step 2 |
+| `<skills>/tilelang-perf-optimization/SKILL.md` | 性能优化：反模式清单、优化指南、CV 同步调试、Cube 高级策略 | Phase 3 Step 1e, 2e（设计门禁）+ Step 4（性能迭代本体） |

@@ -12,11 +12,12 @@ Phase 1: 环境准备 + 工程初始化  (复制算子文件 + 初始化 kernel 
 Phase 2: Case 精简           (tilelang2ascend-case-simplifier)
 Phase 3: 设计表达            (分支)
   ├─ 简单算子: 架构设计 + 设计串讲 (ops-direct-invoke: DESIGN.md + PLAN.md + WALKTHROUGH.md)
-  └─ 复杂算子: TileLang 设计  (tilelang2ascend-tilelang-designer + 退化检测 + 迭代)
+  └─ 复杂算子: TileLang 设计  (tilelang2ascend-tilelang-designer + 退化检测 + 迭代
+                               + 强制性能迭代，产出 perf_tuning/)
 Phase 4: AscendC 生成与验证   (分支)
   ├─ 简单算子: 开发实现 + 代码审查 + 修复循环 (ops-direct-invoke: 渐进式开发 + REVIEW.md + 最多3轮修复)
   └─ 复杂算子: 转译          (tilelang2ascend-translator + 退化检测 + 迭代)
-Phase 5: 性能分析            (ops-profiling --compare 模式)
+Phase 5: 性能分析            (ops-profiling --quick 模式，只做测量与归档)
 Phase 6: 全量验证
 Phase 7: Trace 记录 + 知识演进  (tilelang2ascend-trace-recorder: trace.md →
                                 经 tilelang2ascendc-knowledge 的 record 写入项目暂存库
@@ -97,7 +98,7 @@ bash ~/cannbot/plugins-community/tilelang2ascendc-ops-generator/init.sh project 
 bash ~/cannbot/plugins-community/tilelang2ascendc-ops-generator/init.sh project codex --target /path/to/your/operator-project
 ```
 
-> 本插件共 18 个 Skill：17 个来自子模块 `vendor/cannbot-skills`，1 个
+> 本插件共 21 个 Skill：20 个来自子模块 `vendor/cannbot-skills`，1 个
 > （`tilelang2ascendc-knowledge`）为插件本地。普通 `git clone` 即可，`init.sh` 会自动执行
 > `git submodule update --init --recursive vendor/cannbot-skills`；离线或 CI 场景仍可使用
 > `git clone --recurse-submodules ...` 获得完全可复现的 checkout。
@@ -108,7 +109,10 @@ bash ~/cannbot/plugins-community/tilelang2ascendc-ops-generator/init.sh project 
 >
 > 项目级安装把 skill / agent / 配置写入目标目录；全局级写入各工具的用户配置根（见下表），此时目标目录参数会被忽略。
 > 安装结束会逐个校验依赖 Skill 是否可达（缺失或断链会报错并以非零码退出），全部通过才返回 0。
-> 安装器只替换自己创建的软链：目标目录里同名的用户软链、真实文件/目录会被保留并告警，不会被删除。
+> 安装器只替换自己创建的条目：目标目录里同名的用户软链、真实文件/目录会被保留并告警，不会被删除。
+> Claude 的 `settings.json` 只合并本插件的 hook，其余设置原样保留；首次改动前备份为 `settings.json.bak.<时间戳>`。
+> 工程已有的 `CLAUDE.md` / `AGENTS.md` 同样保留，编排协议改写到工具配置目录下（如 `.claude/CLAUDE.md`）。其中只有 Claude Code 会加载 `.claude/CLAUDE.md`；AGENTS.md 类工具只读工程根，安装器会提示「编排协议未生效」并给出合并命令。
+> 全局级遇到已有的用户指令文件（如 `~/.claude/CLAUDE.md`、`~/.codex/AGENTS.md`）时按受管块合并，只替换本插件的那一段；首次改动前同样留有 `.bak.<时间戳>` 备份。早期版本整份写入的副本（以插件 frontmatter 开头）替换前也先备份；指令文件是软链时内容写进它指向的真实文件。
 > Codex / DSH 的项目根默认取最近的 `.git` 祖先（可用 `CANNBOT_PROJECT_ROOT` 覆盖）；显式传入目标目录时以参数为准。
 
 全局级安装位置：
@@ -148,25 +152,15 @@ bash ~/cannbot/plugins-community/tilelang2ascendc-ops-generator/init.sh project 
 `vendor/cannbot-knowledge` 中单独执行 `bash install.sh <tool> <project> contributor`。
 插件安装器不会自动写入 `cannbot-knowledge`。
 
-#### Claude Code（推荐）
+#### Claude Code
 
-**首选：Plugin Marketplace（一键安装）**
-
-```bash
-# 注册 marketplace（首次，GitCode 仓库需完整 URL）
-/plugin marketplace add https://gitcode.com/cann/cannbot.git
-
-# 安装插件
-/plugin install tilelang2ascendc-ops-generator@cannbot
-```
-
-**备选：init.sh 脚本**
+本插件目前没有登记在仓库的 Plugin Marketplace 里，请用 `init.sh` 安装：
 
 ```bash
-git clone https://gitcode.com/cann/cannbot.git
-cd cannbot/plugins-community/tilelang2ascendc-ops-generator
-bash init.sh project claude     # 项目级（当前目录）
-bash init.sh global claude      # 全局级
+git clone https://gitcode.com/cann/cannbot.git ~/cannbot
+cd /path/to/your/operator-project
+bash ~/cannbot/plugins-community/tilelang2ascendc-ops-generator/init.sh project claude   # 项目级
+bash ~/cannbot/plugins-community/tilelang2ascendc-ops-generator/init.sh global claude    # 全局级
 ```
 
 #### 其他工具
@@ -175,9 +169,9 @@ bash init.sh global claude      # 全局级
 <summary>OpenCode</summary>
 
 ```bash
-git clone https://gitcode.com/cann/cannbot.git
-cd cannbot/plugins-community/tilelang2ascendc-ops-generator
-bash init.sh project opencode                  # 项目级（默认，当前目录）
+git clone https://gitcode.com/cann/cannbot.git ~/cannbot
+cd /path/to/your/operator-project
+bash ~/cannbot/plugins-community/tilelang2ascendc-ops-generator/init.sh project opencode                  # 项目级（默认，当前目录）
 bash init.sh project opencode /path/to/proj    # 项目级，指定目录
 bash init.sh global opencode                   # 全局级
 ```
@@ -196,7 +190,7 @@ bash ~/cannbot/plugins-community/tilelang2ascendc-ops-generator/init.sh global c
 
 安装后在项目根生成 `.agents/skills/`（Skill 索引）与 `.codex/`（`agents/*.toml` 自定义 Agent 和 `AGENTS.md`）——Codex 的技能根与配置根是分开的；全局级分别落在 `~/.agents/skills/` 与 `~/.codex/`。
 
-> 项目级安装**不会覆盖**项目已有的 `AGENTS.md`；如需 CANNBot 编排配置，请手动合并插件自带的 `AGENTS.md`，或改用 `global` 级安装。
+> 项目级安装**不会覆盖**工程已有的 `AGENTS.md`（所有工具一致）：Codex 只读工程根，写到 `.codex/AGENTS.md` 的编排协议**不会生效**。安装器会给出合并命令 `cat .codex/AGENTS.md >> AGENTS.md`（追加的是按本工程渲染好的副本），也可改用 `global` 级安装。
 
 </details>
 
@@ -225,9 +219,9 @@ bash ~/cannbot/plugins-community/tilelang2ascendc-ops-generator/init.sh global d
 仅支持项目级安装。
 
 ```bash
-git clone https://gitcode.com/cann/cannbot.git
-cd cannbot/plugins-community/tilelang2ascendc-ops-generator
-bash init.sh project trae
+git clone https://gitcode.com/cann/cannbot.git ~/cannbot
+cd /path/to/your/operator-project
+bash ~/cannbot/plugins-community/tilelang2ascendc-ops-generator/init.sh project trae
 ```
 
 > 仅支持 Trae CLI；如使用 Trae IDE，需要在对话框手动创建智能体。
@@ -238,9 +232,9 @@ bash init.sh project trae
 <summary>Cursor</summary>
 
 ```bash
-git clone https://gitcode.com/cann/cannbot.git
-cd cannbot/plugins-community/tilelang2ascendc-ops-generator
-bash init.sh project cursor                    # 项目级
+git clone https://gitcode.com/cann/cannbot.git ~/cannbot
+cd /path/to/your/operator-project
+bash ~/cannbot/plugins-community/tilelang2ascendc-ops-generator/init.sh project cursor                    # 项目级
 bash init.sh project cursor /path/to/proj      # 项目级，指定目录
 bash init.sh global cursor                     # 全局级
 ```
@@ -253,9 +247,9 @@ bash init.sh global cursor                     # 全局级
 <summary>Copilot</summary>
 
 ```bash
-git clone https://gitcode.com/cann/cannbot.git
-cd cannbot/plugins-community/tilelang2ascendc-ops-generator
-bash init.sh project copilot                   # 项目级
+git clone https://gitcode.com/cann/cannbot.git ~/cannbot
+cd /path/to/your/operator-project
+bash ~/cannbot/plugins-community/tilelang2ascendc-ops-generator/init.sh project copilot                   # 项目级
 bash init.sh project copilot /path/to/proj     # 项目级，指定目录
 bash init.sh global copilot                    # 全局级
 ```
@@ -268,9 +262,9 @@ bash init.sh global copilot                    # 全局级
 <summary>CodeArts</summary>
 
 ```bash
-git clone https://gitcode.com/cann/cannbot.git
-cd cannbot/plugins-community/tilelang2ascendc-ops-generator
-bash init.sh project codearts                  # 项目级
+git clone https://gitcode.com/cann/cannbot.git ~/cannbot
+cd /path/to/your/operator-project
+bash ~/cannbot/plugins-community/tilelang2ascendc-ops-generator/init.sh project codearts                  # 项目级
 bash init.sh project codearts /path/to/proj    # 项目级，指定目录
 bash init.sh global codearts                   # 全局级
 ```
@@ -308,11 +302,14 @@ bash ~/cannbot/plugins-community/tilelang2ascendc-ops-generator/dsh/uninstall.sh
 | Agent | 原生 subagent 注册 | ✅ `.codex/agents/*.toml` 自定义 Agent | ⚠️ 仅角色定义参考（子 Agent prompt 驱动） |
 | Hook（文档门禁 / 精度门禁） | Claude settings.json / OpenCode plugin（TRAE / Cursor / Copilot / CodeArts 未适配） | ❌ 未适配 | ❌ 未适配（DSH 无项目级 hook 机制） |
 | 主配置 AGENTS.md | 目标目录 / 配置根 | ✅ 项目根 / `~/.codex` | ✅ 项目根 / `$DSH_HOME` |
+| 编排协议加载位置（项目级） | Claude：工程根 `CLAUDE.md` 与 `.claude/CLAUDE.md` 都加载；其余工具同 Codex | ⚠️ 只读工程根 `AGENTS.md`：工程已有该文件时，写到 `.codex/AGENTS.md` 的协议不生效，需按安装器提示手动合并 | ⚠️ 同 Codex（`.dsh/AGENTS.md` 不被读取） |
 | asc-devkit 本地文档软链 | 项目根 / 配置根（全局级） | ✅ 项目根 | ✅ 项目根 |
 
 Codex / DSH / TRAE / Cursor / Copilot / CodeArts 下的文档门禁与精度门禁未适配为 hook，改由 `AGENTS.md`、Agent 定义与 `SKILL.md` 的 prompt 约束承担；7 Phase 工作流、Skill 调用、Agent 调度与评测脚本执行不受影响。
 
 Claude 的 `settings.json` 只合并不覆盖：与本插件 hook 命令完全一致的旧条目换成安装器版本（包括清单里已经没有的事件），其余内容保留，写前备份。改过参数的旧条目视为用户内容，不会被替换，会与新条目并存（同一个门禁脚本会触发两遍），安装时会给出提示；`settings.json` 是软链时写进它指向的文件。
+
+「编排协议加载位置」按各宿主官方文档核对（OpenCode Instructions、Codex AGENTS.md、Cursor Rules、GitHub Copilot 自定义指令）：它们只读工程根起向上的 `AGENTS.md`，不读 `.<tool>/AGENTS.md`；TRAE / CodeArts 未找到读取该位置的说明，按不加载处理。
 
 ## 二、快速上手
 
@@ -385,11 +382,12 @@ bash <skills-root>/ops-profiling/scripts/msprof_profile_run.sh --batch \
 | Skill | 用途 | 适用路径 |
 |-------|------|---------|
 | `tilelang2ascend-case-simplifier` | 测试用例精简 | 所有 |
-| ops-direct-invoke (Architect + Developer + Reviewer) | 简单算子架构设计、开发实现、代码审查 | 简单算子 |
+| Agent 定义内置的 3-S / 4-S 步骤 | 简单算子架构设计、开发实现、代码审查 | 简单算子 |
+| `tilelang2ascendc-knowledge` | 暂存知识的检索与 Phase 7 写回 | Phase 3/4/7 |
 | `tilelang2ascend-tilelang-designer` | TileLang kernel 设计表达 | 复杂算子 |
 | `tilelang2ascend-translator` | TileLang→AscendC 转译 | 复杂算子 |
 | `tilelang2ascend-operator-project-init` | Kernel 工程初始化 | 所有 |
-| `ops-profiling` | 性能测试分析（--compare 模式） | 所有 |
+| `ops-profiling` | 性能测试分析（--quick 模式） | 所有 |
 | `tilelang2ascend-trace-recorder` | 执行记录生成 | 所有 |
 
 ## 四、常见问题
@@ -414,11 +412,11 @@ bash init.sh --help
 
 ### Q: TileLang 验证失败了怎么办？
 
-TileLang 当前主要用于设计表达，不是 correctness gate。若 TileLang 验证失败但设计意图正确，可跳过 TileLang 验证直接进入 AscendC 转译阶段。在 trace.md 中会记录跳过原因。
+TileLang 功能验证默认必须执行并通过。只有对照实验证明属于 TileLang 编译器/框架底层不支持时才允许跳过，并要在 trace.md 记录证据。TileLang 包不完整、远端评测环境连不上、NPU 设备无权限属于环境问题，流程会停止并报告，不会自行跳过。
 
 ### Q: AscendC 验证迭代上限是多少？
 
-最多 3 轮迭代。超过上限后停止并报告当前状态。
+A 类（编译/运行错误）最多 5 次，D 类（精度不匹配）最多 12 次（D-1 阶段 7 次 + D-2 阶段 5 次）。超过上限后停止并报告当前状态。简单算子的代码审查修复循环最多 3 轮。
 
 ---
 

@@ -95,10 +95,10 @@ Ascend C 算子自动生成：双路径（ops-direct-invoke / TileLang）设计�
 
 前置条件：Python ≥ 3.8、PyTorch ≥ 2.0、tilelang-ascend、CANN Toolkit（建议 ≥ 9.0.0）及可用 NPU 设备（Ascend 910 / 950 PR 等）。
 
-安装（当前面向 Claude Code）：
+安装（在算子工程根执行；`<tool>` 可取 `claude`、`opencode`、`codex`、`dsh`、`trae` 等）：
 
 ```bash
-cd plugins-community/tilelang2ascendc-ops-generator && bash init.sh project claude
+bash <cannbot>/plugins-community/tilelang2ascendc-ops-generator/init.sh project <tool>
 ```
 
 各客户端安装参数与使用方式见 [quickstart.md](../plugins-community/tilelang2ascendc-ops-generator/quickstart.md)。
