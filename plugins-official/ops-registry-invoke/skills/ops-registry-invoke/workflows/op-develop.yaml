@@ -773,7 +773,7 @@ nodes:
       - "Do not create or modify any file other than $WORK_DIR/.workflow/kernel-sub-graph.yaml; do not execute any branch task; do not write kernel code."
     depends_on:
       - gen-golden
-      - implement-tiling
+      - design-branches
     max_retries: 2
     on_exhaust: exit
   - id: kernel-impl
@@ -782,6 +782,7 @@ nodes:
     depends_on:
       - generate-kernel-subgraph
       - setup-xpu-server
+      - implement-tiling
   - id: blackbox-gen
     task_type: normal
     title: Generate the ACLNN ST case set (L0/L1/L2 plus oversized side tables)
