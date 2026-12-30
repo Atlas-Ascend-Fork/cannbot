@@ -210,22 +210,24 @@ def _reaches_jit(
 
 def _collect_impl_imports(
     test_tree: ast.Module, impl_module_stems: set[str]
-) -> dict[str, list[str]]:
-    """Collect ``from <stem> import X`` mappings from the test file.
+) -> dict[str, list[tuple[str, str]]]:
+    """Collect ``from <stem> import X [as Y]`` mappings from the test file.
 
-    Returns ``{stem: [imported_name_or_asname, ...]}``. Only ``from ... import``
+    Returns ``{stem: [(local_name, orig_name), ...]}``. Only ``from ... import``
     forms are honoured (the canonical pattern in test_*.py templates); plain
     ``import <mod>`` aliases are intentionally skipped because they would require
     attribute resolution that this rule does not attempt.
     """
-    result: dict[str, list[str]] = {}
+    result: dict[str, list[tuple[str, str]]] = {}
     for node in ast.walk(test_tree):
         if not isinstance(node, ast.ImportFrom):
             continue
         if node.module is None or node.module not in impl_module_stems:
             continue
         result.setdefault(node.module, []).extend(
-            alias.asname or alias.name for alias in node.names
+            (alias.asname or alias.name, alias.name)
+            for alias in node.names
+            if alias.name != "*"
         )
     return result
 
@@ -285,12 +287,14 @@ def _called_impl_imports(
     if test_tree is None:
         return {}
     impl_imports = _collect_impl_imports(test_tree, impl_stems)
-    all_imported = {name for names in impl_imports.values() for name in names}
+    all_imported = {
+        local_name for pairs in impl_imports.values() for local_name, _ in pairs
+    }
     called = _collect_called_in_test(test_tree, all_imported)
     return {
-        stem: [name for name in names if name in called]
-        for stem, names in impl_imports.items()
-        if any(name in called for name in names)
+        stem: [orig_name for local_name, orig_name in pairs if local_name in called]
+        for stem, pairs in impl_imports.items()
+        if any(local_name in called for local_name, _ in pairs)
     }
 
 

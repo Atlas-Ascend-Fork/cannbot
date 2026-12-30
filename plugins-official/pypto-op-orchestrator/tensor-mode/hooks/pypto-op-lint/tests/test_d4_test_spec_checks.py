@@ -462,3 +462,41 @@ def test_ol59_pass_with_both_integrated_and_module_tests(tmp_path: Path):
     write_file(op_dir / "modules" / "test_demo_module1.py", module_test)
     finding = run_rule(mod, op_dir, "OL60")
     assert finding.status == "PASS", finding.message
+
+
+def test_ol60_fail_when_test_aliases_pure_torch_entry(tmp_path: Path):
+    """Aliased import of a pure-PyTorch function must still resolve to orig_name and FAIL."""
+    mod = load_lint_module()
+    op_dir = build_stateless_op_dir(tmp_path, "demo")
+    impl = _jit_impl(wrapper_name="demo_wrapper", pure_entry_name="pure_torch_entry")
+    for alias in ("run_op", "demo_wrapper"):
+        test_src = (
+            "import torch\n"
+            f"from demo_impl import pure_torch_entry as {alias}\n"
+            "def test_case():\n"
+            "    x = torch.randn(4)\n"
+            f"    y = {alias}(x)\n"
+            "    torch.testing.assert_close(y, torch.zeros_like(x))\n"
+        )
+        _write_ol60_case(op_dir, impl, test_src, module=False)
+        finding = run_rule(mod, op_dir, "OL60")
+        assert finding.status == "FAIL", finding.message
+        assert "pure_torch_entry" in finding.message
+
+
+def test_ol60_pass_when_test_aliases_jit_wrapper(tmp_path: Path):
+    """Aliased import of a legitimate JIT-reaching wrapper must PASS."""
+    mod = load_lint_module()
+    op_dir = build_stateless_op_dir(tmp_path, "demo")
+    impl = _jit_impl(wrapper_name="demo_wrapper")
+    test_src = (
+        "import torch\n"
+        "from demo_impl import demo_wrapper as run_op\n"
+        "def test_case():\n"
+        "    x = torch.randn(4)\n"
+        "    y = run_op(x)\n"
+        "    torch.testing.assert_close(y, x)\n"
+    )
+    _write_ol60_case(op_dir, impl, test_src, module=False)
+    finding = run_rule(mod, op_dir, "OL60")
+    assert finding.status == "PASS", finding.message
