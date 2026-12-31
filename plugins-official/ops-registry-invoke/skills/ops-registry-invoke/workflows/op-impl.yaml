@@ -179,6 +179,11 @@ nodes:
     attr is never dropped or renamed. Consult the ascendc-registry-invoke-template skill''s add_example
     op_api pair for the code pattern; consult the samples corpus (runtime shallow clone: if $WORK_DIR/cannbot-skills has no .git, git clone --depth 1 https://gitcode.com/cann/cannbot-skills.git $WORK_DIR/cannbot-skills; use its ops/samples) when the template pattern does not cover
     this operator''s aclnn conventions.'
+  - 'Single-layer error reporting in `op_api/*.cpp`: when a lower validation helper (such as `CheckDtype*`,
+    `CheckFormat*`, or `CheckShape*`) already calls `OP_LOGE(...)`, upper callers (`CheckParams` /
+    `GetWorkspaceSize`) must propagate failure via `CHECK_RET` or `OP_LOGE_WITHOUT_REPORT` rather than
+    wrapping the helper in `CHECK_COND` or a second `OP_LOGE` (which emits duplicate `REPORT_ERROR_MESSAGE`
+    entries).'
   - 'Empty-tensor early return in `aclnn<OP_PASCAL>GetWorkspaceSize`: do not copy `add_example`''s input-empty
     `HasEmptyTensor(...)` early return into multi-output or reduction/normalization operators; return
     `ACLNN_SUCCESS` early only when ALL output tensors are empty (when an input is empty while any output
@@ -231,6 +236,8 @@ nodes:
   - 'Empty-tensor early return check: verifier inspects $WORK_DIR/op/op_api/aclnn_${OP_SNAKE}.cpp and
     confirms multi-output or reduction/normalization operators do not early-return `ACLNN_SUCCESS` on empty
     inputs while any output tensor remains non-empty.'
+  - 'No duplicate ACLNN error reporting: `python3 <ops-registry-invoke skill>/scripts/check_host_api_contracts.py
+    --op-dir $WORK_DIR/op --json` reports zero `aclnn_duplicate_error_report` findings.'
   - 'aclnn smoke green: $WORK_DIR/op/tests/aclnn/smoke.log exists, is non-empty, and shows the smoke case
     precision-PASS (TTK summary FAIL : 0 for the case).'
   - 'ND format check behavior: for each IO declaring ND without N/C/H/W dimension-meaning constraints or explicit format narrowing,
@@ -540,6 +547,9 @@ nodes:
   - 'Loaded-library evidence: grep -qF ''loading op_host .so'' $WORK_DIR/op/tests/tiling/ut-green.log && grep -qF $WORK_DIR/op/tests/tiling/dev-package
     $WORK_DIR/op/tests/tiling/ut-green.log.'
   - 'No hidden registration failure: ! grep -qi ''do not registe tiling struct'' $WORK_DIR/op/tests/tiling/ut-green.log.'
+  - 'OpDef dtype consistency and runtime platform info in tiling: `python3 <ops-registry-invoke skill>/scripts/check_host_api_contracts.py
+    --op-dir $WORK_DIR/op --json` reports zero `host_single_dtype_rejection` findings under `op_host/arch35/` and zero
+    `tiling_parse_platform_pinning` findings.'
   - 'The oracle ran unchanged: the green run''s total test count (the `[==========] N tests from M test suites ran` line of
     ut-green.log) equals the total recorded in $WORK_DIR/op/tests/tiling/ut-baseline.log (its `Running N tests` count); every
     test name listed in ut-baseline.log appears as a TEST_F in test_tiling_gtest.cpp; the source file remains the sole .cpp:

@@ -24,6 +24,7 @@
 | CODE.15 | 对用户 Workspace 各段追踪全量 shape 因子与分块因子；检查是否存在钳制、搜索预算或带替代回退的总量门控，记录无上界增长风险，不能以已有非零 Workspace 赋值代替。 |
 | CODE.17 | 对使用真实 TILING_KEY / TILING_KEY_IS 宏的自由内联函数检查 static 内部链接；区分同名变量、成员函数和 Kernel 入口，不机械给依赖实例状态的成员函数加 static，也不豁免现有宏禁用规则。 |
 | CODE.18 | 检查 Kernel/VF 循环内 `PIPE_S` 读取由 `PIPE_MTE2` 写入的 UB 数据（尤其是复用 `Mutex` 或同一块 UB 缓冲时，注意 `Mutex` 不负责 `PIPE_S` 同步）是否成对加上正向 `HardEvent::MTE2_S` 与反向 `HardEvent::S_MTE2`；并检查按运行时秩或长度只填前几项的固定大小局部结构体/栈数组是否在声明处零初始化（`= {}`），避免编译器投机读取未写槽位触发 `initcheck` 未初始化读。 |
+| CODE.20 | 检查 Host 推导、ACLNN 报码与元数据契约：(1) `op_host/*_infershape.cpp`（含 V1 `COMMON_INFER_FUNC_REG`）和 `op_graph/*_graph_infer.cpp` 的参数校验失败分支须使用 `OP_LOGE_FOR_INVALID_*` 或结构化报错宏，不得只调裸 `OP_LOGE(...)` 导致 GE 返回 `EZ9999`；(2) `op_api/*.cpp` 中下层辅助函数已调 `OP_LOGE` 报码时，上层不得再用 `CHECK_COND` 或第二次 `OP_LOGE` 重复报码（应使用 `CHECK_RET` 或 `OP_LOGE_WITHOUT_REPORT`）；(3) `OpDef` 与 `op_graph/*_proto.h` `REG_OP` 的输入/输出端口名、必填/可选/动态类型及 dtype 集合须一致，且不得在 `OpDef` 声明多种 dtype 时由 Host 单值 `!=` 拒掉其中一种；(4) `TilingParse` 回调不得将运行时核数或 UB 容量固化写入 `CompileInfo`；(5) `OpDef` 声明 `DynamicRankSupportFlag(true)` 时，`InferShape` 不得无条件拒收未知 rank（`[-2]`）；(6) 禁止通过 CMake 钩子或构建脚本后置改写生成的 `aic-*-ops-info.json` 能力位去覆盖 `OpDef` 声明。由 `scripts/check_host_api_contracts.py --op-dir $WORK_DIR/op [--vendor-dir ...]` 执行确定性检查。 |
 
 ## 队列容量与入队契约
 

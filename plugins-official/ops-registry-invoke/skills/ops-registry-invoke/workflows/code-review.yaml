@@ -103,6 +103,12 @@ nodes:
     supplemental checks and reporting instructions to the existing review. Record each checklist ID
     and its conclusion in CODE_REVIEW.md; findings may cite the reviewed sources, Golden/plugins,
     specifications or compatibility baseline. Existing review rules and fix permissions remain in force.'
+  - 'Run the deterministic host/API contract check `python3 <ops-registry-invoke skill>/scripts/check_host_api_contracts.py
+    --op-dir $WORK_DIR/op --vendor-dir $WORK_DIR/dev-package/vendors/<OpPascal> --json` and record its result under
+    `CODE.20` in CODE_REVIEW.md; every reported finding (`infershape_bare_op_loge`, `aclnn_duplicate_error_report`,
+    `opdef_reg_op_port_mismatch`, `opdef_proto_dtype_mismatch`, `host_single_dtype_rejection`,
+    `tiling_parse_platform_pinning`, `dynamic_rank_infershape_mismatch`, `ops_info_capability_patch`) becomes a FAIL
+    finding citing the reported file:line.'
   - 'Apply the four code↔design conformance checks explicitly over the package and record each
     conclusion with its evidence under $WORK_DIR/code-review/checks/<check>.md: (1) scalar mainchain
     — no hand-written scalar transcendental approximation (`KScalar*`, libm `expf`/`logf`/`powf`/`tanhf`,
