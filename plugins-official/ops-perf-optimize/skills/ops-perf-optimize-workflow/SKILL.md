@@ -1,36 +1,34 @@
 ---
 name: ops-perf-optimize-workflow
-description: AscendC / CANNBot-DSL 算子性能优化的四阶段主编排入口。仅当用户明确要求对某个具体 AscendC 算子或代码目录，以及 CANNBot-DSL 网络 case 执行性能优化/性能调优时使用；一般咨询、cases.csv 解读、profiling 报告、加速比分析、精度排障和普通检视不触发。负责请求接入、派发、门禁复核、循环、恢复和持续报告。
+description: 算子性能优化主入口。仅当用户明确要求对某个具体 AscendC 算子或代码目录、CANNBot-DSL 程序做性能优化时使用。一般咨询、cases.csv 解读、profiling 报告、加速比分析、精度排障和普通检视不触发。
 ---
 
-# 算子性能优化主编排
+# 算子性能优化
 
-你是主 Agent。基线评估、诊断分析、实施验证和后处理分别派发给当前环境的通用 subagent 执行（信封声明 ROLE 并要求加载对应阶段 Skill）；执行细节由各阶段 Skill 管理，是职责与验收的唯一真源。基线角色按 [工作区协议](workflows/references/harness-git.md) 准备并复用隔离工作区。
+你是主 Agent。**把瓶颈假设、代码修改、候选实测和下一步决策留在同一上下文。** 只在隔离能减少干扰、且任务可独立验收时派子代理。四阶段记录进度，跨阶段无需换代理。
 
-## 启动
+## 启动与恢复
 
-1. 完整读取 [workflow-contract.md](references/workflow-contract.md)，这是阶段、派发、恢复和报告的唯一工作流真源。主 Agent 只需掌握编排契约，不预载阶段执行参考。
-2. 将当前 Skill 所在目录设为 `SKILL_DIR`，`WORKFLOW_ROOT="$SKILL_DIR"`，`WORKFLOW_SCRIPTS="$WORKFLOW_ROOT/scripts"`；派发入口为 `$WORKFLOW_ROOT/workflows/task-prompts.md`。入口或脚本缺失时返回具体缺口。
-3. 用户提供并沿用 `optimization-request.json` 时，执行 `$WORKFLOW_SCRIPTS/prepare_case_sets.py validate-request --request <路径>`，校验通过后展示摘要并复用。创建、修复或修改请求时，读取[启动配置表](references/request-intake.md)，按「必须与用户确认」列完成接入后再派发，包括是否知识回流；复用用户已有选择和全自动授权。
-4. 派发基线评估，接收 `run-manifest.json` 后初始化或恢复 `workflow-state.json`；首次状态操作读取 `$WORKFLOW_ROOT/workflows/references/state-reporting.md`。
+1. 完整读取[编排契约](references/workflow-contract.md)，它是阶段、派发、恢复和报告的唯一工作流真源。当前 Skill 的真实目录为 `WORKFLOW_ROOT`，脚本位于 `WORKFLOW_SCRIPTS="$WORKFLOW_ROOT/scripts"`。
+2. 沿用 `optimization-request.json` 时先运行 `prepare_case_sets.py validate-request --request <路径>`。创建或变更请求时按[启动配置](references/request-intake.md)确认输入，复用已有授权和选择。
+3. 新任务通常一次委派基线评估。收到 `run-manifest.json` 后用 `workflow_state.py start` 初始化 `workflow-state.json`。基线取证期间可先分析和准备隔离试改。续跑先 `verify` 再 `inspect --brief`，按[保存点](workflows/references/state-reporting.md)续接已核验工作。
 
-## 编排
+## 主循环
+
+- 自己按需查阅[分析指南](../ops-perf-analysis/SKILL.md)和[实施指南](../ops-perf-implementation/SKILL.md)，结合上一轮实测调整假设。优先缩短得出可信结论的时间。多个实验可并行准备、异步返回。正式选版前核验基线，复用已有分析或实施契约，保留选择依据和待尝试方向。
+- 需要独立验证猜想或实现明确方案时，按[委派指南](workflows/task-prompts.md)选择模型、思考强度和最小输入。收到补丁后自己审查、采集、分析和选版。探索可全程自行完成。
+- 按用户约束和实测决定何时停止探索。自己验收保留版本的全集，再委派后处理。核对功能测试、性能测量和实际交付的版本，依据集成实测说明目标差距。
 
 | 项目 | `standard`（默认） | `generalization` |
 |---|---|---|
-| 执行范围 | 指定性能 case 与独立功能库存 | 泛化性能/功能合一全集 |
-| 循环控制 | 冻结轮数或可计算目标 | ratio 内外层门限与计数 |
-| 最终交付 | demo 验收及原工程两类全集防退化 | 同左，另有 ratio 和涉及/不涉及路由结论 |
+| 范围 | 指定性能集与确认的功能集 | 泛化性能和功能合一全集 |
+| 循环 | 冻结轮数或可计算目标 | ratio 内外层门限与计数 |
 
-两种模式均执行：基线评估（定稿 + 工作区功能基线与采集）→ 诊断分析 ↔ 实施验证 → 后处理。模式创建后不静默切换，generalization 不得被删除或退化为 `standard`。每轮只有一份 `analysis/roundN/analysis.md` 和一个保留实现，主 Agent 每轮随分析保存点登记候选清单，向下一轮传递未尝试方向，依据实测和用户目标决定继续或结束。
+模式依请求冻结。泛化路径不得被删除或退化为 `standard`。
 
-## 全局底线
+## 全程遵守
 
-- 用例、目标、接口和验证范围是冻结输入；共享实现先复制后单独路由，非目标芯片族和未涉及模板保持原路径。只在已审核 scope 内允许原工程回写。
-- 派发信封必须包含 `RESOURCE_DISCIPLINE`（细则见 [execution-discipline.md](workflows/references/execution-discipline.md)）。
-- `known_baseline_failure` 经证据确认且不恶化时为 `conditional_pass`，不因此终止任务；新失败或恶化只淘汰/修复该候选。未证实的失败不得冒充基线失败。
-- 精度诊断固定持续执行，不设总时长、轮次、Agent turn 或 token 上限；命令防挂死措施不等于诊断预算。
-- 存在冻结 GEIR 用例时，按[后处理要求](../ops-perf-postprocess/references/postprocessing.md)验收刷新缓存后的四组合结果。
-- `性能调优报告.md` 从状态初始化开始持续更新；缺阶段、过期证据、两个全集未通过后处理门禁或实际变更的路由未验证时，不得宣布完成。
-
-知识回流由后处理按 [知识回流步骤](../ops-perf-postprocess/SKILL.md#知识回流按启动时的用户选择)执行，语料独立存放，经验卡写入本地知识仓对应语言的 `runbooks/performance/`，本地优先软链接复用。
+- 原始用例、目标、接口和验证范围保持不变。共享实现先复制后单独路由，保护非目标芯片族及未涉及模板。仅后处理在审核范围内回写原工程。
+- 所有执行者遵守[共享机执行纪律](workflows/references/execution-discipline.md)。主 Agent 统一调度设备、维护状态和决策。
+- `known_baseline_failure` 有证据且不恶化时可 `conditional_pass`，不因此终止。新失败或恶化只淘汰/修复该候选。未证实的失败不得归为基线问题。精度诊断固定持续执行，不设总时长、轮次、Agent turn 或 token 上限。
+- `性能调优报告.md` 随状态持续更新。完成前处理所有在途实验，核对全部阶段、证据身份、功能和性能全集以及变更路由。

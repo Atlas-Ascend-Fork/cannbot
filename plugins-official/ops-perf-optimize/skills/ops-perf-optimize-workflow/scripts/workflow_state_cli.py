@@ -20,7 +20,6 @@ from typing import Any
 import search_policy
 from summarize_performance_effects import recompute_summary, summary_dependency_paths
 
-
 STAGE_STATUSES = ("in_progress", "complete", "invalid", "skipped")
 TERMINAL_STATUSES = ("success", "failed", "blocked", "awaiting_operator")
 TERMINAL_REASON_CODES = (
@@ -32,10 +31,7 @@ TERMINAL_REASON_CODES = (
     "candidate_precision_regression",
     "no_material_improvement",
     "ceiling_bound",
-    # Honest budget stop: user-authorized rounds/objective budget is exhausted
-    # while the per-case ledger still has unresolved cases. Distinct from
-    # convergence claims (no_material_improvement/ceiling_bound), which are
-    # hard-gated on a fully terminal case ledger.
+    # The stop reason is independent of the measured outcome.
     "budget_exhausted",
     "structural_headroom_unrealized",
 )
@@ -43,7 +39,6 @@ TERMINAL_REASON_CODES = (
 # verdict artifact bound to the current reference implementation; "waived"
 # records an explicit operator decision.
 CASE_CONVERGE_STATUSES = ("converged", "waived")
-# Structural directions proposed by analysis must be resolved before success/completed.
 PHASES = ("baseline", "analysis", "implementation", "integration")
 UNRESOLVED_STRUCTURAL_STATUSES = ("not_attempted", "blocked_by_scope")
 STRUCTURAL_DIRECTION_STATUSES = (
@@ -197,6 +192,11 @@ def _add_control_commands(sub, handlers):
     group.add_argument("--decision")
     decision.add_argument("--question")
     decision.add_argument(
+        "--reopen",
+        action="store_true",
+        help="explicitly reopen a closed run with an authorized --decision",
+    )
+    decision.add_argument(
         "--performance-standard",
         type=json.loads,
         help="partial performance settings as JSON",
@@ -263,6 +263,11 @@ def _add_report_commands(sub, handlers):
         help="exact stage key; repeat for prerequisite stages",
     )
     inspect.add_argument("--recent", type=int, default=3)
+    inspect.add_argument(
+        "--brief",
+        action="store_true",
+        help="summarize stages, search and unresolved cases without events, even with --recent",
+    )
     render = _command(
         sub, "render", "render the live report from current state", handlers["render"]
     )
@@ -311,8 +316,11 @@ def _add_case_ledger_commands(sub, handlers):
 
 
 def build_parser(handlers, description) -> argparse.ArgumentParser:
+    import experiments
+
     result = argparse.ArgumentParser(description=description)
     sub = result.add_subparsers(dest="command", required=True)
+    experiments.add_parser(sub)
     _add_run_commands(sub, handlers)
     _add_control_commands(sub, handlers)
     _add_search_commands(sub, handlers)

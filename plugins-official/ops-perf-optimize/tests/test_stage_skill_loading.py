@@ -22,21 +22,13 @@ def test_stage_references_are_reachable_without_orchestrator() -> None:
     )
 
 
-def test_stages_dispatch_to_generic_subagent_and_primary_only_orchestrates() -> None:
-    """五个阶段统一派发通用 subagent + 阶段 Skill，不注册命名专家 agent。"""
-    assert not (ROOT / "agents").exists(), "agents/ 目录应已移除（阶段走通用 subagent）"
-    routes = (
-        ROOT / "skills" / "ops-perf-optimize-workflow" / "workflows/task-prompts.md"
-    ).read_text()
-    contract = (
-        ROOT / "skills/ops-perf-optimize-workflow/references/workflow-contract.md"
-    ).read_text()
-    assert "通用 subagent" in contract
-    for role, skill in STAGE_SKILLS.items():
-        row = next(
-            line for line in routes.splitlines() if line.startswith(f"| `{role}` |")
-        )
-        assert row.split("|")[-2].strip() == f"通用 subagent + `{skill}`", row
+def test_primary_enters_workflow_and_loads_loop_guides_directly() -> None:
+    assert not (ROOT / "agents").exists()
+    entry = ROOT / "skills/ops-perf-optimize-workflow/SKILL.md"
+    for stage in ("analysis", "implementation"):
+        guide = STAGE_SKILLS[stage]
+        assert f"](../{guide}/SKILL.md)" in entry.read_text()
+        assert "主 Agent" in (entry.parent.parent / guide / "SKILL.md").read_text()
     primary = (ROOT / "AGENTS.md").read_text().split("---", 2)[1]
     assert set(re.findall(r"^  - ([\w-]+)$", primary, re.M)) == {
         "ops-perf-optimize-workflow"

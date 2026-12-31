@@ -33,7 +33,7 @@ def register(path, plan):
 
 
 @pytest.fixture
-def measurement(tmp_path, monkeypatch):
+def measurement(tmp_path, monkeypatch, mock_device_lease):
     paths = fixture(tmp_path, samples=False, count=1)
     plan = load(paths[0])
     register(paths[0], plan)
@@ -128,6 +128,60 @@ def next_plan(plan, old, destination):
         }
     }
     return plan, register(destination, plan)
+
+
+def test_prepare_reuse_matches_full_side_before_registration(measurement, tmp_path):
+    plan_path, registration, plan, calls = measurement
+    old = tmp_path / "first"
+    collector.collect(plan_path, registration, old)
+    source = old / "collection.json"
+    draft = tmp_path / "draft.json"
+    destination = tmp_path / "reusable.json"
+    plan["identities"]["candidate"]["runner"].append("--change")
+    write(draft, plan)
+    before = draft.read_bytes()
+    result = collector.prepare_reuse(draft, source, destination)
+    assert result["reused_count"] == 1
+    assert draft.read_bytes() == before
+    with pytest.raises(FileExistsError):
+        collector.prepare_reuse(draft, source, destination)
+    bound = load(destination)
+    assert set(bound["reuse"]) == {"baseline"}
+    collector.collect(destination, register(destination, bound), tmp_path / "second")
+    assert len(calls) == 3
+    plan["identities"]["baseline"]["runner"].append("--changed")
+    write(draft, plan)
+    rejected = tmp_path / "invalid.json"
+    with pytest.raises(ValueError, match="identical reference"):
+        collector.prepare_reuse(draft, source, rejected)
+    assert not rejected.exists()
+
+
+def test_formal_collection_waits_for_screening_and_rechecks_inputs(
+    measurement, tmp_path, monkeypatch, mock_device_lease
+):
+    import fcntl
+    import device_lease
+
+    plan_path, registration, plan, calls = measurement
+    with (mock_device_lease / "ops-perf-device-0.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+
+        def switch(_):
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            write(plan_path, {**plan, "effect_case_id": "other"})
+
+        # Exercise the polling fallback on hosts without flock(1).
+        lookup = device_lease.shutil.which
+        monkeypatch.setattr(
+            device_lease.shutil,
+            "which",
+            lambda name: None if name == "flock" else lookup(name),
+        )
+        monkeypatch.setattr(device_lease.time, "sleep", switch)
+        with pytest.raises(ValueError, match="plan changed while queued"):
+            collector.collect(plan_path, registration, tmp_path / "out", wait_seconds=5)
+    assert calls == []
 
 
 def test_new_candidate_reuses_baseline_and_keeps_original_receipts(

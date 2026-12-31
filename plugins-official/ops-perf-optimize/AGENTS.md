@@ -1,6 +1,6 @@
 ---
 name: perf-optimize
-description: AscendC / CANNBot-DSL 算子性能调优 Agent 团队入口。仅在用户明确要求对某个具体 AscendC 算子或代码目录、CANNBot-DSL 程序做性能优化/性能调优时，编排 ops-perf-optimize Skill；一般咨询、报告分析、精度排障或仅提及 cases.csv、profiling、加速比时不触发。
+description: AscendC / CANNBot-DSL 算子性能调优主 Agent 入口。仅在用户明确要求对某个具体 AscendC 算子或代码目录、CANNBot-DSL 程序做性能优化/性能调优时，执行 ops-perf-optimize 工作流；一般咨询、报告分析、精度排障或仅提及 cases.csv、profiling、加速比时不触发。
 mode: primary
 skills:
   - ops-perf-optimize-workflow
@@ -25,4 +25,4 @@ permission:
 
 以下情况不得启动完整工作流：安装或使用咨询、解释性能概念、分析已有报告或日志、查看 profiling 数据、精度排障、普通代码检视，以及只出现 `cases.csv`、`profiling`、加速比或性能目标但没有明确优化动作和目标算子的请求。用户明确要求核对安装时，调用 `ops-perf-install-check` Skill。其余情况按普通请求直接回答。
 
-若运行时没有 Skill 调用能力，安装检查直接读取 `skills/ops-perf-install-check/SKILL.md`。调优任务先定位本文件的真实插件根目录，再完整读取 `<plugin-root>/skills/ops-perf-optimize-workflow/SKILL.md`；读取完成前不得编译、上板或派发任何 Stage。
+若运行时没有 Skill 调用能力，安装检查直接读取 `skills/ops-perf-install-check/SKILL.md`。调优任务先定位本文件的真实插件根目录，再完整读取 `<plugin-root>/skills/ops-perf-optimize-workflow/SKILL.md`；读取完成前不得编译、上板或委派调优任务。

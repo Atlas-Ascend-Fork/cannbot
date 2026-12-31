@@ -1,11 +1,11 @@
 ---
 name: ops-perf-postprocess
-description: 用于将验收后的性能优化 demo 回集成原工程，保护非目标芯片族并对两个全集检查退化及原代码回路由。触发：仅由 ops-perf-optimize 工作流按阶段派发时使用。
+description: ops-perf-optimize 的一次性后处理任务。集成已验收版本，保护非目标芯片族，检查功能和性能全集与回路由，按配置整理经验。
 ---
 
 # 后处理
 
-从派发信封读取 `WORKFLOW_ROOT`、`WORKFLOW_SCRIPTS`、`REQUEST`、`RUN_MANIFEST`、`WORKFLOW_STATE`、`CODE_DIR`、`TARGET_SOCS` 和输入/输出路径；manifest/state 必须已初始化并通过身份核验。只执行当前阶段，返回状态、产物绝对路径、源码/二进制 SHA、门禁与未决项，不以对话替代产物。输入缺失、证据身份不一致、阶段前置未满足或缺少写入范围时返回主 Agent，不猜测环境或权限。
+读取主 Agent 核验的 `RUN_MANIFEST`、工作区、final 身份、验收证据和允许回写的范围。脚本目录 `WORKFLOW_SCRIPTS` 为 `WORKFLOW_ROOT` 下的 `scripts/`。按清单读取设备和策略，遇到冲突或需扩大范围时先返回差异。主 Agent 负责状态登记。
 
 ## 语言路由
 
@@ -20,9 +20,9 @@ description: 用于将验收后的性能优化 demo 回集成原工程，保护�
 
 ## 知识回流（按启动时的用户选择）
 
-读取冻结的 `manifest.configuration.experience_policy`。`id=disabled` 时跳过本节，在现有 `VERIFY_REPORT.md` 记录用户选择不回流；开启时按下述逐轮追溯整理经验。
+读取冻结的 `manifest.configuration.experience_policy`。`id=disabled` 时跳过本节，在现有 `VERIFY_REPORT.md` 记录用户选择不回流；开启时按下述逐轮追溯整理经验。可在交付后独立异步处理。先在验收报告注明回流状态和独立记录位置，后续结果写入该位置，已登记的验收证据保持不变。
 
-**先核对来源与轮次。** 根据用户指定范围及 request/manifest/state 确认任务和 run 根目录；回顾多个任务时分别列出，不以一个现成蒸馏文件代表全部来源。逐轮读取 `analysis.md`、实施契约、`selection.json`、本轮/累计 effect 及其原始证据，沿最终保留实现追溯早期晋升轮次；诊断轮、未完成轮和缺失材料分别注明。精确移植或复用已有实现时，沿契约引用补读其来源改法与已有实验，不把“移植”当作没有优化方法。
+**先核对来源与轮次。** 根据用户指定范围及 request/manifest/state 确认任务和 run 根目录；回顾多个任务时分别列出，不以一个现成蒸馏文件代表全部来源。逐轮核对已有分析记录或实施契约、`selection.json`、本轮/累计 effect 及其原始证据，沿最终保留实现追溯早期晋升轮次；诊断轮、未完成轮和缺失材料分别注明。精确移植或复用已有实现时，沿契约引用补读其来源改法与已有实验，不把“移植”当作没有优化方法。
 
 **从 case 效果提炼方法。** 先定位有实测提升的轮次与 case，再整理失败、诊断和未验证路线；最终目标未达、后续回退或某方案未保留，都不能抹去先前有效提升或局部收益。将实际方法、适用分支、case/shape、比较双方身份、耗时/差值或加速比、统计口径、采用状态与证据对应起来。候选效果与最终保留效果、本轮增量与原始基线累计效果分别说明；仅有组合实验时记录组合收益，不给单项改法分摊加速比。
 
@@ -30,7 +30,7 @@ description: 用于将验收后的性能优化 demo 回集成原工程，保护�
 
 先抽象“问题或机制—具体方法—适用边界”，据此确定通用标题和文件名；去掉来源算子名后仍应能理解并检索该方法。具体算子、方向和轮次作为案例来源保留在正文及检索别名中，不直接沿用任务名或旧材料标题。检索交接先用不带来源算子名的短查询核对方法入口，再用来源名查询核对案例入口；阅读全文确认命中的方法与适用边界，区分实测成功、失败和未验证结论。
 
-1. **定位并复用。** 从派发的 `KB_ROOT` 或工程 `.cannbot/knowledge.env` 定位知识仓，读取目标仓的 AGENTS、Registry、Profile 和已有 Ingest 入口；语料使用用户指定的语料仓或独立目录。先查同平台、同语言、同问题的卡片并阅读全文，再决定更新、合并或新建，沿用接收仓的工具和格式。
+1. **定位并复用。** 从已确认的 `KB_ROOT` 或工程 `.cannbot/knowledge.env` 定位知识仓，读取目标仓的 AGENTS、Registry、Profile 和已有 Ingest 入口；语料使用用户指定的语料仓或独立目录。先查同平台、同语言、同问题的卡片并阅读全文，再决定更新、合并或新建，沿用接收仓的工具和格式。
 2. **集中存放语料。** 一个优化任务使用一个独立语料目录。已有语料仓时直接写入其 `ops-perf-optimize-corpus/<task-id>/`（已有目录约定优先）；未指定时使用 `$OUTPUT_DIR/integration/corpus-data/<task-id>/`。其中 `before_code/`、`after_code/`、`trajectory/`、`optimization_records/` 分别组织冻结基线源码、最终验收源码、真实可见的优化会话及各轮原始记录。保留失败和未采用方案，缺失材料据实列明。
 3. **优先软链接。** 本地整理直接引用现有文件；需要目录视图时用相对软链接连接到稳定的原件，复用已有链接，不重复复制源码、日志、会话或整棵 run 目录。优化前后代码按冻结 commit/tree 定位，避免链接到仍会变化的工作树。只有脱敏、归档或接收仓需要独立文件时才生成必要副本，并登记原件与副本的身份、变换和对应关系。
 4. **经验直接回流到本地知识库。** 本轮已回流经验统一使用 Runbook，按冻结 backend 写入下表中的 `runbooks/performance/`，不另投 `optimizations/`。遵循目标仓 Runbook Profile 和已有 Ingest/轨迹摄入流程，记录触发条件、检查与探针、原始观测、采用/避免/重试条件及验证信号，区分观察、推断与未验证结论。语料保留在独立目录，卡片引用语料来源；同一正文只维护一份，不在语料目录或插件中另存卡片副本。
@@ -66,13 +66,13 @@ description: 用于将验收后的性能优化 demo 回集成原工程，保护�
 
 ## 代码检视（选中时）
 
-启用 `CODE_REVIEW_SKILL` 时，按 `CONDITIONAL_SKILLS` 的绝对路径读取并执行该 Skill。AscendC 用本地文件检视模式，DSL 按修改的源码和 diff 检视。以集成前的版本与最终集成版本为准，只检视本次改动。将所用 Skill、版本范围、检视发现或无发现结论写入 `$OUTPUT_DIR/integration/code-review.md`，随阶段产物登记。若最终无代码差异，记录版本范围和空 diff 结论。
+清单启用 `code_review_skill` 时，按主 Agent 提供的绝对路径读取并执行对应 Skill。AscendC 用本地文件检视模式，DSL 按修改的源码和 diff 检视。以集成前的版本与最终集成版本为准，只检视本次改动。将所用 Skill、版本范围、检视发现或无发现结论写入 `$OUTPUT_DIR/integration/code-review.md`，随阶段产物登记。若最终无代码差异，记录版本范围和空 diff 结论。
 
 ## AscendC 执行与交付
 
 1. 读取 [postprocessing.md](references/postprocessing.md)，核对最终保留 commit（final 标签）的全集证据、workspace-manifest、兼容矩阵和冻结集合。
 2. 按[合并协议](references/merge-protocol.md)核对目标分支，保留注册或直调原入口。计划由主 Agent 冻结后实施，有并发改动先返回冲突证据。合并后用 `git_workspace.py merge-check` 判断能否复用两套全集的证据。
-3. 加载 共享源码隔离路由（`$WORKFLOW_ROOT/workflows/references/source-isolation.md`）与 `ops-perf-acceptance-criteria` 的精度、性能采集与抖动路由；按基线 `source-compatibility.md` 中的 NpuArch 归族，在目标设备上验证并记录实际型号；审阅同族泛化，不得新增具体型号专属门禁，回写 diff 中不得写死核数/UB/L2 等硬件参数（同族资源差异以实际平台查询处理）。
+3. 加载 共享源码隔离路由（`$WORKFLOW_ROOT/workflows/references/source-isolation.md`）与 `ops-perf-acceptance-criteria` 的精度、性能采集与抖动路由；按基线工作区清单的 `source_compatibility` 或 `source-compatibility.md` 中的 NpuArch 归族，在目标设备上验证并记录实际型号；审阅同族泛化，不得新增具体型号专属门禁，回写 diff 中不得写死核数/UB/L2 等硬件参数（同族资源差异以实际平台查询处理）。
 4. 执行原工程前后功能全集、性能全集精度与逐 case 性能检查；冻结的预期报错行按参考文档检查前后错误语义，不编造 kernel 耗时。选择回路由时按真实输入谓词回原代码，新身份完整复验。无优化时仍交付有覆盖证据的 no-op。
 5. 存在冻结 GEIR 用例时，按[四组合验收要求](references/postprocessing.md)核对新鲜证据。
 6. 仅用户要求 CANN-Bench 时读取 `$WORKFLOW_ROOT/workflows/cannbench-a5-baseline-collection.md`。
@@ -84,4 +84,4 @@ description: 用于将验收后的性能优化 demo 回集成原工程，保护�
 2. 回到原 Python 调用链一次验收：功能用例就是性能用例，同一冻结集合先按原 pytest/checker/golden 判精度，再按统一采集协议做 before/after 性能对比，不另造额外验证集，整体越快越好。
 3. 交付目标 SoC 的 `postprocess-performance-<soc>.json`、回路由证据（如有）、stage=integration 的 `dsl-compile-evidence.json` 与 `VERIFY_REPORT.md`。冻结集合的功能和性能检查均须通过后处理门禁。快进合并时，复用已有全集结果须提交 `merge-equivalence.json`，证明合入版本与已验收版本等价。最终报告引用集成后的真实身份。启用 schedule_policy 时按调度契约提交带 integration 链的 runtime conformance gate。细则见 [DSL 回集成](references/dsl-integration.md)。阶段产物写入 `$OUTPUT_DIR/integration/`。
 
-需要调用工具时使用 `$WORKFLOW_SCRIPTS/`；写进度或提交保存点时按需读取 `$WORKFLOW_ROOT/workflows/references/state-reporting.md`。保持现有 phase/round/gen 键，代码与证据身份不变时复用已有结果。阶段内不加载主编排 Skill `ops-perf-optimize-workflow` 或其他阶段 Skill；工程机械能力与共享验证能力按上述路由调用。
+交付集成后的源码与实际加载身份、门禁结论、报告路径和未决项。已核验且身份不变的证据可按合并协议复用。

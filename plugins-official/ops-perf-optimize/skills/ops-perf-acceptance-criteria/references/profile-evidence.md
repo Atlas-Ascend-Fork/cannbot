@@ -43,6 +43,8 @@ nohup python "$WORKFLOW_SCRIPTS/collect_profile.py" \
 
 注册收据独占创建并登记到 workflow-state。采集目录绑定 plan 与 registration，同计划恢复时复用成功 slot。每 attempt 保留命令、环境、起止时间、退出码及原件，逐 slot 落盘。
 
+有已完成采集时，在注册前执行 `collect_profile.py --plan draft.json --reuse-from previous/collection.json --out plan.json`，自动匹配原版与已有实现身份。匹配唯一且通过全部收据检查后，使用新的 `plan.json` 正常注册。匹配失败时先查明差异，按需补测。已注册计划保持不变。
+
 `reuse` 引用已完成 collection 中指定版本的全部样本。身份、输入、设备、环境、工具、频率策略和协议一致时，沿用原编号和收据，保留 `reused_from`。补测用新计划和新目录，只采新增编号。
 
 已有原件的 `needs_review` 先恢复解析，原 attempt 和失败日志保存在 `recovery-*` 中，必要字段通过后继续采集。完整诊断报告按需生成。仅无已发布报告且无 export 原件的失败允许新 attempt。

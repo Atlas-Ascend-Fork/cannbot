@@ -61,11 +61,8 @@ def raw_csv(root, variant, pid, duration, frequency=1650, **updates):
 
 
 def fake_capture(monkeypatch, plan, frequency=1650):
-    """Simulate only the CLI and device. Use production capture, validation and recovery."""
+    """Simulate the CLI and device binding alongside the mock_device_lease fixture."""
     calls = []
-    import device_lease
-
-    monkeypatch.setattr(device_lease, "observe", lambda device: {"device": device})
     monkeypatch.setattr(
         backend.device_context, "probe", lambda *args: plan["device_binding"]
     )

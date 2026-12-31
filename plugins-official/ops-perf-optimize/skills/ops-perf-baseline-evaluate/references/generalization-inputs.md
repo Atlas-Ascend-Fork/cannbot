@@ -1,6 +1,6 @@
 # 泛化输入与冻结集合
 
-泛化用例必须性能/功能合一：每条 case 同时包含性能采集所需的 shape/dtype/attrs 和可信 golden、比较器、阈值。用户提供时直接冻结；未提供时由 baseline 角色的通用 subagent 执行生成参考，默认生成 1000 条 L0，并调用：
+泛化用例必须性能/功能合一：每条 case 同时包含性能采集所需的 shape/dtype/attrs 和可信 golden、比较器、阈值。用户提供时直接冻结；未提供时由基线执行者按生成参考处理，默认生成 1000 条 L0，并调用：
 
 ```bash
 python3 "$WORKFLOW_SCRIPTS/prepare_case_sets.py" attach-generalization \

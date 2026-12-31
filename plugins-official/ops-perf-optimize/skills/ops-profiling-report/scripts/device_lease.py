@@ -77,8 +77,63 @@ def observe(device):
     return result
 
 
+def _acquire(fd, device, timeout):
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError as exc:
+        helper = shutil.which("flock") if timeout > 0 else None
+        if helper:
+            # A polling waiter can miss every handoff to other queued users.
+            # flock(1) waits on the same open file description. The parent
+            # retains the lock when the helper exits, without reopening a path.
+            with timed("device_wait_seconds"):
+                status = subprocess.run(
+                    [helper, "-w", f"{timeout:.6f}", str(fd)], pass_fds=(fd,)
+                ).returncode
+            if status == 0:
+                # Also fail closed if an incompatible helper returned success.
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return
+            if status != 1:
+                raise OSError(
+                    f"device {device} flock failed with exit {status}"
+                ) from exc
+        raise BlockingIOError(f"device {device} busy, resume on release") from exc
+
+
 @contextmanager
-def lease(device, log):
+def _lease_probe(device, stream, start):
+    try:
+        with probe_session():
+            yield
+    finally:
+        end = observe(device)
+        review = bool(
+            end.get("active_percent")
+            or set(end.get("pids", [])) - set(start.get("pids", []))
+        )
+        stream.write(json.dumps({"after": end, "review": review}) + "\n")
+
+
+@contextmanager
+def _lease_locked(device, log, timeout, fd):
+    with os.fdopen(fd, "rb") as lock:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("device lock must be a regular file")
+        _acquire(fd, device, timeout)
+        with Path(log).open("a") as stream:
+            with timed("device_wait_seconds"):
+                start = observe(device)
+            stream.write(json.dumps({"before": start}) + "\n")
+            stream.flush()
+            if start.get("active_percent", 0):
+                raise BlockingIOError(f"device {device} active, defer timing")
+            with _lease_probe(device, stream, start):
+                yield
+
+
+@contextmanager
+def lease(device, log, timeout=0):
     """Acquire after binding, release after the batch, including on failure."""
     if type(device) is not int or device < 0:
         raise ValueError("expected physical device ID")
@@ -87,45 +142,60 @@ def lease(device, log):
         return
     path = Path(f"/tmp/ops-perf-device-{device}.lock")
     fd = os.open(path, os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644)
-    with os.fdopen(fd, "rb") as lock:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise ValueError("device lock must be a regular file")
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise BlockingIOError(f"device {device} busy, resume on release") from exc
-        with Path(log).open("a") as stream:
-            with timed("device_wait_seconds"):
-                start = observe(device)
-            stream.write(json.dumps({"before": start}) + "\n")
-            stream.flush()
-            if start.get("active_percent", 0):
-                raise BlockingIOError(f"device {device} active, defer timing")
-            try:
-                with probe_session():
-                    yield
-            finally:
-                end = observe(device)
-                review = bool(
-                    end.get("active_percent")
-                    or set(end.get("pids", [])) - set(start.get("pids", []))
-                )
-                stream.write(json.dumps({"after": end, "review": review}) + "\n")
+    with _lease_locked(device, log, timeout, fd):
+        yield
+
+
+def _try_device(device, devices, stack, log, deadline):
+    remaining = deadline - time.monotonic() if len(devices) == 1 else 0
+    try:
+        stack.enter_context(lease(device, log, remaining))
+    except BlockingIOError:
+        if len(devices) == 1 and time.monotonic() >= deadline:
+            raise
+        return False
+    return True
+
+
+def _scan_devices(devices, stack, log, deadline):
+    for device in devices:
+        if _try_device(device, devices, stack, log, deadline):
+            return device
+    return None
 
 
 @contextmanager
-def reserve(devices, log):
-    """Try the caller's authorized physical IDs once. Bind samples to the winner."""
+def _wait_for_device(devices, log, timeout):
+    """Queue for one device, or try the whole pool before waiting to retry."""
+    deadline = time.monotonic() + timeout
     with ExitStack() as stack:
-        for device in dict.fromkeys(devices):
-            try:
-                stack.enter_context(lease(device, log))
-            except BlockingIOError:
-                continue
-            token = _reserved.set((os.getpid(), device))
-            try:
+        while devices:
+            device = _scan_devices(devices, stack, log, deadline)
+            if device is not None:
                 yield device
-            finally:
-                _reserved.reset(token)
-            return
-        raise BlockingIOError("all authorized devices busy")
+                return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            # Multiple devices, no flock helper, or activity outside the lock.
+            with timed("device_wait_seconds"):
+                time.sleep(min(0.25, remaining))
+    raise BlockingIOError("all authorized devices busy")
+
+
+@contextmanager
+def wait_for_lease(device, log, timeout):
+    """Wait only for acquisition. Errors from a running job must propagate once."""
+    with _wait_for_device([device], log, timeout):
+        yield
+
+
+@contextmanager
+def reserve(devices, log, *, timeout=0):
+    """Bind to an authorized physical ID. Default to one non-blocking attempt."""
+    with _wait_for_device(tuple(dict.fromkeys(devices)), log, timeout) as device:
+        token = _reserved.set((os.getpid(), device))
+        try:
+            yield device
+        finally:
+            _reserved.reset(token)

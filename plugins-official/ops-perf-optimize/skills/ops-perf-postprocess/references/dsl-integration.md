@@ -4,11 +4,11 @@
 
 保持原函数签名、输出、参数检查、shape/dtype/布局支持、stream、metadata ABI 和 JIT/AOT 部署模式。纯 Python/JIT 不新增 OPP/ACLNN 包装；原 AOT/注册输入保留既有发布与加载方式。检查并发用户改动，不覆盖未知变更（用户工作树上的脏改动归用户，git 拒绝合并时提示用户处理，不代为处置）。
 
-回到原 Python 调用链执行 functional_full 与 performance_full（功能用例就是性能用例：同一冻结集合服务精度判定与性能对比，不另造额外验证集），逐 case 检查原 PASS/已知失败与有效性能退化。必要路由只依赖真实输入元信息；共享依赖和未涉及路径按影响范围验证，不因没有广泛泛化而忽略已支持接口。新的回路由是新身份并完整复验。
+回到原 Python 调用链，标准模式执行 functional_full 与 performance_full，泛化模式使用 generalization_full 同时核验功能和性能。逐 case 检查原 PASS/已知失败与有效性能退化。必要路由只依赖真实输入元信息。共享依赖和未涉及路径按影响范围验证。新的回路由是新身份并完整复验。
 
 启用 schedule_policy 时按 [回集成调度验收](../../ops-perf-acceptance-criteria/references/async-schedule-contract.md#回集成身份与全集门禁) 绑定当前原工程 root、全部目标 SoC 与冻结全集；逐 case/SoC/branch 保留运行证据。换 root 或回路由后建立新 model/runtime/conformance 身份；实施目录的旧 gate 不能代替实际集成链。
 
-正式运行核验 import 来源、实际编译配置、包/工具链、缓存与加载 `.so`，metadata 生成/复用条件及全部相关 launch。输出 stage=integration、collection=performance_full 的 dsl-compile-evidence.json；无源码变化也需有身份匹配的证据，可复用有效原材料，不为 no-op 重测。
+正式运行核验 import 来源、实际编译配置、包/工具链、缓存与加载 `.so`，metadata 生成/复用条件及全部相关 launch。输出 `stage=integration` 的 `dsl-compile-evidence.json`，标准模式用 `collection=performance_full`，泛化模式用 `collection=generalization_full`。无源码变化时复用身份匹配的有效证据。
 
 功能库存的 expected_error 沿已有 before/after error 门禁；host_only 行用 `validate_postprocess_performance.py --baseline-functional-host-checks <json> --candidate-functional-host-checks <json>`，results 每行含 case_id、status=PASS、冻结的 assertion 和 raw_evidence 文件身份。设备行仍有原性能检查，host_only 不伪造 NPU 耗时；功能库存全为非设备行时，两侧计时 CSV 只保留 case_id,total_us 表头，逐例语义证据仍必须完整。
 

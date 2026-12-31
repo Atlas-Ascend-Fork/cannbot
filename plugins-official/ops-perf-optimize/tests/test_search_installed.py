@@ -148,13 +148,9 @@ def test_installed_integration_can_load_selected_review_skill(installed_search):
     template = (
         skills / "ops-perf-optimize-workflow/workflows/prompts/integration.md"
     ).read_text()
-    assert (
-        "CODE_REVIEW_SKILL: <frozen manifest.configuration.code_review_skill"
-        in template
-    )
-    assert (
-        "when CODE_REVIEW_SKILL is enabled" in template.split("CONDITIONAL_SKILLS:")[1]
-    )
+    assert "code_review_skill" in template and "code-review.md" in template
+    guide = (skills / "ops-perf-postprocess/SKILL.md").read_text()
+    assert "code_review_skill" in guide and "code-review.md" in guide
     python(
         installed_search,
         """

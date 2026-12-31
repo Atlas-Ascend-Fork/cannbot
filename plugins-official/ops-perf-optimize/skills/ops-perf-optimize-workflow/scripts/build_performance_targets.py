@@ -106,10 +106,12 @@ def main() -> int:
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--evidence", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--out-md", type=Path, required=True)
+    parser.add_argument("--out-md", type=Path, help="also render a Markdown report")
     args = parser.parse_args()
     result = build(args.manifest.resolve(), args.evidence.resolve())
     atomic_json(args.out.resolve(), result)
+    if args.out_md is None:
+        return 0
     lines = [
         "# 性能目标",
         "",

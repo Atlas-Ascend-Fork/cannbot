@@ -92,7 +92,7 @@ def test_private_tool_stays_inside_parent_without_skill_discovery(tmp_path):
 
 @pytest.mark.parametrize("external_comparator", [False, True])
 def test_generic_collector_accepts_msopprof_and_reuses_all_independent_samples(
-    tmp_path, monkeypatch, external_comparator
+    tmp_path, monkeypatch, mock_device_lease, external_comparator
 ):
     from test_profile_evidence import fixture, write
     import collect_profile
@@ -122,9 +122,6 @@ with (root/'OpBasicInfo.csv').open('w',newline='') as f:
     )
     plan = json.loads(paths[0].read_text())
     plan.update(binding)
-    import device_lease
-
-    monkeypatch.setattr(device_lease, "observe", lambda device: {"device": device})
     monkeypatch.setenv("ASCEND_HOME_PATH", "/example/cann")
     bind_plan(plan)
     monkeypatch.setattr(

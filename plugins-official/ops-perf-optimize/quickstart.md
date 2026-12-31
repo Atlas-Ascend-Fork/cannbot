@@ -6,6 +6,12 @@
 
 支持两种使用方式：**自动化调优**由工作流按已确认目标连续推进；**交互式调优**由用户通过多轮对话查看证据、选择方向、调整约束并决定何时继续。两者共用已安装的 Skills。
 
+主 Agent 在同一上下文中分析瓶颈、开发、采集候选性能并选版。基线评估和后处理通常各委派一次。独立实验和范围明确的局部编码可按需交给子代理，主 Agent 根据任务选择模型和思考强度，收回代码后自己验证。客户端不支持子代理时可以直接完成同一流程。
+
+基线采集期间即可分析和准备隔离实验，正式选版前需完成基线验收。实验可以并行准备、异步返回，设备上的计时互斥。支持[按 ID 登记实验](skills/ops-perf-optimize-workflow/workflows/references/state-reporting.md#并行实验)和[批量短测](skills/ops-perf-implementation/references/fast-screen.md)。主 Agent 根据短测筛选方向，再逐个正式验证。恢复时先执行 `workflow_state.py verify`，再用 `inspect --brief` 查看进度。失效的探索附件会告警，正式验收依据失效须补证。工作流可直接复用已核验的[结构化记录](skills/ops-perf-optimize-workflow/workflows/references/state-reporting.md#四阶段保存点)，交付时查看 `VERIFY_REPORT.md`。
+
+工作流完成后，查看报告中的交付版本、功能与性能实测和目标差距。优化目标暂未达到时，也可以交付已验收的最佳版本。主 Agent 会说明停止原因、哪些结论适用于交付版本，以及哪些尚未确认。
+
 ## 1. 安装
 
 **安装时target目录必须是agent-cli的运行目录**。安装脚本会把 Skills、`AGENTS.md` 和 `.cannbot/` 资产写入target目录，同时完成知识库、理论建模工具Opmodel、参考仓库等资产的初始化，因此如果target和后续agent-cli运行目录不是同一目录，可能会导致相关资产无法被cli访问，导致效果不及预期。

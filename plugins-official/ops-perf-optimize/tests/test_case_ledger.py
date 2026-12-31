@@ -165,36 +165,25 @@ def _finish(run, status, reason_code, message, **kwargs):
     )
 
 
-def test_convergence_finish_requires_a_terminal_ledger(tmp_path):
+@pytest.mark.parametrize("reason", ["no_material_improvement", "ceiling_bound"])
+def test_pending_exploration_does_not_override_stop_reason(tmp_path, reason):
+    run = LedgerRun(tmp_path, objective=_objective("per_case"))
+    _one_round(run, "trial", [40, 100, 100], "candidate")
+    complete_phases(tmp_path / "run-manifest.json", run.command, [40, 100, 100])
+    result = _finish(run, "success", reason, "agent ended the investigation")
+    assert result["status"] == "success"
+    terminal = run.command("inspect")["terminal"]
+    assert terminal["case_convergence"]["unresolved_count"] == 2
+    assert terminal["reason_code"] == reason
+    assert terminal["target_met"] is False
+
+
+def test_budget_stop_has_an_exploration_summary(tmp_path):
     run = LedgerRun(tmp_path)
-    _one_round(run, "candidate", [40, 100, 100], "cand-1")
-    rejected = _finish(
-        run,
-        "success",
-        "no_material_improvement",
-        "no direction left",
-        expected=2,
-    )
-    assert "unresolved cases" in rejected["error"]
-    assert "b" in rejected["error"] and "c" in rejected["error"]
-    # A waiver discharges the human decision; the remaining unresolved case still blocks.
+    _one_round(run, "trial", [40, 100, 100], "candidate")
     run.command(
-        "case-converge",
-        "--case-id",
-        "b",
-        "--status",
-        "waived",
-        "--reason",
-        "user accepts b as-is",
+        "case-converge", "--case-id", "b", "--status", "waived", "--reason", "accepted"
     )
-    still_rejected = _finish(
-        run,
-        "success",
-        "ceiling_bound",
-        "bounded",
-        expected=2,
-    )
-    assert "c[headroom_open]" in still_rejected["error"]
     # Honest budget stop is a distinct, allowed reason code with an attached summary.
     budget = _finish(
         run,
@@ -294,7 +283,7 @@ def test_waiver_survives_recompute_until_the_target_is_met(tmp_path):
     assert run.ledger()["cases"]["c"]["status"] == "headroom_open"
 
 
-def test_missing_targets_block_convergence_but_not_other_finishes(tmp_path):
+def test_missing_baseline_blocks_success_but_not_other_finishes(tmp_path):
     run = LedgerRun(tmp_path, with_targets=False)
     original = run.performance("original", [100, 100, 100])
     candidate = run.performance("candidate", [40, 100, 100])
@@ -310,7 +299,7 @@ def test_missing_targets_block_convergence_but_not_other_finishes(tmp_path):
         "cannot optimize",
         expected=2,
     )
-    assert "targets are unavailable" in blocked["error"]
+    assert "required phase is incomplete: baseline" in blocked["error"]
     unavailable = run.command("remaining-work", expected=2)
     assert "targets are unavailable" in unavailable["error"]
     parked = run.command(
@@ -414,50 +403,18 @@ def test_utility_scopes_failure_memory_by_case_bucket():
     assert small_unscoped["attempts"] == 1 and small_unscoped["prior"] == 0.0
 
 
-def test_per_case_objective_finish_requires_all_cases_met(tmp_path):
-    # Issue #205: an aggregate metric passing (4/11-style) must not be ACHIEVED
-    # while the per-case bottom line fails for most cases.
+def test_waiver_is_not_a_measurement(tmp_path):
     run = LedgerRun(tmp_path, objective=_objective("per_case"))
-    _one_round(run, "cand", [40, 100, 100], "cand-1")
-    rejected = run.command(
-        "finish",
-        "--status",
-        "success",
-        "--reason-code",
-        "completed",
-        "--message",
-        "geomean target reached",
-        expected=2,
-    )
-    assert "per_case objective not met" in rejected["error"]
-    assert "2 of 3" in rejected["error"]
-    assert "b[headroom_open]" in rejected["error"]
-    report = run.report.read_text()
-    assert "逐 case 口径" in report
-    # A waiver plus a real improvement discharges every case; finish then passes.
+    _one_round(run, "trial", [40, 100, 45], "candidate")
     run.command(
         "case-converge", "--case-id", "b", "--status", "waived", "--reason", "accepted"
     )
-    improved = run.performance("improved", [40, 100, 45])
-    round_effects = run.effects(
-        "round2", run.performance("cand", [40, 100, 100]), improved
-    )
-    cumulative = run.effects(
-        "round2-cumulative", run.performance("original", [100, 100, 100]), improved
-    )
-    run.complete("round2.complete", (round_effects, cumulative), "cand-2")
-    assert run.ledger()["cases"]["c"]["status"] == "optimized"
     complete_phases(tmp_path / "run-manifest.json", run.command, [40, 100, 45])
-    done = run.command(
-        "finish",
-        "--status",
-        "success",
-        "--reason-code",
-        "completed",
-        "--message",
-        "per-case bottom line met on every case",
-    )
-    assert done["status"] == "success"
+    assert _finish(run, "success", "completed", "one exception")["status"] == "success"
+    view = run.command("inspect")
+    assert view["case_convergence"]["counts"]["waived"] == 1
+    assert view["terminal"]["target_met"] is False
+    assert "逐 case 口径" in run.report.read_text()
 
 
 def test_aggregate_and_legacy_objectives_allow_completed_with_disclosure(tmp_path):
@@ -505,7 +462,7 @@ def test_cross_candidate_case_results_cannot_be_stitched_into_success(tmp_path):
         "different candidates must not form a synthetic full pass",
         expected=2,
     )
-    assert "a[pending]" in rejected["error"]
+    assert "required phase is incomplete" in rejected["error"]
 
     # Partial checkpoints remain composable while the reference identity stays
     # unchanged: round3 supplies the missing case on cand-2 itself.
@@ -548,7 +505,11 @@ def test_targets_are_baseline_owned_nonempty_finite_and_frozen(tmp_path):
         "a later artifact cannot replace the baseline targets",
         expected=2,
     )
-    assert "3 of 3" in rejected["error"]
+    assert "required phase is incomplete" in rejected["error"]
+    assert all(
+        entry["target_us"] == {"Ascend950": 50}
+        for entry in run.ledger()["cases"].values()
+    )
 
     for rows, message in (
         ((), "non-empty cases list"),
@@ -580,33 +541,22 @@ def test_target_coverage_is_checked_against_frozen_collection(tmp_path):
     }
     manifest_path.write_text(json.dumps(manifest))
     run.command("sync-manifest")
-    rejected = run.command(
-        "finish",
-        "--status",
-        "success",
-        "--reason-code",
-        "completed",
-        "--message",
-        "target coverage must match the frozen collection",
-        expected=2,
+    run.command("case-ledger")
+    error = run.ledger()["targets_error"]
+    assert "coverage differs" in error and "extra=" in error
+
+
+def test_no_frozen_target_leaves_the_gap_unknown():
+    from case_ledger import delivery_cases
+
+    rows = delivery_cases(
+        {},
+        {"A": {"cases": [dict(case_id="x", candidate_total_us=7)]}},
+        _objective("per_case"),
     )
-    assert "coverage differs" in rejected["error"]
-    assert "extra=" in rejected["error"]
-
-
-def test_empty_ledger_cannot_pass_verification_gates():
-    import case_ledger
-
-    for gate in (
-        case_ledger.gate_convergence_finish,
-        case_ledger.gate_per_case_objective,
-    ):
-        try:
-            gate({"cases": {}})
-        except ValueError as error:
-            assert "ledger is empty" in str(error)
-        else:
-            raise AssertionError(f"{gate.__name__} accepted an empty ledger")
+    assert rows == [
+        dict(case_id="x", target_soc="A", target_us=None, gap_us=None, measured_us=7)
+    ]
 
 
 def test_verdict_rejects_nonfinite_or_nonpositive_numbers(tmp_path):
@@ -739,3 +689,88 @@ def test_verdict_requires_registered_identity(tmp_path):
     )
     _one_round(run, "candidate", [90, 90, 90], "cand-1")
     assert run.ledger()["cases"]["a"]["status"] == "headroom_open"
+
+
+@pytest.mark.parametrize(
+    "delivered,expected", [([51, 52, 53], False), ([50, 48, 49], True)]
+)
+def test_finish_uses_integrated_timings_not_an_earlier_checkpoint(
+    tmp_path, delivered, expected
+):
+    run = LedgerRun(tmp_path, objective=_objective("per_case"))
+    earlier = [46, 47, 48] if not expected else [60, 60, 60]
+    _one_round(run, "trial", earlier, "candidate")
+    summary = tmp_path / "effect-trial.json"
+    for stage in ("final.performance", "integration.performance.Ascend950"):
+        run.complete(stage, (summary, summary), "candidate", scope="full")
+    complete_phases(tmp_path / "run-manifest.json", run.command, delivered)
+    assert (
+        _finish(run, "success", "completed", "one round finished")["status"]
+        == "success"
+    )
+    assert run.command("verify")["status"] == "valid"
+    view = run.command("inspect")
+    assert view["terminal"]["target_met"] is expected
+    assert [v["gap_us"] for v in view["terminal"]["delivery_cases"]] == [
+        v - 50 for v in delivered
+    ]
+    assert run.ledger()["cases"]["a"]["best_us"] == earlier[0]
+    assert "集成实测" in run.report.read_text()
+
+
+def test_finishing_below_an_aggregate_goal_is_not_a_failure(tmp_path):
+    objective = dict(
+        mode="target",
+        metric="geomean_speedup",
+        scope="aggregate",
+        comparison="ge",
+        value=2.0,
+        unit="x",
+    )
+    run = LedgerRun(tmp_path, objective=objective)
+    complete_phases(tmp_path / "run-manifest.json", run.command, [80, 80, 80])
+    assert (
+        _finish(run, "success", "completed", "finished at 1.25x")["status"] == "success"
+    )
+    assert run.command("verify")["status"] == "valid"
+    terminal = run.command("inspect", "--brief")["terminal"]
+    assert terminal["target_met"] is False
+    assert terminal["execution_complete"] is True
+    assert terminal["performance_accepted"] is True
+    assert "未达成" in run.report.read_text()
+
+
+@pytest.mark.parametrize(
+    "metric,unit,value,comparison,met",
+    [
+        ("speedup", "x", 3.0, "ge", False),
+        ("speedup", "x", 2.5, "eq", True),
+        ("duration", "us", 30.0, "le", False),
+        ("duration", "ms", 0.05, "le", True),
+        ("duration", "us", 30.0, "ge", True),
+        ("mfu", "%", 85.0, "ge", None),
+    ],
+)
+def test_per_case_goal_changes_override_exploration_targets(
+    tmp_path, metric, unit, value, comparison, met
+):
+    run = LedgerRun(tmp_path, objective=_objective("per_case"))
+    run.command(
+        "decision",
+        "--decision",
+        "changed target",
+        "--performance-standard",
+        json.dumps(
+            {
+                "objective": dict(
+                    metric=metric, unit=unit, value=value, comparison=comparison
+                )
+            }
+        ),
+    )
+    complete_phases(tmp_path / "run-manifest.json", run.command, [40, 40, 40])
+    _finish(run, "success", "completed", "requested trial complete")
+    terminal = run.command("inspect")["terminal"]
+    assert terminal["target_met"] is met
+    if met is None:
+        assert all(r["target_us"] is None for r in terminal["delivery_cases"])

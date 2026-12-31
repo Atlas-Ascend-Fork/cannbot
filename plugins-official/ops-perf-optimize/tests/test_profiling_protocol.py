@@ -70,13 +70,13 @@ def test_runtime_artifact_model_has_three_truth_layers_and_no_duplicate_summarie
         "每次状态提交" not in skill
     )  # wording stays operational, not implementation chatter
     assert "持续更新" in skill
-    assert "一份 `analysis/roundN/analysis.md`" in skill
+    assert "](workflows/references/state-reporting.md)" in skill
 
     prompts = read(
         ROOT / "skills" / "ops-perf-optimize-workflow" / "workflows" / "task-prompts.md"
     )
-    assert "必须保留的稳定派发入口" in prompts
-    assert "唯一工作流真源" in prompts
+    assert "](../references/workflow-contract.md)" in prompts
+    assert "](workflows/task-prompts.md)" in skill
     assert not (
         ROOT
         / "skills"
@@ -84,9 +84,23 @@ def test_runtime_artifact_model_has_three_truth_layers_and_no_duplicate_summarie
         / "workflows"
         / "resume-and-lessons.md"
     ).exists()
-    assert "不拆成三段保存点或重复的方案报告" in read(
-        ROOT / "skills/ops-perf-analysis/references/analysis-execution.md"
-    )
+
+
+def test_stage_guides_share_the_same_checkpoint_options() -> None:
+    # Verify that both entry points lead to the alternatives understood by mark.
+    checkpoints = SKILL.parent / "workflows/references/state-reporting.md"
+    guide = read(checkpoints)
+    for name in (
+        "source_compatibility",
+        "acceptance-run-manifest.json",
+        "implementation-contract-<scheme_id>.json",
+        "final.performance",
+        "VERIFY_REPORT.md",
+    ):
+        assert name in guide
+    for skill in ("ops-perf-baseline-evaluate", "ops-perf-implementation"):
+        entry = ROOT / "skills" / skill / "SKILL.md"
+        assert "precision-policy.md#功能验收记录" in read(entry)
 
 
 def test_precision_redlines_are_explicit_in_entry_contract_and_implementation_role() -> (

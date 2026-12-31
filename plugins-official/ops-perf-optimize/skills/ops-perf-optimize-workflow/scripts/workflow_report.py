@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 from pathlib import Path
@@ -21,6 +22,7 @@ from urllib.parse import quote
 
 from summarize_performance_effects import effective_standard, score
 import case_ledger
+import experiments
 import search_policy
 from workflow_state_cli import PHASES, UNRESOLVED_STRUCTURAL_STATUSES
 
@@ -87,7 +89,7 @@ def _history(completed, available):
         delivery = name == "final.performance" or name.startswith(
             "integration.performance."
         )
-        if delivery:
+        if delivery and result:
             best = dict(candidate="baseline", score=1.0, stage=None)
         comparable = result and not perf.get("screened") and perf["scope"] == "full"
         accepted = comparable and result["decision"] == "pass"
@@ -241,6 +243,8 @@ def report_next_action(state: dict[str, Any]) -> str:
     for event in reversed(state.get("events", [])):
         if event.get("kind") == "decision" and event.get("performance_changes"):
             return "按当前标准复核结果，仅补充不兼容的测量"
+        if event.get("kind") == "decision" and event.get("previous_terminal"):
+            return "按已确认的决定继续，先核对恢复点和在途任务"
         if event.get("kind") == "finish":
             return (
                 "任务已结束"
@@ -351,7 +355,13 @@ def _phase_lines(configuration: dict, state: dict) -> list[str]:
         record = state.get("stages", {}).get(f"phase.{phase}", {})
         for artifact in record.get("artifacts", []):
             name = Path(artifact["path"]).name
-            if name in ("环境检查报告.md", "性能目标.md", "VERIFY_REPORT.md"):
+            if name in (
+                "环境检查报告.md",
+                "性能目标.md",
+                "VERIFY_REPORT.md",
+                "performance-targets.json",
+                "preflight-report.json",
+            ):
                 lines.append(
                     f"- [{name}]({quote(artifact['path'])})（{record.get('status', 'pending')}）"
                 )
@@ -500,7 +510,7 @@ def _terminal_ledger_lines(ledger: dict[str, Any]) -> list[str]:
     if not ledger:
         return []
     lines = [
-        f"- 逐 case 账本：达标 {ledger.get('optimized', 0)} · 收敛(逐case证据) "
+        f"- 探索阶段逐 case 账本：达标 {ledger.get('optimized', 0)} · 收敛(逐case证据) "
         f"{ledger.get('converged', 0)} · 豁免 {ledger.get('waived', 0)} · "
         f"未达标 {ledger.get('headroom_open', 0)} · 未测 {ledger.get('pending', 0)}"
         f"（未了结 {ledger.get('unresolved_count', 0)}）"
@@ -529,6 +539,27 @@ def _terminal_lines(terminal: dict) -> list[str]:
                 f"- 完成时间：{terminal.get('at', '-')} ",
             ]
         )
+        if terminal.get("delivery_cases"):
+            lines.extend(
+                [
+                    "",
+                    "### 集成实测与逐例目标",
+                    "",
+                    "| SoC | 用例 | 实测 µs | 目标 µs | 超出目标 µs |",
+                    "|---|---|---:|---:|---:|",
+                ]
+            )
+            for row in terminal["delivery_cases"]:
+                values = (
+                    "—" if row[k] is None else f"{row[k]:.6g}"
+                    for k in ("measured_us", "target_us", "gap_us")
+                )
+                lines.append(
+                    f"| {report_cell(row['target_soc'])} | {report_cell(row['case_id'])} | "
+                    + " | ".join(values)
+                    + " |"
+                )
+            lines.append("")
         lines.extend(_terminal_ledger_lines(terminal.get("case_convergence") or {}))
     else:
         lines.append(
@@ -578,7 +609,94 @@ def _search_report_lines(state: dict[str, Any]) -> list[str]:
     return lines
 
 
-def render(state, manifest, performance) -> str:
+def _diagnostic_only(state, configuration):
+    return (
+        "performance_standard" in configuration
+        and effective_standard(configuration, state)["objective"].get("scope")
+        == "aggregate"
+    )
+
+
+def checkpoint_lines(state, manifest, performance):
+    """Performance and search evidence change only at checkpoint boundaries."""
+    lines = list(performance)
+    lines.extend(structural_directions_report(state))
+    if not _diagnostic_only(state, manifest.get("configuration", {})):
+        lines.extend(case_ledger.report_lines(state.get("case_convergence")))
+    lines.extend(_search_report_lines(state))
+    return lines
+
+
+def _experiment_lines(state):
+    summary = experiments.view(state, brief=True)
+    totals = summary["counts"]
+    if not sum(totals.values()):
+        return []
+    lines = [
+        "",
+        "## 探索实验",
+        "",
+        f"进行中 {totals['running']}，完成 {totals['finished']}，"
+        f"取消 {totals['cancelled']}，仅供诊断 {totals['diagnostic']}。"
+        "正式排名以验收记录为准。",
+        "",
+    ]
+    invalid = {w["id"] for w in state.get("experiment_warnings", [])}
+    if invalid:
+        examples = "、".join(map(report_cell, summary["invalid_evidence"]))
+        lines.append(
+            f"证据失效 {len(invalid)} 项，相关观测不可用。涉及实验包括 {examples}。"
+        )
+    recent = [
+        event
+        for event in state["events"]
+        if event.get("kind", "").startswith("experiment_")
+    ][-8:]
+    for event in recent:
+        if event["id"] in invalid and event["kind"] == "experiment_finish":
+            lines.append(f"- `{report_cell(event['id'])}` 证据失效")
+            continue
+        detail = (
+            event.get("observation")
+            or event.get("cancel_reason")
+            or event.get("change")
+        )
+        lines.append(
+            f"- `{report_cell(event['id'])}` {event['status']} {report_cell(detail or '')}"
+        )
+    return lines
+
+
+def _render_terminal(lines, terminal, standard):
+    if "execution_complete" not in terminal:
+        return
+    status = "已完成" if terminal["execution_complete"] else "未完成"
+    usable = {True: "通过", False: "未通过或缺少全集"}.get(
+        terminal.get("performance_accepted"), "未确认"
+    )
+    functional = {"reported": "已登记回归报告", "verified": "已核验逐例记录"}.get(
+        terminal.get("functional_acceptance"), "未确认"
+    )
+    sources = terminal.get("evidence", {})
+    lines.extend(
+        [
+            f"- 交付版本 `{report_cell(terminal.get('implementation') or '未确认')}`，集成复验 {status}",
+            f"- 功能测试版本 `{report_cell(sources.get('functional') or '未确认')}`，交付功能 {functional}",
+            f"- 交付性能 {usable}",
+        ]
+    )
+    for soc, value in terminal.get("delivery_scores", {}).items():
+        displayed = "未确认" if value is None else f"{value:.6g}×"
+        measured = sources.get("performance", {}).get(soc) or "未确认"
+        lines.append(
+            f"- {report_cell(soc)} 性能全集加速比 {displayed}，测量版本 `{report_cell(measured)}`"
+        )
+    if standard["objective"].get("mode") == "target":
+        outcome = {True: "已达成", False: "未达成", None: "未确认"}
+        lines.append("- 性能目标 " + outcome.get(terminal.get("target_met"), "未确认"))
+
+
+def render(state, manifest, checkpoint) -> str:
     configuration = manifest.get("configuration", {})
     terminal = state.get("terminal", {})
     operator = state.get("operator", {})
@@ -593,37 +711,25 @@ def render(state, manifest, performance) -> str:
         lines.append(
             f"- 生效测量标准 `{report_cell(json.dumps(standard, ensure_ascii=False))}`"
         )
-    if "execution_complete" in terminal:
-        status = "已完成" if terminal["execution_complete"] else "未完成"
-        usable = "通过" if terminal["performance_accepted"] else "未通过或缺少全集"
-        lines.append(f"- 集成复验 {status}，逐例性能 {usable}")
-        for soc, value in terminal.get("delivery_scores", {}).items():
-            displayed = "未确认" if value is None else f"{value:.6g}×"
-            lines.append(f"- {soc} 性能全集加速比 {displayed}")
-        if standard["objective"].get("mode") == "target":
-            outcome = {True: "已达成", False: "未达成", None: "未确认"}
-            lines.append(
-                "- 性能目标 " + outcome.get(terminal.get("target_met"), "未确认")
-            )
+    _render_terminal(lines, terminal, standard)
     lines.extend(_mode_lines(configuration, state))
-    lines.extend(performance)
-    lines.extend(structural_directions_report(state))
-    # The historical per-case reference is a diagnostic, not an extra target
-    # for users who chose a single aggregate objective.
-    diagnostic_only = (
-        "performance_standard" in configuration
-        and standard["objective"].get("scope") == "aggregate"
-    )
-    if not diagnostic_only:
-        lines.extend(case_ledger.report_lines(state.get("case_convergence")))
-    lines.extend(_search_report_lines(state))
+    # Index the previous Markdown block without duplicating its payload in state.
+    start = "\n".join(lines).count("\n") + 1
+    body = "\n".join(checkpoint)
+    state["report_snapshot"] = {
+        "start": start,
+        "end": start + (1 + body.count("\n") if checkpoint else 0),
+        "sha256": hashlib.sha256(body.encode()).hexdigest(),
+    }
+    lines.extend(checkpoint)
+    lines.extend(_experiment_lines(state))
     lines.extend(_inventory_lines(manifest, request, configuration))
     lines.extend(_stage_lines(stages))
     lines.extend(_precision_lines(precision))
     lines.extend(_progress_lines(state))
     lines.extend(_candidate_lines(state, stages))
     lines.extend(_operator_lines(operator))
-    if diagnostic_only:
+    if _diagnostic_only(state, configuration):
         terminal = {**terminal, "case_convergence": None}
     lines.extend(_terminal_lines(terminal))
     return "\n".join(lines)

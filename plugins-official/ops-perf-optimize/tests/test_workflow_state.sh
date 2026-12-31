@@ -13,7 +13,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PLUGIN_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-TEST_ROOT="$(mktemp -d /tmp/ops-perf-state.XXXXXX)"
+TEST_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/ops-perf-state.XXXXXX")"
 
 cleanup() {
     rm -rf "$TEST_ROOT"

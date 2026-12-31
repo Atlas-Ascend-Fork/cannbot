@@ -1,13 +1,7 @@
 # DSL 诊断分析细则
 
-本文件细化 `ops-perf-analysis` 的 DSL 方案评估与交付要求：净收益评估、调度契约展开与产物口径。计算语义、引擎重映射和精度路径按[分析标准](analysis-execution.md#分析标准)第15点评估，再核验 DSL 的实际表达与编译能力；共享验证与领域边界见 [cannbot-dsl.md](../../ops-perf-acceptance-criteria/references/cannbot-dsl.md)。
+结合 `dsl-environment.json`、原测试、当前编译/加载证据和[DSL 文档与样例](../../ops-perf-acceptance-criteria/references/cannbot-dsl.md#文档与样例检索)，核对当前安装版本的表达和编译能力。计算语义、引擎重映射和精度路径遵循[计算映射与精度路径](analysis-execution.md#计算映射与精度路径)。复用流水图时核对 case、tiling、核数、编译身份及覆盖范围。
 
-候选生成前必须完成方案净收益评估，逐方向/方案、逐 case × SoC 记录关键路径、新增成本、完整调用收益区间或 unknown、目标贡献、证据可信度与处置。融合多阶段、量化 MM 或讨论 MBU/小收益时，额外记录阶段流水、固定开销、理论空间与完整调用收益之间的关系。MC²、AscendC 静态性能检视和 AscendC API 文档检索不作为 DSL 参考输入。
+按瓶颈和平台归组，记录影响决策的观测。正式评估前核对选定方案覆盖的冻结用例与目标 SoC。在实施契约或已有分析中说明关键路径、新增成本、可验证的预期效果及不确定性。融合多阶段、量化 MM 或讨论 MBU/小收益时，解释阶段流水、固定开销和理论空间如何影响完整调用。估计不参与正式终选，未知量不能证明收敛。
 
-启用 schedule_policy 时按 [调度契约](../../ops-perf-acceptance-criteria/references/async-schedule-contract.md) 完成 A1 独立程序恢复、A2 约束检查与 A3 候选；安全/同步关键未知先取证，纯性能收益 unknown 可进入合法候选实测。功能验证使用原 pytest/checker/golden。
-
-## 分析产物
-
-- 一份 `analysis/roundN/analysis.md`：逐 case 的 MBU/MFU/cost_bound/ceiling_us/headroom/verdict 与双 roofline（当前实现 + 算子内在最小成本）
-- 本轮就绪方案的 `implementation-contract-<scheme_id>.json` 与 `source-isolation-<scheme_id>.json`（ready_for_implementation 才出契约）
-- 调度契约启用时另交 `schedule-contract-<scheme_id>.json` 与 model `schedule-check-<scheme_id>.json`
+启用 `schedule_policy` 时，按[调度契约](../../ops-perf-acceptance-criteria/references/async-schedule-contract.md)完成 A1 独立程序恢复、A2 约束检查、A3 候选，在分析记录引用 `schedule-contract-<scheme_id>.json` 和 model 检查报告。关键安全或同步事实未知时标记 `needs_probe`，先做隔离诊断并登记证据。纯性能收益未知可进入合法候选实测。仅为 `ready_for_implementation` 方案生成实施契约和 scope，`deferred` 保留理由及重新评估条件。

@@ -144,15 +144,10 @@ def test_saved_adaptation_detects_transitive_csv_changes(tmp_path):
         evidence.read(saved, frontier)
 
 
-def test_existing_short_collection_feeds_search_without_new_captures(
-    tmp_path, monkeypatch
-):
+def _prepare_existing_collection(tmp_path, monkeypatch):
     import collect_profile
-    import device_lease
     import report_contract
 
-    # The synthetic profiler should not depend on activity on the host NPU.
-    monkeypatch.setattr(device_lease, "observe", lambda device: {"device": device})
     plan_path, registration, *_ = identity_fixture(tmp_path, samples=False, count=1)
     plan = json.loads(plan_path.read_text())
     manifest_path = Path(plan["manifest"]["path"])
@@ -162,17 +157,13 @@ def test_existing_short_collection_feeds_search_without_new_captures(
     backend = report_contract.backend({"provider": "msopprof"})
     plan.update(backend.prepare({"tool": str(fake_tool(tmp_path)), "launch_count": 2}))
     plan.update(
-        kind="profile_comparison",
-        samples_per_variant=1,
-        order=plan["order"][:2],
-        manifest=write_receipt(manifest_path, manifest),
+        kind="profile_comparison", samples_per_variant=1,
+        order=plan["order"][:2], manifest=write_receipt(manifest_path, manifest)
     )
     for variant, kernel, blocks in (("baseline", "A", 4), ("candidate", "B", 8)):
         plan["identities"][variant].update(report_op_name=kernel, block_dim=blocks)
     bind_plan(plan)
-    monkeypatch.setattr(
-        backend.device_context, "probe", lambda *args: plan["device_binding"]
-    )
+    monkeypatch.setattr(backend.device_context, "probe", lambda *args: plan["device_binding"])
     registered = json.loads(registration.read_text())
     registered["artifacts"] = [write_receipt(plan_path, plan)]
     write(registration, registered)
@@ -181,18 +172,25 @@ def test_existing_short_collection_feeds_search_without_new_captures(
     attempts = list(output.glob("sample-*/attempt-*/attempt.json"))
     assert len(attempts) == 2
     assert all(json.loads(path.read_text())["status"] == "valid" for path in attempts)
+    return backend, plan, manifest, output
+
+
+
+def test_existing_short_collection_feeds_search_without_new_captures(
+    tmp_path, monkeypatch, mock_device_lease
+):
+    backend, plan, manifest, output = _prepare_existing_collection(tmp_path, monkeypatch)
+    import collect_profile
 
     def forbid_capture(*args, **kwargs):
         pytest.fail(
             "search must consume existing measurements without launching a capture"
         )
-
     monkeypatch.setattr(backend, "collect_attempt", forbid_capture)
     summary = write(
         tmp_path / "effect.json",
         summarize(
-            output / "baseline.csv",
-            output / "candidate.csv",
+            output / "baseline.csv", output / "candidate.csv",
             standard=manifest["configuration"]["performance_standard"],
         ),
     )

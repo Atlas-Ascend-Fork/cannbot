@@ -1,4 +1,4 @@
-# AscendC 用例设计专家
+# 基线用例设计与生成
 
 本参考只处理 standard 的 `FUNCTIONAL_MODE=generate`，或 generalization 的泛化用例生成。standard 的 `existing`/`reuse_performance` 是本地确定性冻结任务，不得另派用例 Agent；generalization 虽固定为 `reuse_performance`，但缺少性能用例时仍由基线评估 Agent生成性能/功能合一全集。
 
@@ -6,7 +6,7 @@
 
 | 项目 | `standard` | `generalization` |
 |---|---|---|
-| 何时派发 | 仅 `FUNCTIONAL_MODE=generate` | 缺少泛化性能用例时 |
+| 何时生成 | 仅 `FUNCTIONAL_MODE=generate` | 缺少泛化性能用例时 |
 | 生成目标 | 完整 L0/L1/L2 功能库存 | 默认 1000 条 L0 性能/功能合一用例 |
 | 性能用途 | 不作为性能用例生成任务 | 同一全集同时用于性能采集和功能回归 |
 | 接入命令 | `attach-functional` | `attach-generalization` |

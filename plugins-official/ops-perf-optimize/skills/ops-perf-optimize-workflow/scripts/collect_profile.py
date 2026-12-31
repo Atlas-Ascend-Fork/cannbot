@@ -154,10 +154,46 @@ def reused_samples(plan):
     return samples
 
 
-def collect(plan_path, registration_path, output, report_context=None):
+def prepare_reuse(plan_path, source, destination):
+    """Before registration, bind a matching full reference side, never selected rows."""
+    plan = validate_plan(plan_path)
+    measurement_standard(plan)
+    key = plan["baseline_variant"]
+    require(key not in plan.get("reuse", {}), "reference already bound")
+    collection = read(source)
+    previous = read(check_receipt(collection["plan"])["path"])
+    candidates = [
+        v
+        for v, identity in previous["identities"].items()
+        if identity == plan["identities"][key]
+    ]
+    require(len(candidates) == 1, "expected one identical reference")
+    plan.setdefault("reuse", {})[key] = {
+        "collection": receipt(source),
+        "variant": candidates[0],
+    }
+    # Validate the original captures as well as the match. The collector will
+    # check these receipts again before acquiring a device.
+    samples = reused_samples(plan)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with destination.open("x", encoding="utf-8") as stream:
+        json.dump(plan, stream, ensure_ascii=False, indent=2, allow_nan=False)
+    return {"plan": str(destination.resolve()), "reused_count": len(samples)}
+
+
+def collect(
+    plan_path, registration_path, output, report_context=None, *, wait_seconds=0
+):
     with operation() as totals:
         try:
-            _collect(plan_path, registration_path, output, report_context, totals)
+            _collect(
+                plan_path,
+                registration_path,
+                output,
+                report_context,
+                totals,
+                wait_seconds,
+            )
         except (OSError, ValueError, KeyError) as error:
             error.timing = totals
             raise
@@ -309,20 +345,64 @@ def _publish(output, plan, plan_receipt, statistic, rows, values, totals, start)
             )
 
 
-def _collect(plan_path, registration_path, output, report_context, totals):
+def _validate_environment(plan):
+    for key, value in plan["environment"].items():
+        require(os.environ.get(key) == value, f"frozen environment changed: {key}")
+
+
+def _collect_slot(
+    plan, slot, folder, reuse, state, report_context, wait_seconds, registered_at
+):
+    attempts, complete = _resume(folder, slot, plan, reuse)
+    if complete is not None or reuse is not None:
+        account(reused_count=1)
+    else:
+        _validate_environment(plan)
+        if attempts:
+            account(retry_count=1)
+        if not state["leased"] and "physical_device" in plan:
+            from device_lease import wait_for_lease
+
+            state["stack"].enter_context(
+                wait_for_lease(
+                    plan["physical_device"], state["output"] / "device.jsonl", wait_seconds
+                )
+            )
+            if wait_seconds:
+                require(
+                    receipt(state["plan_path"]) == state["plan_receipt"],
+                    "plan changed while queued",
+                )
+                validate_plan(state["plan_path"])
+            state["leased"] = True
+        complete = _capture(plan, slot, folder, attempts, report_context)
+    if reuse is None:
+        require(
+            timestamp(complete["started_at"]) >= registered_at,
+            "capture predates registration",
+        )
+        with timed("parse_seconds"):
+            value, pid = sample_value(
+                complete, plan["identities"][slot["variant"]], plan
+            )
+        row = {"attempts": attempts}
+    else:
+        row, value, pid = reuse
+    return row, value, pid
+
+
+def _collect(
+    plan_path, registration_path, output, report_context, totals, wait_seconds
+):
     import time
 
     start = time.monotonic()
     plan_path, output = Path(plan_path).resolve(), Path(output).resolve()
     plan = validate_plan(plan_path)
     statistic = measurement_standard(plan)["statistic"]
-    if report_context is None:
-        report_context = plan.get("report_context")
+    report_context = report_context or plan.get("report_context")
     registration = read(registration_path)
-    require(
-        receipt(plan_path) in registration.get("artifacts", []),
-        "register this plan before collecting",
-    )
+    require(receipt(plan_path) in registration.get("artifacts", []), "register this plan before collecting")
     registered_at = timestamp(registration["issued_at"])
     require(registered_at < timestamp(now()), "registration is not in the past")
     account(prepare_seconds=time.monotonic() - start)
@@ -331,61 +411,33 @@ def _collect(plan_path, registration_path, output, report_context, totals):
     output.mkdir(parents=True, exist_ok=True)
     rows, values = [], {v: [] for v in plan["identities"]}
     pids = set()
-    # Keep one plan's resumption from starting overlapping device captures.
     with (output / ".collector.lock").open("a") as lock, ExitStack() as stack:
-        leased = False
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         plan_receipt = _bind_collection(output, plan_path, registration_path)
+        state = {
+            "leased": False,
+            "stack": stack,
+            "output": output,
+            "plan_path": plan_path,
+            "plan_receipt": plan_receipt,
+        }
         for slot in plan["order"]:
-            reuse = reused.get((slot["variant"], slot["sample_index"]))
             folder = output / f"sample-{slot['slot']:02d}"
             folder.mkdir(exist_ok=True)
-            attempts, complete = _resume(folder, slot, plan, reuse)
-            if complete is not None or reuse is not None:
-                account(reused_count=1)
-            else:
-                for key, value in plan["environment"].items():
-                    require(
-                        os.environ.get(key) == value,
-                        f"frozen environment changed: {key}",
-                    )
-                if attempts:
-                    account(retry_count=1)
-                if not leased and "physical_device" in plan:
-                    from device_lease import lease
-
-                    stack.enter_context(
-                        lease(plan["physical_device"], output / "device.jsonl")
-                    )
-                    leased = True
-                complete = _capture(plan, slot, folder, attempts, report_context)
-            if reuse is None:
-                require(
-                    timestamp(complete["started_at"]) >= registered_at,
-                    "capture predates registration",
-                )
-                with timed("parse_seconds"):
-                    value, pid = sample_value(
-                        complete, plan["identities"][slot["variant"]], plan
-                    )
-                row = {"attempts": attempts}
-            else:
-                row, value, pid = reuse
+            reuse = reused.get((slot["variant"], slot["sample_index"]))
+            row, value, pid = _collect_slot(
+                plan, slot, folder, reuse, state, report_context, wait_seconds, registered_at
+            )
             require(pid not in pids, "replay is not an independent process sample")
             pids.add(pid)
             values[slot["variant"]].append(value)
             rows.append({**slot, **row})
             atomic(
                 output / "collection.partial.json",
-                {
-                    "schema_version": 1,
-                    "kind": plan["kind"],
-                    "plan": plan_receipt,
-                    "samples": rows,
-                },
+                {"schema_version": 1, "kind": plan["kind"], "plan": plan_receipt, "samples": rows},
             )
             print(now(), "complete", slot, "us", value, flush=True)
-        stack.close()  # release the device before publication
+        stack.close()
         require(receipt(plan_path) == plan_receipt, "capture plan changed")
         _publish(output, plan, plan_receipt, statistic, rows, values, totals, start)
 
@@ -413,7 +465,7 @@ def calibration(baseline, probe):
     }
 
 
-def main():
+def _parser():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--plan", type=Path)
@@ -421,20 +473,53 @@ def main():
         "--calibrate", nargs=2, type=Path, metavar=("BASE_CSV", "PROBE_CSV")
     )
     parser.add_argument("--registration", type=Path)
+    parser.add_argument(
+        "--wait-seconds", type=int, default=0, help="device queue timeout"
+    )
+    parser.add_argument(
+        "--reuse-from",
+        type=Path,
+        help="match a previous collection against a draft --plan and write an unregistered plan to --out",
+    )
     parser.add_argument("--out", type=Path)
     parser.add_argument(
         "--report-context",
         type=Path,
         help="optional context returned by the report entry",
     )
+    return parser
+
+
+def _dispatch(args, parser):
+    if args.reuse_from:
+        if not args.plan or not args.out:
+            parser.error("--reuse-from requires a draft --plan and a new --out only")
+        if args.registration or args.report_context:
+            parser.error("--reuse-from requires a draft --plan and a new --out only")
+        print(json.dumps(prepare_reuse(args.plan, args.reuse_from, args.out)))
+        return 0
+    if args.calibrate:
+        print(json.dumps(calibration(*args.calibrate), ensure_ascii=False))
+        return 0
+    if not args.registration or not args.out:
+        parser.error("collection requires --registration and --out")
+    if args.wait_seconds < 0:
+        parser.error("--wait-seconds must be nonnegative")
+    collect(
+        args.plan,
+        args.registration,
+        args.out,
+        args.report_context,
+        wait_seconds=args.wait_seconds,
+    )
+    return 0
+
+
+def main():
+    parser = _parser()
     args = parser.parse_args()
     try:
-        if args.calibrate:
-            print(json.dumps(calibration(*args.calibrate), ensure_ascii=False))
-            return 0
-        if not args.registration or not args.out:
-            parser.error("collection requires --registration and --out")
-        collect(args.plan, args.registration, args.out, args.report_context)
+        return _dispatch(args, parser)
     except (OSError, ValueError, KeyError) as error:
         print(
             json.dumps(
@@ -447,7 +532,6 @@ def main():
             )
         )
         return 2
-    return 0
 
 
 if __name__ == "__main__":

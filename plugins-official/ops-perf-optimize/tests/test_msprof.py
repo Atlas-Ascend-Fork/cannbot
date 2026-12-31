@@ -23,7 +23,7 @@ backend = report_contract.backend({"provider": "msprof"})
 
 
 def test_generic_median_collector_multikernel_to_single_and_reuse(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, mock_device_lease
 ):
     from test_profile_evidence import fixture, write
     import collect_profile
@@ -32,9 +32,6 @@ def test_generic_median_collector_multikernel_to_single_and_reuse(
     plan = json.loads(paths[0].read_text())
     executable = fake_tool(tmp_path)
     plan.update(report_contract.prepare({"tools": ["msprof"], "tool": str(executable)}))
-    import device_lease
-
-    monkeypatch.setattr(device_lease, "observe", lambda device: {"device": device})
     monkeypatch.setenv("ASCEND_HOME_PATH", "/example/cann")
     bind_plan(plan)
     monkeypatch.setattr(

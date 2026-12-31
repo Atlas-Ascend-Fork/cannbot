@@ -1,59 +1,17 @@
-# 后处理任务模板
+# 后处理
 
-仅在 `ROLE=integration` 时读取，派发给独立的通用 subagent（加载 `ops-perf-postprocess`）。注册与直调输入均适用。
+`ROLE: integration` 由一次性子代理完成。加载 `ops-perf-postprocess`，在主 Agent 确认的范围内集成已验收版本并复核交付。注册与直调输入均适用。
 
-```text
-ROLE: integration
-TASK_KIND: integrate-and-prevent-regressions
-WORKFLOW_ROOT: <resolved absolute ops-perf-optimize-workflow skill directory>
-WORKFLOW_SCRIPTS: <resolved absolute ops-perf-optimize-workflow/scripts directory>
-REQUEST: <optimization-request.json absolute path>
-RUN_MANIFEST: <run-manifest.json absolute path>
-WORKFLOW_STATE: <workflow-state.json absolute path>
-BACKEND: <ascendc|cannbot_dsl; frozen request/manifest value>
-DSL_REPO_ROOT: <frozen dsl.repo_root for DSL, otherwise absent>
-DSL_ENTRYPOINT: <frozen dsl.entrypoint for DSL, otherwise absent>
-DSL_EXECUTION_MODE: <jit|aot for DSL, otherwise absent>
-SCHEDULE_POLICY: <frozen manifest.configuration.schedule_policy, omit when disabled>
-CODE_REVIEW_SKILL: <frozen manifest.configuration.code_review_skill, or absent>
-EXPERIENCE_POLICY: <frozen manifest.configuration.experience_policy; disabled skips knowledge reflux>
-TUNING_MODE: <standard|generalization>
-TARGET_SOCS: <exact list from RUN_MANIFEST>
-ROUND: absent
-CODE_DIR: <registered delivery code_dir from manifest.inputs.workspace for copy or isolated, original project for worktree>
-INPUT_ARTIFACTS:
-  <final tag commit identity and full final validation reports (both backends)>
-  <when knowledge reflux is enabled: confirmed source run roots and all rounds' analysis.md, implementation contracts, selection.json and actual effect summaries; include early retained improvements, diagnostic rounds and explicit missing/unfinished entries>
-  <when knowledge reflux is enabled: actual adopted-card records, including each round's knowledge-decision.json, for closeout usage ratings>
-  <functional-full inventory, performance-full inventory and performance-targets.json>
-  <workspace-manifest.json and source-compatibility.md>
-  <final candidate frozen source-isolation scope/gate>
-  <final model/runtime schedule contracts, checks and conformance evidence when policy enabled>
-  <optimized-involved-cases.csv and ratio evidence when applicable>
-  <when CODE_REVIEW_SKILL is enabled: pre-integration target revision and task-scoped changed paths; review the actual diff after integration>
-OUTPUT_ARTIFACTS:
-  <merge plan and SOC_COMPATIBILITY_MATRIX.md>
-  <merge-equivalence.json with tree/blob identity, rebuild SHA comparison, L0 smoke result and evidence-reuse list (fast-forward path)>
-  <integration-safety-scope.json and source-isolation-integration.json, frozen before merge on the concurrent-change path>
-  <integration-safety-gate.json and source/build/loaded-binary evidence>
-  <before/after functional and performance full-inventory precision and profiling evidence on the concurrent-change path; expected-error rows have before/after semantic results rather than kernel time>
-  <postprocess-performance-SoC.json for each target SoC>
-  <geir-regression.json when collections.geir_full exists>
-  <actual integrated-root schedule runtime conformance gate with integration identity/full-scope postprocess chain when policy enabled>
-  <only if routing changed: regression-routing.md and guard/legacy boundary verification>
-  <when CODE_REVIEW_SKILL is enabled: $OUTPUT_DIR/integration/code-review.md>
-  <VERIFY_REPORT.md and final integrated source identity>
-ACCEPTANCE:
-  <original invocation preserved; public API/constraints/dtypes have zero diff; safety gates pass; no edits to non-target chip-family implementations/dependencies; fast-forward path proves tree/blob identity, rebuild artifact SHA equality and full L0 smoke pass with an evidence-reuse list; both full inventories pass strict/conditional precision and the integration gate on the run's target SoC; when frozen GEIR cases exist, the four-combination GEIR regression passes after atc kernel-cache invalidation; if routing changes, verify the selected paths and revalidate the integrated binary; no-op requires original-identity full coverage evidence>
-CONDITIONAL_SKILLS:
-  <when CODE_REVIEW_SKILL is enabled: its frozen name and absolute path to the installed SKILL.md (skill_base = its parent directory)>
-  <ascendc-mc2-best-practice for confirmed MC²/multi-rank input; CANN-Bench only when requested>
-```
+## 输入
 
-普通 Git 工作树按 `ops-perf-postprocess` 的 `references/merge-protocol.md` 执行，合并后用 `git_workspace.py merge-check` 核实等价性。
+- 读取冻结 manifest、工作区登记、原工程入口和兼容性记录。`INPUT_ARTIFACTS` 提供 final 标签及 commit、最终全集验收、修改范围与路由依据。功能与性能全集、逐 case 目标和条件策略沿用清单。
+- DSL 另核对原领域文件、测试入口、环境和实际编译加载证据。泛化模式核对 ratio 和涉及用例。调度策略启用时读取[回集成要求](../../../ops-perf-acceptance-criteria/references/async-schedule-contract.md#回集成身份与全集门禁)并核验实际集成身份。
+- 如启用 `code_review_skill`，主 Agent 提供清单选定的检视 Skill 绝对路径、集成前版本和相关文件。只在启用知识回流时沿用已确认的来源目录、逐轮记录及用卡依据。
 
-知识回流的逐轮追溯、方法与 case 效果对应、通用命名和检索交接按 `ops-perf-postprocess` 的「知识回流」步骤执行，复用上列阶段产物；选择关闭时在 `VERIFY_REPORT.md` 记录，其他验收照常。
+## 验收与交付
 
-`BACKEND=cannbot_dsl` 时采用本阶段 Skill 的 references/dsl-integration.md，共享验证与领域边界见 ops-perf-acceptance-criteria 的 references/cannbot-dsl.md；在 INPUT_ARTIFACTS 追加领域知识原始路径、dsl-environment.json 和当前编译/加载证据。本模板中的 TTK、C++ 模板和注册机械要求仅在真实相关路径启用，保持冻结集合、目标和证据门禁。
+按[合并协议](../../../ops-perf-postprocess/references/merge-protocol.md)检查目标工程。保持公开 API、约束、dtype 和非目标路径不变。原工程存在并发修改或需要扩大回写范围时交回主 Agent 处理。快进等价时用 `merge-equivalence.json` 证明树、构建、冒烟和可复用证据，其他情况按协议重新冻结并全量复验。
 
-启用 SCHEDULE_POLICY 时，派发前即读取 [回集成调度要求](../../../ops-perf-acceptance-criteria/references/async-schedule-contract.md#回集成身份与全集门禁)。ACCEPTANCE 增加实际集成 root 的 source/build/load、冻结全集与所有目标 SoC 原 postprocess gates 交叉核验，以及逐 case/SoC/branch 的运行证据；提交带 integration 链的 runtime conformance gate。换 root 创建当前身份的 model/runtime/conformance；同 root 同身份才可复核复用。实施目录旧 gate 不能替代回集成验收。
+在 `integration/` 保存 `integration-safety-gate.json`、实际构建加载证据、两个全集的精度与性能验收、逐 SoC 的 `postprocess-performance-<soc>.json` 和 `VERIFY_REPORT.md`。兼容矩阵写入报告或引用已有 `SOC_COMPATIBILITY_MATRIX.md`。按适用条件补回路由复验、GEIR 清缓存四组合、DSL 编译证据、调度检查、`code-review.md` 和经验回流记录。无改动也应有相同身份的验收依据。
+
+返回功能测试、性能测量和实际交付各自对应的版本及证据路径，注明复用范围和未决问题。主 Agent 审阅差异，按最终集成实测判断达标情况并登记终态。

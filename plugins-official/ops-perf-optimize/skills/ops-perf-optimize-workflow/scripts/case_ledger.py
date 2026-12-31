@@ -10,16 +10,10 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # -----------------------------------------------------------------------------------------------------------
 
-"""Per-case convergence ledger: machine-computed status partition and finish gates.
+"""Track exploration, verdicts and outstanding cases independently of delivery.
 
-The ledger turns "还能不能优化" from an LLM judgement into a script-decidable
-bookkeeping problem (invariant I1): a run may only claim convergence-type
-terminal reasons when every frozen tuning case is in a machine-checkable
-terminal state. Verdicts and waivers are bound to identities (invariant I3):
-a converged claim survives only while the reference implementation it was
-derived on stays current and its evidence files stay intact. Pure functions
-only; all file I/O lives in workflow_state.py, which passes plain data in via
-``inputs`` dicts.
+Only the frozen latency targets are shared with the final comparison. Historical
+measurements, waivers and ceilings do not determine whether a task can end.
 """
 
 from __future__ import annotations
@@ -166,6 +160,13 @@ def _restore_previous_status(
         entry["status"] = "waived"
         entry["waiver"] = prev.get("waiver")
     if prev_status != "converged":
+        stale = prev.get("stale_verdict") or {}
+        if stale.get("demoted_because") != "verdict_evidence_changed":
+            return
+        if derived == "optimized" or prev_status == "waived":
+            return
+        if stale.get("reference_identity") == context["reference"]:
+            entry["stale_verdict"] = stale
         return
     # Sticky: converged survives only while bound to the current reference
     # implementation and its evidence files stay intact; a promotion or a
@@ -304,17 +305,8 @@ def unresolved_cases(ledger: dict[str, Any] | None) -> list[dict[str, Any]]:
     ]
 
 
-def _unresolved_listing(unresolved: list[dict[str, Any]]) -> str:
-    listing = ", ".join(
-        f"{item['case_id']}[{item['status']}]" for item in unresolved[:20]
-    )
-    if len(unresolved) > 20:
-        listing += f", ... (+{len(unresolved) - 20} more)"
-    return listing
-
-
 def _require_verifiable(ledger: dict[str, Any] | None, claim: str) -> None:
-    """Shared precondition: a terminal claim needs usable targets and evidence."""
+    """A continuation proposal needs usable targets and evidence."""
     if (ledger or {}).get("targets_error"):
         raise ValueError(
             f"cannot {claim}: per-case targets are unavailable or invalid "
@@ -330,47 +322,46 @@ def _require_verifiable(ledger: dict[str, Any] | None, claim: str) -> None:
         raise ValueError(f"cannot {claim}: the per-case target ledger is empty")
 
 
-def gate_convergence_finish(ledger: dict[str, Any] | None) -> None:
-    """Invariant I1 as a hard gate for convergence-type terminal reasons."""
-    _require_verifiable(ledger, "claim convergence")
-    unresolved = unresolved_cases(ledger)
-    if not unresolved:
-        return
-    raise ValueError(
-        "cannot claim no_material_improvement/ceiling_bound with unresolved cases: "
-        f"{_unresolved_listing(unresolved)}. Every frozen tuning case must be "
-        "optimized, converged (with a per-case verdict bound to the current "
-        "reference implementation) or waived by an operator decision. For an honest "
-        "stop use reason-code budget_exhausted, or continue the loop."
+def _case_target(case, soc, targets, metric, value, unit, scale):
+    if metric == "case_gpu_npu_ratio":
+        return targets.get(case["case_id"], {}).get("target_us", {}).get(soc)
+    if not _is_positive_finite(value):
+        return None
+    if metric == "speedup" and unit in ("x", "ratio", "×"):
+        return case["baseline_total_us"] / value
+    if metric in ("duration", "latency", "total_us") and scale:
+        return value * scale
+    return None
+
+
+def _case_row(case, soc, target):
+    actual = case["candidate_total_us"]
+    return dict(
+        target_soc=soc,
+        case_id=case["case_id"],
+        measured_us=actual,
+        target_us=target,
+        gap_us=actual - target if target is not None else None,
     )
 
 
-def gate_per_case_objective(ledger: dict[str, Any] | None) -> None:
-    """Issue #205: success under a per_case objective requires every case met.
-
-    An aggregate metric (e.g. geomean speedup) can pass while most cases still
-    miss their per-case bottom line; with the per_case acceptance scope such a
-    run must not be reported ACHIEVED. Aggregate scope is an explicit,
-    user-confirmed request field and is not gated here.
-    """
-    _require_verifiable(ledger, "verify a per_case objective")
-    unresolved = unresolved_cases(ledger)
-    if not unresolved:
-        return
-    total = counts(ledger)["total"]
-    raise ValueError(
-        "per_case objective not met: "
-        f"{len(unresolved)} of {total} frozen cases still unresolved "
-        f"({_unresolved_listing(unresolved)}). An aggregate metric passing must not "
-        "be reported as ACHIEVED under the per-case acceptance scope. Continue the "
-        "loop, waive cases with an operator decision, or finish with "
-        "budget_exhausted/awaiting_operator; switching to an aggregate objective "
-        "requires an explicit user-confirmed request."
-    )
+def delivery_cases(ledger, summaries, objective):
+    """Express an active, directly measurable per-case goal in microseconds."""
+    targets = (ledger or {}).get("cases", {})
+    metric = objective.get("metric")
+    value = objective.get("value")
+    unit = objective.get("unit")
+    scale = {"s": 1e6, "ms": 1e3, "us": 1, "µs": 1, "μs": 1, "ns": 1e-3}.get(unit)
+    rows = []
+    for soc, summary in summaries.items():
+        for case in summary.get("cases", []):
+            target = _case_target(case, soc, targets, metric, value, unit, scale)
+            rows.append(_case_row(case, soc, target))
+    return rows
 
 
 def terminal_summary(ledger: dict[str, Any] | None) -> dict[str, Any]:
-    """Machine-generated honesty block attached to the terminal record."""
+    """A snapshot of exploration progress, separate from the delivery measurements."""
     summary = counts(ledger)
     summary["unresolved"] = unresolved_cases(ledger)
     summary["unresolved_count"] = len(summary["unresolved"])
@@ -479,13 +470,13 @@ def _report_case_lines(ledger: dict[str, Any]) -> list[str]:
 
 
 def report_lines(ledger: dict[str, Any] | None) -> list[str]:
-    """Report section; script-rendered so the wording cannot drift into "优化不动"."""
+    """Display the exploration ledger separately from the delivery measurements."""
     if not ledger:
         return []
     summary = counts(ledger)
     lines = [
         "",
-        "## 逐 case 收敛账本",
+        "## 逐 case 收敛账本（探索记录）",
         "",
         f"- 目标全集 {summary['total']} 个 case；已达标 {summary['optimized']} · "
         f"收敛(逐case证据) {summary['converged']} · 用户豁免 {summary['waived']} · "
@@ -493,10 +484,7 @@ def report_lines(ledger: dict[str, Any] | None) -> list[str]:
         f"- 当前参考实现：`{ledger.get('reference_candidate') or '-'}`",
     ]
     if ledger.get("targets_error"):
-        lines.append(
-            f"- ⚠ 账本不可用：{ledger['targets_error']}；收敛类终态被拒绝，"
-            "预算停止须如实申报（budget_exhausted）。"
-        )
+        lines.append(f"- 账本不可用，{ledger['targets_error']}")
         return lines
     if summary["total"]:
         lines.extend(_report_case_lines(ledger))
@@ -504,10 +492,7 @@ def report_lines(ledger: dict[str, Any] | None) -> list[str]:
     if unresolved:
         listing = ", ".join(item["case_id"] for item in unresolved)
         lines.append("")
-        lines.append(
-            "- ⚠ 未了结 case（阻止 no_material_improvement/ceiling_bound 终态）："
-            f"{listing}"
-        )
+        lines.append(f"- 探索中的未了结 case：{listing}")
     return lines
 
 

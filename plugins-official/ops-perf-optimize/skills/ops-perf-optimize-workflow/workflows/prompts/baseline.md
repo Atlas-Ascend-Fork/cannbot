@@ -1,37 +1,17 @@
-# 基线评估任务模板
+# 基线评估
 
-完成工作区准备、原实现构建、功能基线与采集。按[正式采集协议](../../../ops-perf-acceptance-criteria/references/performance-collection.md)核对目标、准备和无关任务，调用边界未变时沿用已有清单。
+`ROLE: baseline` 由一次性子代理完成。加载 `ops-perf-baseline-evaluate`，按请求完成预检、隔离工作区、冻结用例、构建、功能基线和对标采集，不另派用例生成代理。
 
-```text
-ROLE: baseline
-TASK_KIND: baseline
-WORKFLOW_ROOT: <resolved absolute ops-perf-optimize-workflow skill directory>
-WORKFLOW_SCRIPTS: <resolved absolute ops-perf-optimize-workflow/scripts directory>
-REQUEST: <confirmed optimization-request.json absolute path>
-RUN_MANIFEST: <absolute path, or pending before freeze>
-WORKFLOW_STATE: <absolute path, or pending before freeze>
-BACKEND: <ascendc|cannbot_dsl; frozen request/manifest value>
-DSL_REPO_ROOT: <frozen dsl.repo_root for DSL, otherwise absent>
-DSL_ENTRYPOINT: <frozen dsl.entrypoint for DSL, otherwise absent>
-DSL_EXECUTION_MODE: <jit|aot for DSL, otherwise absent>
-TUNING_MODE: <standard|generalization, from REQUEST before freeze>
-TARGET_SOCS: <exact list from REQUEST, then RUN_MANIFEST>
-ROUND: absent
-CODE_DIR: <absolute operator directory>
-WORKSPACE: <ordinary project or dedicated test copy>
-INPUT_ARTIFACTS:
-  <original source and existing inventories absolute paths>
-  <confirmed reference configuration and any existing reference measurements>
-  <DSL only: original domain files, dsl-environment.json and current compile/load evidence paths>
-OUTPUT_ARTIFACTS:
-  <$OUTPUT_DIR/baseline/baseline.json absolute path (workspace, commit and tree)>
-  <preflight-report.json and 环境检查报告.md absolute paths>
-  <run-manifest.json and frozen case inventory absolute paths>
-  <workspace-manifest.json, functional-acceptance.md and source-compatibility.md absolute paths>
-  <execution-identity.json absolute path when measuring the original implementation>
-  <target-evidence.json, performance-targets.json and 性能目标.md absolute paths>
-  <unfused_reference.py and unfused chain measurement evidence when requested>
-ACCEPTANCE: 按 ops-perf-baseline-evaluate 中当前 BACKEND 的要求验收。
-CONDITIONAL_SKILLS:
-  <ops-theoretical-performance-estimation for theory; ops-profiling-report for unfused/baseline; ascendc-st-design and ops-precision-standard when generating>
-```
+## 输入
+
+- 主 Agent 提供已确认的 `REQUEST`、算子目录、工作区类型和输出目录。初次 freeze 前 manifest 和 state 可待建。已有工作区或证据时先核实身份再复用。
+- `INPUT_ARTIFACTS` 补已有库存、外部对标证据、原始设计或测试入口。DSL 使用请求中的领域仓根、入口和模式。需要生成库存时才读[用例生成](generation.md)。
+- 按[采集协议](../../../ops-perf-acceptance-criteria/references/performance-collection.md)使用原始边界。遇到待确认子集或输入冲突，把问题与保存位置交回主 Agent，沿用当前工作区续接。
+
+## 交付
+
+按阶段 Skill 将基线材料写入 `baseline/`。返回以下信息的绝对路径和验收结论，已在清单中的明细无需转述。
+
+- `run-manifest.json`、工作区 `baseline.json`、基线 commit/tree、构建与实际加载依据、测试和复现入口。
+- [基线保存点](../references/state-reporting.md#四阶段保存点)所需的预检、冻结集合、精度、兼容性、逐 case 目标和计时证据。原版实测附 `execution-identity.json`，DSL 附环境和编译证据。
+- 可信基线失败、待确认项及下一动作。输入冻结后先告知主 Agent 清单路径，便于提前分析。交回实测结果后由主 Agent 复核并完成基线登记。

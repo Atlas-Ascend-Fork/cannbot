@@ -409,21 +409,16 @@ def test_workflow_cannot_skip_baseline_or_finish_early(tmp_path):
         check=True,
         capture_output=True,
     )
-    attempt = subprocess.run(
-        cli
-        + [
-            "mark",
-            "--state",
-            str(state),
-            "--stage",
-            "phase.analysis",
-            "--status",
-            "in_progress",
-        ],
-        capture_output=True,
-        text=True,
-    )
-    assert attempt.returncode != 0 and "prerequisite" in attempt.stdout
+    for phase in ("analysis", "implementation", "integration"):
+        mark = cli + ["mark", "--state", str(state), "--stage", f"phase.{phase}"]
+        for status in ("in_progress", "complete"):
+            attempt = subprocess.run(
+                mark + ["--status", status], capture_output=True, text=True
+            )
+            if phase != "integration" and status == "in_progress":
+                assert attempt.returncode == 0, attempt.stdout
+            else:
+                assert attempt.returncode != 0 and "prerequisite" in attempt.stdout
     attempt = subprocess.run(
         cli
         + [
@@ -443,14 +438,10 @@ def test_workflow_cannot_skip_baseline_or_finish_early(tmp_path):
     assert attempt.returncode != 0 and "incomplete" in attempt.stdout
 
 
-def test_four_roles_dispatch_to_generic_subagent_without_named_experts():
+def test_primary_agent_and_four_stage_guides_are_available():
     manifest = json.loads((ROOT / ".claude-plugin/plugin.json").read_text())
     assert manifest.get("agents", []) == ["./AGENTS.md"]
     assert not (ROOT / "agents").exists()
-    contract = (
-        ROOT / "skills/ops-perf-optimize-workflow/references/workflow-contract.md"
-    ).read_text()
-    assert "通用 subagent" in contract
     for skill in (
         "ops-perf-baseline-evaluate",
         "ops-perf-analysis",
@@ -634,7 +625,8 @@ def test_baseline_reference_requires_valid_execution_identity(tmp_path):
     assert str(runtime.resolve()) in frozen
 
 
-def test_target_cli_writes_reviewable_markdown_and_machine_evidence(tmp_path):
+@pytest.mark.parametrize("markdown", [False, True])
+def test_target_cli_writes_optional_markdown_and_machine_evidence(tmp_path, markdown):
     manifest, evidence = fixture(tmp_path)
     out, md = tmp_path / "performance-targets.json", tmp_path / "性能目标.md"
     result = subprocess.run(
@@ -652,8 +644,7 @@ def test_target_cli_writes_reviewable_markdown_and_machine_evidence(tmp_path):
             str(evidence),
             "--out",
             str(out),
-            "--out-md",
-            str(md),
+            *(["--out-md", str(md)] if markdown else []),
         ],
         capture_output=True,
         text=True,
@@ -663,4 +654,7 @@ def test_target_cli_writes_reviewable_markdown_and_machine_evidence(tmp_path):
         10,
         20,
     ]
-    assert "p1" in md.read_text() and "p2" in md.read_text()
+    if markdown:
+        assert "p1" in md.read_text() and "p2" in md.read_text()
+    else:
+        assert not md.exists()

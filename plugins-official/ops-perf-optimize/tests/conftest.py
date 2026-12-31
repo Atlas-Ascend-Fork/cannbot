@@ -10,8 +10,11 @@
 
 """Use the same configured profiling adapters as the installed plugin."""
 
+import re
 import sys
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(
     0, str(Path(__file__).resolve().parents[1] / "skills/ops-profiling-report/scripts")
@@ -25,3 +28,24 @@ for path in sorted(
     )
 ):
     sys.path.insert(0, str(path))
+
+
+@pytest.fixture
+def mock_device_lease(tmp_path, monkeypatch):
+    """Keep synthetic devices' real flock operations private to this test."""
+    import device_lease
+
+    lock_dir = tmp_path / "device-locks"
+    lock_dir.mkdir()
+
+    def local_path(value):
+        candidate_path = Path(value)
+        if re.fullmatch(
+            r"/tmp/ops-perf-device-[0-9]+\.lock", str(candidate_path)
+        ):
+            return lock_dir / candidate_path.name
+        return candidate_path
+
+    monkeypatch.setattr(device_lease, "Path", local_path)
+    monkeypatch.setattr(device_lease, "observe", lambda device: {"device": device})
+    return lock_dir

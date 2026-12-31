@@ -1,14 +1,14 @@
 # 合并交付协议
 
-在独立后处理专家收到 `ROLE=integration` 时读取（两个后端同构适用）。交付 = 工作分支（final 标签）合并回原工程目标分支；未接纳最终优化时交付有证据的 no-op。DSL 的编译/加载复验细节按 [dsl-integration.md](dsl-integration.md) 执行。本协议的步骤不授予其他阶段修改原工程的权限。
+进入后处理时读取，两个后端均适用。交付 = 工作分支（final 标签）合并回原工程目标分支；未接纳最终优化时交付有证据的 no-op。DSL 的编译/加载复验细节按 [dsl-integration.md](dsl-integration.md) 执行。本协议的步骤不授予其他阶段修改原工程的权限。
 
 若工作区为专用副本（`isolated`）或非 Git 工程副本（`copy`），直接在副本中检出 final 提交，按相同标准复验并交付副本和差异补丁。用户原目录保持不变。下文分支合并适用于普通 Git 工程。
 
 ## 输入与前置条件
 
-1. `FINAL_COMMIT`：最终保留 commit（final 标签 `perf-opt/<run-id>/final` 所指），及其功能/性能全集验收报告（`final-functional-regression.md`、`final-performance-comparison.md`）。
+1. `FINAL_COMMIT` 为最终保留 commit（final 标签 `perf-opt/<run-id>/final` 所指）。核对[功能验收记录](../../ops-perf-acceptance-criteria/references/precision-policy.md#功能验收记录)与 `final.performance` 全集证据，已有 `final-functional-regression.md` 和 `final-performance-comparison.md` 仍可复用。
 2. `WORKSPACE_MANIFEST`：`workspace-manifest.json`（仓库、基线提交、工作区、构建入口与 harness 身份）。
-3. `SOURCE_COMPATIBILITY`：`source-compatibility.md`（支持 SoC/共享文件/模板分支盘点）。
+3. `SOURCE_COMPATIBILITY` 采用工作区清单的 `source_compatibility` 或 `source-compatibility.md`，涵盖支持 SoC、共享文件和模板分支。
 4. `RUN_MANIFEST`：锁定 `TARGET_SOCS` 与集合身份。
 5. `VALIDATE_INTEGRATION_SAFETY` / `GIT_WORKSPACE`：`$WORKFLOW_SCRIPTS/validate_integration_safety.py` 与 `$WORKFLOW_SCRIPTS/git_workspace.py` 的绝对路径。
 6. 最终候选的冻结 source-isolation scope（fast-forward 等价时直接复用）。

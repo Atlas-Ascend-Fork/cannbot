@@ -12,7 +12,7 @@ AscendC 与 DSL 统一用 Git 提交。非 Git 工程通过[隔离副本](harnes
 
 ## 修改范围的依据
 
-分析专家从 `workspace-manifest.json`、`source-compatibility.md` 和真实分派追踪每个拟修改点的使用者：SoC → build/host 路由 → TilingKey/模板实例 → kernel → 共享 helper/常量/头文件。用例命中关系要包含 dtype、shape、attrs、布局和边界。没有运行证据时标为待验证，不能把未覆盖分支视为死代码。
+主 Agent 结合 `workspace-manifest.json` 中的 `source_compatibility` 或 `source-compatibility.md`，沿真实分派追踪每个拟修改点的使用者。核对顺序为 SoC → build/host 路由 → TilingKey/模板实例 → kernel → 共享 helper/常量/头文件。用例命中关系要包含 dtype、shape、attrs、布局和边界。没有运行证据时标为待验证，不能把未覆盖分支视为死代码。
 
 每个方案在契约中列出目标 SoC、涉及 case/分支、允许的运行时谓词、原 fallback、修改文件与最小接线点；保留逐 case 分析全覆盖。修改范围依据实现依赖与同族泛化需要确定；验证用例用于检验实现，不定义运行时输入白名单。
 
@@ -28,9 +28,13 @@ AscendC 与 DSL 统一用 Git 提交。非 Git 工程通过[隔离副本](harnes
 - 未涉及的模板、分支和它们依赖的公共代码不得顺手清理/重构/统一参数；只有本候选新引入且证明不可达的代码才可清理。
 - **staging 禁改**：无单算子打包入口的仓库经 SDK 骨架构建时，staging 副本是构建派生产物（记录来源 commit），禁止在其中修改代码；修改必须回到工作区 实施后重建。
 
+## 探索时的修改边界
+
+先确认用户授权的目标模块及其使用者。在隔离工作区内按文件或目录试改，记录父版本和实际变更。探索期不要求精确行号、完整实施契约或逐试验提交。共享代码、非目标路径、原工程、公开接口和验证材料仍受保护。扩大授权须由用户决定。
+
 ## 冻结可修改范围与机械门禁
 
-分析专家在实施前生成每方案 `source-isolation-<scheme_id>.json`，主 Agent 审阅分派范围并作为 analysis artifact 保存内容 SHA。实施专家只消费，不能放宽范围或在改动后重新生成免责清单。新一轮基于当前基线 commit 重新盘点。scope 文件放在源码树之外。
+决定正式评估时，主 Agent 依据父版本和已授权范围，在应用候选补丁前生成 `source-isolation-<scheme_id>.json`，审阅修改范围并随分析保存点登记 SHA。自行实施和委派编码均按冻结范围修改，不能事后扩大范围。委派时提供同一父提交的隔离副本，收回补丁后先核实基线及实际 diff。新一轮按当前基线重新盘点，scope 文件放在源码树之外。
 
 scope 使用 schema v2。
 

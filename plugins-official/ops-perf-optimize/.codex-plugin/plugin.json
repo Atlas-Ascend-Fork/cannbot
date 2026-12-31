@@ -22,7 +22,7 @@
   "interface": {
     "displayName": "AscendC / CANNBot-DSL 算子性能调优",
     "shortDescription": "AscendC / CANNBot-DSL 算子性能调优工作流",
-    "longDescription": "AscendC / CANNBot-DSL 算子端到端性能调优工作流。两个后端均按基线评估→诊断分析→实施验证→后处理的四阶段工作流执行。",
+    "longDescription": "AscendC / CANNBot-DSL 算子性能调优。主 Agent 连续完成诊断、开发、实测和选版，按需委派基线、独立实验、局部编码和后处理。",
     "developerName": "CANNBot",
     "category": "Productivity",
     "capabilities": [

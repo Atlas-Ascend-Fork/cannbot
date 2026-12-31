@@ -26,79 +26,24 @@ def read(relative: str) -> str:
     return text
 
 
-def test_workflow_has_one_contract_and_small_dispatch_envelope() -> None:
-    skill = read("skills/ops-perf-optimize-workflow/SKILL.md")
-    contract = read("skills/ops-perf-optimize-workflow/references/workflow-contract.md")
-    prompts = read("skills/ops-perf-optimize-workflow/workflows/task-prompts.md")
-    assert "唯一工作流真源" in contract
-    assert "阶段、派发、恢复和报告的唯一工作流真源" in skill
-    for field in (
-        "WORKFLOW_ROOT:",
-        "WORKFLOW_SCRIPTS:",
-        "ROLE:",
-        "TASK_KIND:",
-        "RUN_MANIFEST:",
-        "WORKFLOW_STATE:",
-        "TARGET_SOCS:",
-        "ROUND:",
-        "CODE_DIR:",
-        "INPUT_ARTIFACTS:",
-        "OUTPUT_ARTIFACTS:",
-        "ACCEPTANCE:",
-        "CONDITIONAL_SKILLS:",
-    ):
-        assert field in prompts
-    assert "../workflows/task-prompts.md" in contract
-    assert "必须保留的稳定派发入口" in prompts
-    assert "不复制或改写业务规则" in prompts
-    assert "只读取一份角色模板" in prompts
-    assert len(prompts.splitlines()) < 80
-    assert not (
-        ROOT
-        / "skills"
-        / "ops-perf-optimize-workflow"
-        / "workflows"
-        / "resume-and-lessons.md"
-    ).exists()
+def test_phase_templates_and_loop_guides_cover_required_inputs() -> None:
+    base = "skills/ops-perf-optimize-workflow/workflows/prompts"
+    baseline = read(f"{base}/baseline.md")
+    assert "ops-perf-baseline-evaluate" in baseline
+    assert "run-manifest.json" in baseline and "execution-identity.json" in baseline
+    assert "](generation.md)" in baseline
+    generation = read(f"{base}/generation.md")
+    assert "performance-full-cases.csv" in generation
+    assert "generalization-full-cases.csv" in generation
 
-
-def test_dispatch_templates_cover_every_role_and_mode_specific_interface() -> None:
-    prompts = read("skills/ops-perf-optimize-workflow/workflows/task-prompts.md")
-    role_templates = {
-        "baseline": "baseline.md",
-        "analysis": "analysis.md",
-        "implementation": "implementation.md",
-        "integration": "integration.md",
-    }
-    loaded = {}
-    for role, filename in role_templates.items():
-        relative = f"skills/ops-perf-optimize-workflow/workflows/prompts/{filename}"
-        assert f"prompts/{filename}" in prompts
-        loaded[role] = read(relative)
-        assert f"ROLE: {role}" in loaded.get(role, "")
-
-    baseline = loaded.get("baseline", "")
-    baseline_acceptance = baseline.partition("ACCEPTANCE:")[2].partition(
-        "CONDITIONAL_SKILLS:"
-    )[0]
-    assert "ops-perf-baseline-evaluate" in baseline_acceptance
-    assert "<" not in baseline_acceptance
-
-    assert "performance-full-cases.csv" in read(
-        "skills/ops-perf-optimize-workflow/workflows/prompts/generation.md"
-    )
-    assert "generalization-full-cases.csv" in read(
-        "skills/ops-perf-optimize-workflow/workflows/prompts/generation.md"
-    )
-    assert "performance-tuning-cases.csv" in loaded.get("analysis", "")
-    assert "generalization-tuning-cases.csv" in loaded.get("analysis", "")
-    assert "MC²/多 rank" in loaded.get("analysis", "")
-    assert "implementation-contract-<scheme_id>.json" in loaded.get(
-        "implementation", ""
-    )
-    assert "scheme-conformance-gate.json" in loaded.get("implementation", "")
-    assert "public API/constraints/dtypes unchanged" in loaded.get("implementation", "")
-    assert "integration-safety-gate.json" in loaded.get("integration", "")
+    analysis = read("skills/ops-perf-analysis/SKILL.md")
+    assert "standard" in analysis and "generalization" in analysis
+    assert "generalization-selection.md" in analysis
+    assert "MC²/多 rank" in analysis
+    impl = read("skills/ops-perf-implementation/SKILL.md")
+    assert "implementation-contract-<scheme_id>.json" in impl
+    assert "scheme-conformance-gate.json" in impl
+    assert "integration-safety-gate.json" in read(f"{base}/integration.md")
 
 
 def test_vf_discovery_readiness_and_real_build_gate_are_preserved() -> None:
@@ -185,7 +130,7 @@ def test_soc_isolation_and_public_contract_span_workflow_agents_skills() -> None
         assert token in combined
     assert "验证范围不是支持范围" in integrate
     assert "共享实现先复制后单独路由" in skill
-    assert "public API/constraints/dtypes have zero diff" in integration_prompt
+    assert all(key in integration_prompt for key in ("API", "约束", "dtype", "不变"))
 
 
 def test_case_freezing_is_deterministic_and_not_agent_work() -> None:
@@ -230,7 +175,7 @@ def test_reviewed_mode_analysis_and_acceptance_guards_remain_explicit() -> None:
         assert "《性能分析报告》" in text
         assert "MC²/多 rank" in text
         assert "Broadcast" in text and "Gather" in text and "Scatter" in text
-    assert "固定按以下顺序执行" in analysis
+    assert "输入与测量身份" in analysis and "实施契约" in analysis
     assert "ascendc-mc2-best-practice" in analysis
     assert "ascendc-mc2-best-practice" in sources
     assert "ops/ascendc-mc2-best-practice" in sources

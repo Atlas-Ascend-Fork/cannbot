@@ -12,7 +12,7 @@
 
 比较前冻结计时边界和统计单位，明确目标覆盖。MC²/多 rank 等无法由当前适配器确认完整覆盖的范围保持 unsupported/pending。
 
-MC² 的 TilingData 打印证据（baseM/baseN/baseK/usedCoreNum）及 tileCnt=1 隔离测试证据（T_comm/T_compute/R 值）登记进采集 manifest；缺失时退回采集阶段补采，由原诊断角色在专用副本完成。
+MC² 的 TilingData 打印证据（baseM/baseN/baseK/usedCoreNum）及 tileCnt=1 隔离测试证据（T_comm/T_compute/R 值）登记进采集 manifest；缺失时由主 Agent 按采集协议在专用副本补证，冻结源码不变。
 
 采集前核对源码、加载二进制、case、Device、CANN、频率、缓存及调用边界。按冻结的频率策略记录实测频率或核对额定频率；证据不足时标明缺口。原实现由 `$WORKFLOW_SCRIPTS/validate_execution_identity.py` 验证构建/加载链，候选和集成沿用阶段门禁。
 
@@ -30,9 +30,11 @@ MC² 的 TilingData 打印证据（baseM/baseN/baseK/usedCoreNum）及 tileCnt=1
 
 ## 探索与诊断
 
-探索先核对原 golden。预筛标记 `screening_only`，功能测试可一次运行多例。诊断探针使用独立源码/加载身份并遵守用户规格，插桩与采样流水用于其记录范围内的诊断。采集条件由报告入口统一传给工具子 Skill。
+探索先核对原 golden。预筛标记 `screening_only`，功能测试可一次运行多例。诊断探针使用独立源码/加载身份并遵守用户规格。插桩、采样流水和探针结果只支持相应诊断，不参与正式排名。采集条件由报告入口统一传给工具子 Skill。
 
 ## 执行与恢复
+
+同卡短测与正式测量共用物理设备锁。主 Agent 统一安排顺序。使用 `collect_profile.py --wait-seconds 300` 可等待锁并在取锁后复核计划。省略时保留立即返回忙的行为。等待超时不产生计时样本，已有原件仍按原计划恢复。
 
 长采集用 `setsid`/`nohup` 后台运行，逐 slot 保存 attempt 与进度，恢复时复用成功样本。已有 archive 优先重解析；无已发布报告且无 export 原件的失败可重试。未完成收据先审计，等待使用阶段通知或长等待。
 

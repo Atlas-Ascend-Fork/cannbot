@@ -528,7 +528,7 @@ def test_installed_coverage_is_advisory_and_declared_exclusions_keep_their_recei
     assert report["axis_coverage"]["untested_directions"]
     for reason in ("no_material_improvement", "ceiling_bound"):
         assert (
-            "unresolved cases"
+            "required phase is incomplete"
             in read_only(
                 "finish",
                 "--status",
@@ -615,10 +615,7 @@ def test_installed_coverage_is_advisory_and_declared_exclusions_keep_their_recei
     assert result["status"] == "success"
 
 
-def test_installed_untried_earlier_directions_do_not_block_finish(
-    installed_search, tmp_path, monkeypatch
-):
-    simulation = Simulation(installed_search, tmp_path, monkeypatch)
+def _installed_coverage(simulation):
     run = simulation.run
     plans, coverages = [], []
     for number in (1, 2):
@@ -634,9 +631,13 @@ def test_installed_untried_earlier_directions_do_not_block_finish(
                 contract,
             )["axis_coverage"]
         )
+    return plans, coverages
+
+
+def _block_untried_directions(run, tmp_path, plans, coverages):
     old_ids = {item["id"] for item in coverages[0]["untested_directions"]}
     new_ids = {item["id"] for item in coverages[1]["untested_directions"]}
-    assert old_ids.isdisjoint(new_ids)  # A changed parent cannot reuse old exclusions.
+    assert old_ids.isdisjoint(new_ids)
     proof = tmp_path / "second-parent-exclusion.md"
     proof.write_text("Synthetic rationale applicable only to the second parent.\n")
     for direction in coverages[1]["untested_directions"]:
@@ -657,34 +658,10 @@ def test_installed_untried_earlier_directions_do_not_block_finish(
         plans[1][0],
         "--no-go",
     )
-    before = run.state.read_bytes()
-    rejected = run.cli(
-        "finish",
-        "--status",
-        "success",
-        "--reason-code",
-        "no_material_improvement",
-        "--message",
-        "no-go",
-        ok=False,
-    )
-    assert "required phase is incomplete" in rejected["error"]
-    assert run.state.read_bytes() == before
-    # Exhausting a fixed budget is allowed without claiming the space is exhausted.
-    run.cli(
-        "finish",
-        "--status",
-        "awaiting_operator",
-        "--reason-code",
-        "structural_headroom_unrealized",
-        "--message",
-        "budget used",
-    )
-    from baseline_fixture import complete_phases
+    return proof
 
-    complete_phases(run.manifest, run.cli, [80, 80])
-    pending = run.view()["pending_candidates"]
-    assert {item["round"] for item in pending} == {"round1", "round2"}
+
+def _repeat_finish_reasons(run, pending):
     for reason in ("no_material_improvement", "ceiling_bound"):
         assert (
             run.cli(
@@ -699,6 +676,38 @@ def test_installed_untried_earlier_directions_do_not_block_finish(
             == "success"
         )
         assert run.view()["pending_candidates"] == pending
+        run.cli("decision", "--decision", "re-evaluate the stop reason", "--reopen")
+
+
+def _finish_untried_directions(run):
+    before = run.state.read_bytes()
+    rejected = run.cli(
+        "finish",
+        "--status",
+        "success",
+        "--reason-code",
+        "no_material_improvement",
+        "--message",
+        "no-go",
+        ok=False,
+    )
+    assert "required phase is incomplete" in rejected["error"]
+    assert run.state.read_bytes() == before
+    run.cli(
+        "finish",
+        "--status",
+        "awaiting_operator",
+        "--reason-code",
+        "structural_headroom_unrealized",
+        "--message",
+        "budget used",
+    )
+    run.cli("decision", "--decision", "continue with unresolved directions")
+    from baseline_fixture import complete_phases
+    complete_phases(run.manifest, run.cli, [80, 80])
+    pending = run.view()["pending_candidates"]
+    assert {item["round"] for item in pending} == {"round1", "round2"}
+    _repeat_finish_reasons(run, pending)
     run.cli(
         "finish",
         "--status",
@@ -708,6 +717,15 @@ def test_installed_untried_earlier_directions_do_not_block_finish(
         "--message",
         "fixed rounds completed; untested directions remain",
     )
+
+
+def test_installed_untried_earlier_directions_do_not_block_finish(
+    installed_search, tmp_path, monkeypatch
+):
+    simulation = Simulation(installed_search, tmp_path, monkeypatch)
+    plans, coverages = _installed_coverage(simulation)
+    _block_untried_directions(simulation.run, tmp_path, plans, coverages)
+    _finish_untried_directions(simulation.run)
 
 
 @pytest.mark.parametrize("reason", ["no_material_improvement", "ceiling_bound"])
@@ -903,7 +921,7 @@ def test_installed_analysis_only_no_go_uses_existing_checkpoint(
     }
     assert run.state.read_bytes() == before
     assert (
-        "unresolved cases"
+        "required phase is incomplete"
         in run.cli(
             "finish",
             "--status",
@@ -929,7 +947,7 @@ def test_installed_analysis_only_no_go_uses_existing_checkpoint(
     assert not any(e["kind"] == "search_plan" for e in state["events"])
     assert run.view()["frontier"]["selected"] is None
     assert (
-        "unresolved cases"
+        "required phase is incomplete"
         in run.cli(
             "finish",
             "--status",

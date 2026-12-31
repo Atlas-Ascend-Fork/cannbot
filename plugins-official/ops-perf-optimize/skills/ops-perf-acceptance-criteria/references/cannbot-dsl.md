@@ -2,7 +2,7 @@
 
 仅 `configuration.backend=cannbot_dsl` 适用。三部分按场合查阅：功能入口与编译门禁始终遵循「共享验证契约」；编译取证、缓存/调试与性能取证时查「编译与执行边界」；核验 API、编程模型或样例事实时查「文档与样例检索」。
 
-先记录实际安装包版本/来源、CANN/毕昇、精确 SoC、原 Python 入口与 JIT/AOT 模式；使用派发的 `DSL_REPO_ROOT` 定位同版本文档、samples 和 test；仓库只作参考，候选运行不得通过其 PYTHONPATH 偷用原实现。当前事实不自动跨版本成立。
+先记录实际安装包版本/来源、CANN/毕昇、精确 SoC、原 Python 入口与 JIT/AOT 模式；以冻结的 `dsl.repo_root`（`DSL_REPO_ROOT`）定位同版本文档、samples 和 test；仓库只作参考，候选运行不得通过其 PYTHONPATH 偷用原实现。当前事实不自动跨版本成立。
 
 DSL 代码与文档不限单一来源；官方站点 [编程模型](https://cannbot-dsl.gitcode.com/programming-model/)、[API](https://cannbot-dsl.gitcode.com/api/) 仅是可能的参考。判定标准是附带材料说明了如何编译、运行与跑 case：本地优先检索 `DSL_REPO_ROOT` 与安装包实际携带的文档、samples 和原测试（目录名先实际定位，不假定固定布局）；外部页面不可读或与安装包不一致时记录限制，查安装包实现，不编造 API。
 
@@ -22,7 +22,7 @@ DSL 代码与文档不限单一来源；官方站点 [编程模型](https://cann
 
 在确认的 Python/CANN 环境运行 `$WORKFLOW_SCRIPTS/dsl_evidence.py environment --out <path>`。环境文件保存真实包源文件和编译器二进制身份；preflight 保存其身份，后续正常候选使用同一工具链。升级环境必须记录决策、失效受影响证据，不能静默复用。
 
-基线评估（工作区功能基线）、最终实施和后处理交接必须含 `dsl-compile-evidence.json`，由 `dsl_evidence.py validate --manifest <path> --evidence <path> --stage <role>` 验证；状态脚本在阶段 complete 时执行同一检查，并登记依赖。
+基线评估（工作区功能基线）、最终候选验收和后处理保存点必须含 `dsl-compile-evidence.json`，由 `dsl_evidence.py validate --manifest <path> --evidence <path> --stage <role>` 验证；状态脚本在阶段 complete 时执行同一检查，并登记依赖。
 
 **最小合规示例**（schema v1，字段一次凑齐；文件身份用 `file_identity`（path+sha256），`source` 必须等于 manifest 的 `inputs.code`）：
 
@@ -80,11 +80,11 @@ variants 的 case×SoC 并集必须恰好覆盖冻结 collection 中需要设备
 
 有非设备行时追加 `non_device_evidence` 文件身份，其 results 精确覆盖非设备 case×SoC：每条记录 case_id、target_soc、execution_kind、status=PASS、raw_evidence 文件身份；expected_error 另含匹配的 expected_substring/error_excerpt，host_only 另含匹配的 assertion。编译 gate 只证明该检查的独立证据，不把其标为设备执行。性能库存只使用实际设备 case；原测试中的非设备检查保留功能覆盖和原预期报错验证，不要求 NPU 耗时。
 
-基线评估使用 functional_acceptance；最终实施与后处理使用 performance_full，功能全集另有完整运行证据。每轮候选分别记录覆盖调优库存的证据，不能借终选产物冒充被淘汰候选的执行结果。
+基线评估使用 `functional_acceptance`。最终实施与后处理在标准模式使用 `performance_full`，另交完整功能证据。在泛化模式使用 `generalization_full`，同一全集同时核验功能和性能。各正式候选分别记录对调优库存的覆盖，不能借终选产物冒充其他候选的执行结果。
 
 ### 功能与稳定性
 
-原测试 nodeid、seed、输入分布、golden/比较器/容差冻结，并映射到库存 case_id。pytest 的 skip/xfail、测试收集成功、进程 exit 0 不等于覆盖通过；报告实际执行及输出比较结果。测试命令从本次隔离工作区加载候选。以 functional-acceptance.md 和 acceptance-run-manifest.json 交接，至少含命令、case/nodeid 映射、源码/编译/加载/工具链身份、逐例判定与原日志路径。
+原测试 nodeid、seed、输入分布、golden/比较器/容差冻结，并映射到库存 case_id。pytest 的 skip/xfail、测试收集成功、进程 exit 0 不等于覆盖通过；报告实际执行及输出比较结果。测试命令从本次隔离工作区加载候选。按[功能验收记录](precision-policy.md#功能验收记录)保存结果，包含命令、case/nodeid 映射、源码、编译、加载、工具链身份、逐例判定与原日志路径。使用 `acceptance-run-manifest.json` 时无需另写同内容的功能报告。
 
 strict 基线要求原 PASS case 仍 PASS；原已知失败经同 case/seed/环境证实且不恶化才能 conditional。新增失败只修复/淘汰该候选。依赖变更或新代码重新验证；不换 golden、不放宽容差。数值诊断优先 DSL 调试/编译/布局/同步依据；AscendC 排障只在后端生成代码问题被确认时按需使用。
 
@@ -141,7 +141,7 @@ Buffer/RingBuffer 路径依赖自动同步（`CANNBOTDSL_AUTO_BUFFER_SYNC` 控�
 
 ## 文档与样例检索
 
-以派发的 DSL 仓库为根，先读取 README 配套说明、CHANGELOG 与目标样例 README。DSL 代码与文档不限单一官方仓库；判定依据是附带材料说明了如何编译、运行与跑 case，而不是代码来自哪里。记录 revision 和实际阅读文件 SHA；文档描述的版本不能替代安装包版本。若文档与包实现矛盾，标记差异并用同环境最小编译/运行核验。
+以 `DSL_REPO_ROOT` 为根，先读取 README 配套说明、CHANGELOG 与目标样例 README。DSL 代码与文档不限单一官方仓库；判定依据是附带材料说明了如何编译、运行与跑 case，而不是代码来自哪里。记录 revision 和实际阅读文件 SHA；文档描述的版本不能替代安装包版本。若文档与包实现矛盾，标记差异并用同环境最小编译/运行核验。
 
 | 当前问题 | 本地编程模型 | API / 实现与样例 |
 |---|---|---|
@@ -155,8 +155,8 @@ Buffer/RingBuffer 路径依赖自动同步（`CANNBOTDSL_AUTO_BUFFER_SYNC` 控�
 
 API 与文档文件名随来源与版本变化：先 `rg --files docs python/cannbotdsl` 定位，不把上述路径当作稳定接口。引用到报告时说明是文档事实、包实现事实、源码设计、已编译验证还是已上板验证。
 
-### 按阶段交付知识上下文
+### 各阶段取证范围
 
-基线交付环境与原入口；分析引用实际选路、资源与同步事实；实施逐个核验所用 API 和预期编译变化；后处理核验原入口、metadata、缓存与回归范围。各阶段消费原始文件路径，不依赖上一代理的会话记忆。
+基线记录环境与原入口。主 Agent 结合实际选路、资源与同步事实分析，实施时核验所用 API 和预期编译变化。后处理核验原入口、metadata、缓存与回归范围。保留原件引用以供复核和恢复。
 
 网络 case 必须包含决定工作量的值与分布：稀疏长度/块索引、页表、有效序列长度、mask、量化 scale、metadata 配置等。相同 shape 不保证相同路径或负载。

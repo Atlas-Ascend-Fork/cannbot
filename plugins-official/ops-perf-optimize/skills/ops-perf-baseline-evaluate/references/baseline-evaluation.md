@@ -5,8 +5,8 @@
 ## 工作区构建与功能基线
 
 - 按 [harness.md](harness.md) 在基线工作区就绪构建入口与 runner（repo-native 优先；无单算子入口按 SDK 骨架/直调 harness 规则；staging 禁改），构建原实现并证明实际加载本次构建产物；构建命令、产物与加载证据记入 `workspace-manifest.json` 与执行身份。
-- 加载 TTK 标准 skill（`ttk-how-run-test`）在基线工作区执行完整功能验收子集，用相同原始 case/golden/阈值核对基线语义与加载身份；精度结论严格按 `ops-perf-acceptance-criteria` 的精度规则，已知原始失败依工作流规则分类（strict/conditional），不直接终止。产出 `functional-acceptance.md`。
-- 产出 `source-compatibility.md`：从原工程的 build config、`SocVersion` 路由、架构目录和 kernel 入口列出"工程支持 SoC / 本次 `TARGET_SOCS` / 证据 / 是否已验证"，定位公开契约面，盘点共享文件/传递依赖、TilingKey/模板分支及使用者；工程支持范围以原工程声明为准。
+- 加载 TTK 标准 skill（`ttk-how-run-test`）在基线工作区执行完整功能验收子集，用相同原始 case/golden/阈值核对基线语义与加载身份；精度结论严格按 `ops-perf-acceptance-criteria` 的精度规则，已知原始失败依工作流规则分类（strict/conditional），不直接终止。按[功能验收记录](../../ops-perf-acceptance-criteria/references/precision-policy.md#功能验收记录)保存原件。
+- 在工作区清单的 `source_compatibility` 或 `source-compatibility.md` 记录兼容性。从原工程的 build config、`SocVersion` 路由、架构目录和 kernel 入口列出"工程支持 SoC / 本次 `TARGET_SOCS` / 证据 / 是否已验证"，定位公开契约面，盘点共享文件/传递依赖、TilingKey/模板分支及使用者；工程支持范围以原工程声明为准。
 
 ## 环境与用例
 
@@ -14,7 +14,7 @@
 
 按实际设备记录每个目标型号，A2/A3 可选代表设备验证共用的 arch22 实现。多机分别预检。
 
-产出 `环境检查报告.md`：请求 SHA、真实设备与 SoC 映射、依赖版本/路径、检查状态、warn 理由、失败修复证据及 `preflight-report.json` 引用。不把“脚本存在”当作设备可用。
+保留 `preflight-report.json`，核对请求 SHA、真实设备与 SoC 映射、依赖版本和路径、检查状态、warn 理由与失败修复证据。需要人工阅读时再汇总为 `环境检查报告.md`。
 
 按 [input-freezing.md](input-freezing.md) 调用 `$WORKFLOW_SCRIPTS/prepare_case_sets.py` 冻结集合；`existing/reuse_performance` 只用确定性脚本。需要生成时读取 [`case-generation.md`](case-generation.md) 与 `$WORKFLOW_ROOT/workflows/prompts/generation.md`，加载 `ascendc-st-design`、`ops-precision-standard`，保留 standard L0/L1/L2 完整库存、generalization 默认 1000 条合一用例和最多 40 条 L0 验收子集；生成完成执行 attach 与 sync-manifest。基线评估完成前库存必须就绪。
 
@@ -90,7 +90,7 @@ standard 的 xpu 来源与访问参数写入 `performance_reference` JSON（例�
 ```bash
 python3 "$WORKFLOW_SCRIPTS/build_performance_targets.py" \
   --manifest "$OUTPUT_DIR/run-manifest.json" --evidence "$OUTPUT_DIR/baseline/target-evidence.json" \
-  --out "$OUTPUT_DIR/baseline/performance-targets.json" --out-md "$OUTPUT_DIR/baseline/性能目标.md"
+  --out "$OUTPUT_DIR/baseline/performance-targets.json"
 ```
 
-脚本拒绝遗漏/重复/多余 case 或 SoC、错误来源、无效比率与非正耗时；保存来源 SHA。主 Agent 审核来源确实适用，并将目标与其原始证据登记为 `phase.baseline` artifacts；原实现实测还必须登记 `execution-identity.json`，状态门禁会重新验证其全部依赖。目标在分析/实施/后处理一直只读，变化必须新建请求/run；后处理回路由后的实际结果仍对原目标判定，可为 NOT_FULLY_ACHIEVED。
+需要展示目标表时可追加 `--out-md "$OUTPUT_DIR/baseline/性能目标.md"`。脚本拒绝遗漏、重复、多余 case 或 SoC、错误来源、无效比率与非正耗时，保存来源 SHA。主 Agent 审核来源确实适用，并将目标与其原始证据登记为 `phase.baseline` artifacts；原实现实测还必须登记 `execution-identity.json`，状态门禁会重新验证其全部依赖。目标在分析/实施/后处理一直只读，变化必须新建请求/run；后处理回路由后的实际结果仍对原目标判定，可为 NOT_FULLY_ACHIEVED。

@@ -2,9 +2,9 @@
 
 用户提供并沿用的请求文件通过 `validate-request` 后直接复用。创建、修复或修改请求时，统一按下表收集输入。
 
-常规启动按行序用原生表单询问「必须与用户确认」为「是」的项目。提示词已给出的值也回显供确认或更正。「按需」仅在行内条件成立时询问，「否」按取值规则收集。用户明确委托本次全自动执行时，沿用其指定值、约束和保留的确认点，按工程证据和表中默认值补齐其余项目，说明推断依据后继续。仅补问缺失、冲突或无法可靠判定的必需输入。无交互时报告阻塞项。
+常规启动按表补齐需要用户确认的项目。已明确的输入和授权直接复用，只补问缺失、冲突或无法可靠判定的必需输入。用户明确委托全自动执行时，按工程证据和表中默认值补齐未指定项并说明依据，保留用户要求的暂停点。
 
-单独启用 `codex --yolo` 或 OpenCode `--auto` 仍按常规启动。Codex 用 `request_user_input`（或 `request_user_input_async`）按表序每批最多三题，收到答复后再发下一批。OpenCode 用 `question` 按表序提交。题目和选项用中文，脚本值仅用于写请求。表单待答、取消或答案不完整时停在接入阶段。只补问未定或受更正影响的项目。常规启动无法显示表单时，提示使用交互客户端或提供已确认的请求文件。
+单独启用 `codex --yolo` 或 OpenCode `--auto` 仍按常规启动。Codex 用 `request_user_input`（或 `request_user_input_async`）按表序每批最多三题，收到答复后再发下一批。OpenCode 用 `question` 按表序提交。题目和选项用中文，脚本值仅用于写请求。仍缺必需信息时暂停相关操作。无法显示表单时可在对话中确认或复用已确认的请求文件。
 
 | 配置 | 必须与用户确认 | 取值与规则 |
 |---|---|---|
@@ -13,7 +13,7 @@
 | 优化用例（`PERFORMANCE_CASES`） | 是 | “这次要优化哪些性能用例？” 展示文件路径和范围。标准调优需要实际的性能用例 CSV，仅选部分用例时传入对应子集。泛化调优还可选择“自动生成本次泛化用例”。 |
 | 功能用例模式（`FUNCTIONAL_MODE`） | 是 | “用哪些用例验证修改后的结果正确？” 选“自动生成功能用例”（`generate`）、“复用性能用例作为功能用例”（`reuse_performance`）或“提供外部功能用例”（`existing`，需文件或目录路径）。全自动时优先沿用工程中适用的功能用例，其次复用具备正确性校验的性能用例，否则生成。泛化调优固定复用性能用例，若要独立功能用例，需确认是否改为标准调优。 |
 | 性能模式（`performance_standard`） | 按需 | 单例不问。全自动未指定时采用严格模式。仅标准调优选定**多条性能用例**且未指定约束时单独发问卷。「是否允许部分用例性能劣化？」仅列「逐用例性能不劣化（默认、推荐）」「宽容模式」。选前者继续下一项。收到宽容答复后，先在对话中完整展示下方[预设表](#宽容模式预设)，再单独发第二张问卷「请选择性能劣化的容忍标准」，仅列「预设（默认）」「自定义」。选自定义后收集自然语言要求。 |
-| 严格精度（`strict_precision_mode`、`strict_precision_level`） | 是 | 常规启动分两张独立问卷。第一张只问是否开启：「关闭（推荐）」「开启」。开启会增加与原始基线的精度对比，可能缩小可选优化方案的范围。收到开启答复后，先展示下方[等级表与算法](#严格精度等级表)，再发第二张问卷：「L2（默认）」「L1」「L0」「自定义」（按钮不足时在题干列全，支持自由填写）。关闭则继续下一配置项。全自动未指定时关闭，已指定开启且未选等级时用 L2。 |
+| 严格精度（`strict_precision_mode`、`strict_precision_level`） | 是 | 常规启动尚未指定时先问是否开启：「关闭（推荐）」「开启」。开启会增加与原始基线的精度对比，可能缩小可选优化方案的范围。已开启且未指定等级时，展示下方[等级表与算法](#严格精度等级表)并询问：「L2（默认）」「L1」「L0」「自定义」（按钮不足时在题干列全，支持自由填写）。关闭则继续下一配置项。全自动未指定时关闭，已指定开启且未选等级时用 L2。 |
 | 代码检视 | 是 | “优化完成后，是否检视本次代码修改？” 全自动未指定时跳过。 |
 | 知识回流 | 是 | “是否保存本轮优化经验供后续调优使用？” 需要（建议）／不需要；预计额外耗时约半小时。全自动未指定时采用需要；已有选择直接复用。 |
 | `DIRTY_POLICY` | 按需 | 默认保留用户的未提交改动，使用提交版本作为基线。用户明确要求其他策略时按[工作区协议](../workflows/references/harness-git.md)执行。 |
@@ -22,7 +22,7 @@
 | `TARGET_SOCS` | 否 | 本次实际用于验证的 SoC 列表；识别现有目标设备的 `NpuArch` 和具体型号，在可用设备上验证，代码按同族泛化，不得新增具体型号专属门禁 |
 | `SCHEDULE_POLICY` | 否 | **按需开启**（默认不冻结）：仅当候选方案涉及跨 tile、多 engine 或异步缓冲复用时，经 `create-request --schedule-policy` 或 request 字段显式启用。适用性与证据见 [调度契约](../../ops-perf-acceptance-criteria/references/async-schedule-contract.md) |
 | `TUNING_MODE` | 否 | `standard`（默认）或 `generalization`；属于输入身份 |
-| `SEARCH_POLICY` | 否 | 新请求默认 `{"id":"architecture_search_v1","version":1}`；每轮一个方案，测量驱动参考晋升与架构重规划，见 [搜索决策](../../ops-perf-acceptance-criteria/references/architecture-search.md)。搜索不改变用户目标或轮数 |
+| `SEARCH_POLICY` | 否 | 新请求默认 `{"id":"architecture_search_v1","version":1}`；并行探索，每轮串行评估一个正式方案，测量驱动参考晋升与架构重规划，见 [搜索决策](../../ops-perf-acceptance-criteria/references/architecture-search.md)。搜索不改变用户目标或轮数 |
 | `PERFORMANCE_REFERENCE` | 否 | 每 case 对标来源与目标比例，见 [基线评估](../../ops-perf-baseline-evaluate/references/baseline-evaluation.md)；通过 `--performance-reference <json>` 固化 |
 | `REFERENCE_PERF` | 否 | 可提供同算子、同族更优实现或竞品的 `case_id,ref_total_us` CSV，也可提供参考实现工程供同协议采集。分析时以实测与参考的差距为锚点，缺省使用算子内在最小成本 roofline。 |
 | `PYTHON_ENVIRONMENT` | 否 | Python 可执行文件及可选激活命令；创建 request 时记录实际版本 |
@@ -35,9 +35,9 @@
 
 泛化模式固定记录默认目标 1000 条、geomean ratio ≥ 1.0、min ratio ≥ 0.6、内层最多 3 轮和外层最多 2 次；这些值进入 request/manifest，不能只留在对话中。
 
-`fixed_rounds` 执行写入请求的轮数。`target` 按 `metric + comparison(ge/le/eq) + value + unit` 判断达标，指标必须能从本工作流的落盘性能证据计算；可选 `max_rounds`，不提供时不设隐式轮次上限。达到目标即结束性能循环；目标未达时，只有所有仍可能填补差额的合法方向均有不可行证据，或显式停止条件到达，才能结束。零方案、连续无收益或未能外推的诊断仿真不满足这一条件，具体判定以 [workflow-contract.md](workflow-contract.md) 为准。性能轮次或目标不会截断尚未完成的精度诊断。
+按[编排契约](workflow-contract.md)执行约定轮数或由主 Agent 决定何时收尾。`target` 记录 `metric`、`comparison`（ge/le/eq）、`value`、`unit` 和 `scope`，按需设置 `max_rounds`。性能探索结束不截断尚未完成的精度诊断。
 
-**验收口径（scope）按用户目标冻结，禁止隐式改写**：`target` 目标必须携带 `scope: per_case | aggregate`。用户给出逐 case 底线（如逐 case `gpu/npu ≥ r`、逐 case 目标耗时）时，`scope` 必须为 `per_case`：达标判定以 `performance-targets.json` 的逐 case 目标为准（机器按收敛账本核对），`metric/value` 只是对底线的描述性记录，不得把逐 case 缺口几何平均反推成聚合 geomean 目标。改用 `aggregate` 必须向用户说明差异并获得显式确认。
+**按用户要求冻结验收口径。** 逐例底线使用 `per_case`，按最终集成实测比较。对标比值使用 `performance-targets.json` 的逐例目标，指定的加速比和时延按当前目标及单位换算。整体目标使用 `aggregate`，按约定指标汇总最终集成实测。变更口径须经用户确认，不能用平均值掩盖单例缺口。
 
 精度诊断不是用户输入项，固定持续执行，没有工作流级总时长、轮次、Agent turn 或 token 上限。命令级防挂死 watchdog 可以识别单次编译/执行的 Hang，但不得被解释成精度诊断总预算。
 

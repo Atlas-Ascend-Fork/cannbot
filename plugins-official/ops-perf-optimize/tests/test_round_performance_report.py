@@ -18,7 +18,6 @@ import sys
 
 import pytest
 
-
 SCRIPTS = (
     Path(__file__).resolve().parents[1]
     / "skills"
@@ -352,6 +351,56 @@ def test_generalization_subset_and_full_results_do_not_mix_case_sets(tmp_path):
 
 def conclusion(report):
     return report.split("## 当前结论\n", 1)[1].split("\n## ", 1)[0]
+
+
+def test_progress_reuses_checkpoint_and_matches_full_render(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    import workflow_state as ws
+
+    run = Run(tmp_path)
+    effects = run.effects(
+        "effect",
+        run.performance("baseline", [10, 20, 30]),
+        run.performance("candidate", [9, 18, 27]),
+    )
+    run.complete("round1.complete", (effects, effects))
+    state = json.loads(run.state.read_text())
+    ws.append_event(state, "progress", message="检查尾块", next_action="评估结果")
+    with monkeypatch.context() as patch:
+
+        def fail_replay(*args):
+            pytest.fail("ordinary progress should not replay historical evidence")
+
+        patch.setattr(ws, "performance_view", fail_replay)
+        patch.setattr(ws.search_policy, "view", fail_replay)
+        ws.commit(run.state, state, refresh=False)
+    incremental = run.report.read_text()
+    assert "检查尾块" in incremental
+    run.command("render")
+    assert incremental == run.report.read_text()
+    # A damaged derived report is rebuilt. Only registered data is trusted.
+    run.report.write_text("tampered")
+    run.command("progress", "--message", "继续")
+    assert "tampered" not in run.report.read_text()
+    assert table_row(run.report.read_text(), "a") == table_row(incremental, "a")
+    (tmp_path / "candidate.csv").write_text("changed")
+    run.command("progress", "--message", "已更新")
+    assert "| a |" not in run.report.read_text()
+    assert "changed" in run.report.read_text()
+
+
+def test_legacy_progress_and_manifest_drift(tmp_path):
+    run = Run(tmp_path)
+    state = json.loads(run.state.read_text())
+    state.pop("report_snapshot")
+    run.state.write_text(json.dumps(state))
+    run.command("progress", "--message", "旧保存点")
+    assert "旧保存点" in run.report.read_text()
+    before = run.state.read_bytes(), run.report.read_bytes()
+    (tmp_path / "run-manifest.json").write_text("{}")
+    value = run.command("progress", "--message", "拒绝", expected=2)
+    assert "stale_inputs" in value["error"]
+    assert before == (run.state.read_bytes(), run.report.read_bytes())
 
 
 def test_dispatch_and_acceptance_refresh_conclusion_without_publishing_intermediate_results(

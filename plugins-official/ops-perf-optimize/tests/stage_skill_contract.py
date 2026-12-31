@@ -60,6 +60,37 @@ def _check_skill(root: Path, entry: Path, main: Path, name: str) -> None:
         require("ops-perf-acceptance-criteria" in entry.read_text())
 
 
+def check_context_routes(main: Path) -> None:
+    """Exercise the same links in the repository and in installed clients."""
+    contract = main / "references/workflow-contract.md"
+    routes = main / "workflows/task-prompts.md"
+    require("](../workflows/task-prompts.md)" in contract.read_text())
+    for document in (main / "SKILL.md", contract, routes):
+        for link in re.findall(r"\]\(([^)#]+)", document.read_text()):
+            require((document.parent / link).is_file(), (document, link))
+
+    def rows(document):
+        result = {}
+        for stage, rest in re.findall(
+            r"^\|\s*`(\w+)`\s*\|(.+)$", document.read_text(), re.M
+        ):
+            result[stage] = rest
+        return result
+
+    phases, tasks = rows(contract), rows(routes)
+    require(set(phases) == set(STAGE_SKILLS), phases)
+    require({"baseline", "integration", "probe", "patch"} <= tasks.keys(), tasks)
+    require(not {"analysis", "implementation"}.intersection(tasks), tasks)
+    for phase, skill in STAGE_SKILLS.items():
+        require(f"](../../{skill}/SKILL.md)" in phases[phase], phase)
+        if phase in ("analysis", "implementation"):
+            require("主 Agent" in phases[phase], phase)
+        else:
+            require("子代理" in phases[phase], phase)
+            require(skill in tasks[phase], phase)
+            require(f"](prompts/{phase}.md)" in tasks[phase], phase)
+
+
 def check_skill_layout(skills: Path, workflows: Path) -> None:
     main = skills / "ops-perf-optimize-workflow"
     require(
@@ -70,6 +101,7 @@ def check_skill_layout(skills: Path, workflows: Path) -> None:
         }
     )
     require((workflows / "references/state-reporting.md").is_file())
+    check_context_routes(main)
     for name in (
         *STAGE_SKILLS.values(),
         "ops-perf-acceptance-criteria",

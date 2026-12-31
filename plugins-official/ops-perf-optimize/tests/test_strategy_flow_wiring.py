@@ -26,7 +26,6 @@ def read(path: Path) -> str:
 
 
 def test_reference_skills_are_available_to_analysis() -> None:
-    # 阶段走通用 subagent + 阶段 Skill：共享策略 Skill 在阶段正文路由，不再做 frontmatter 声明。
     analysis = read(ANALYSIS)
     # Stage skills declare no `skills:` frontmatter; reference resources are
     # available in the body and selected for the current analysis task.
@@ -40,35 +39,26 @@ def test_reference_skills_are_available_to_analysis() -> None:
     assert "ascendc-perf-optimize" not in read(WRAPPER)
 
 
-def test_dsl_implementation_skill_is_installed_and_dispatched() -> None:
+def test_dsl_guidance_applies_to_direct_and_delegated_edits() -> None:
     sources = json.loads((ROOT / "plugin-sources.json").read_text(encoding="utf-8"))[
         "skills"
     ]
     assert "ops/cannbot-dsl-best-practice" in sources
 
-    prompt = read(
-        ROOT
-        / "skills"
-        / "ops-perf-optimize-workflow"
-        / "workflows"
-        / "prompts"
-        / "implementation.md"
-    )
-    assert "BACKEND=cannbot_dsl" in prompt
-    assert "CONDITIONAL_SKILLS" in prompt
-    assert "cannbot-dsl-best-practice" in prompt
+    implementation = read(IMPL)
+    assert "backend=cannbot_dsl" in implementation
+    assert "cannbot-dsl-best-practice" in implementation
+    tasks = read(CONTRACT.parents[1] / "workflows/task-prompts.md")
+    assert "cannbot-dsl-best-practice" in tasks
 
 
 def test_selected_strategy_flow_preserves_its_four_steps() -> None:
     analysis = read(ANALYSIS)
-    assert "`ascendc-perf-optimize` 的 4 步流程" in analysis
-    assert "Step 1 Tiling 理论建模必选" in analysis
-    assert "理想 tiling data" in analysis
-    assert "Step 4 单核流水 bound 诊断结论并入逐 case bound 证据" in analysis
-    assert (
-        "tiling 修正建议和优化策略直接映射为方案与实施契约 required features"
-        in analysis
-    )
+    # The steps help diagnose bottlenecks. Running the model is not a gate.
+    for step in ("Step 1 Tiling", "Step 2", "Step 3", "Step 4 单核流水"):
+        assert step in analysis
+    assert "Step 1 Tiling 理论建模必选" not in analysis
+    assert "理想 tiling data" in analysis and "required features" in analysis
 
 
 def test_mc2_step2_evidence_is_collected_upstream_and_consumed_read_only() -> None:
@@ -77,11 +67,11 @@ def test_mc2_step2_evidence_is_collected_upstream_and_consumed_read_only() -> No
         / "skills/ops-perf-acceptance-criteria/references/performance-collection.md"
     )
     analysis = read(ANALYSIS)
-    # Collection stage owns the source-touching MC2 evidence.
+    # Only an isolated copy may be instrumented to fill gaps in the evidence.
     assert "TilingData 打印证据（baseM/baseN/baseK/usedCoreNum）" in contract
     assert "tileCnt=1 隔离测试证据（T_comm/T_compute/R 值）" in contract
     assert "登记进采集 manifest" in contract
-    assert "缺失时退回采集阶段补采" in contract
+    assert "主 Agent" in contract and "专用副本" in contract
     assert "只消费基线采集阶段已登记的 TilingData 与隔离测试证据" in analysis
     assert "不得修改源码自行补采" in analysis
 
@@ -90,7 +80,7 @@ def test_analysis_probes_use_a_copy_of_the_frozen_baseline() -> None:
     skill = ANALYSIS.read_text(encoding="utf-8")
     analysis = read(ANALYSIS.parent / "references/analysis-execution.md")
     contract = read(CONTRACT)
-    prompt = read(CONTRACT.parents[1] / "workflows/prompts/analysis.md")
+    prompt = read(CONTRACT.parents[1] / "workflows/task-prompts.md")
     # The strategy flow supplements domain method; the contract stays the single
     # source of truth for stages, routing and acceptance.
     assert "角色文件只补充领域执行方法" in contract or "唯一工作流真源" in contract
