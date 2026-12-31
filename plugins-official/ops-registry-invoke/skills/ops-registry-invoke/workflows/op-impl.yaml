@@ -78,6 +78,13 @@ nodes:
     && test -d $TEMPLATE_DIR/references/add_example.'
   - 'Create a fresh package from the template: rm -rf $WORK_DIR/op && mkdir -p $WORK_DIR/op && cp -a $TEMPLATE_DIR/references/add_example/.
     $WORK_DIR/op/ && rm -rf $WORK_DIR/op/tests. Keep the template''s ACLNN example as the baseline.'
+  - 'Prune unrequested demo ONNX plugin and fix examples/run.sh: unless OP_SNAKE is `add` or REQUIREMENTS.md explicitly
+    requests an ONNX plugin, remove $WORK_DIR/op/framework/onnx/ (`ai.onnx::7::Add`) — and if no other framework plugins
+    remain, remove the entire $WORK_DIR/op/framework/ directory (or guard `add_subdirectory(onnx)` in framework/CMakeLists.txt
+    with `if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/onnx/CMakeLists.txt")`) and guard `add_subdirectory(framework)` in
+    $WORK_DIR/op/CMakeLists.txt with `if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/framework/CMakeLists.txt")`; update
+    $WORK_DIR/op/examples/run.sh to split colon-separated ASCEND_CUSTOM_OPP_PATH entries (ignoring empty trailing segments
+    from set_env.bash) before falling back to $ASCEND_HOME_PATH/opp/vendors and remove hardcoded `aarch64` package names.'
   - 'Rename every file under $WORK_DIR/op/ whose name contains add_example to OP_SNAKE, then replace all sample name forms
     in file contents: add_example->OP_SNAKE, AddExample->OP_PASCAL, ADD_EXAMPLE->OP_UPPER; set the root CMake package_name
     to OP_PASCAL and update any ACLNN symbol references to aclnn<OP_PASCAL>.'
@@ -90,6 +97,10 @@ nodes:
     $WORK_DIR/op/op_graph && test -f $WORK_DIR/op/build.sh && test -f $WORK_DIR/op/CMakeLists.txt && test -f $WORK_DIR/op/README.md
     && test ! -e $WORK_DIR/op/tests.'
   - 'No sample-name residue: ! grep -RniE ''add_example|AddExample|ADD_EXAMPLE|addExample'' $WORK_DIR/op/.'
+  - 'Package hygiene gate passes: python3 <ops-registry-invoke skill>/scripts/check_package_hygiene.py --op-dir $WORK_DIR/op
+    --op-name <op_name> --allow-live-example-build exits 0 (pass --allow-onnx-add only when REQUIREMENTS.md explicitly maps standard ONNX Add for a non-`add`
+    operator; verifies no demo ai.onnx::7::Add plugin or dangling framework/CMakeLists.txt onnx subdir, no stale tests/aclnn/torch/
+    or empty tests/ut/, no residual `CMakeCache.txt` under `tests/` or relocated `examples/`, no hardcoded host absolute paths in `tests/` or `examples/` scripts/CMakeLists, and examples/run.sh colon-splits ASCEND_CUSTOM_OPP_PATH without hardcoded aarch64 names).'
   - 'Run package installed into dev-package: OP_PASCAL=$(python3 -c "import yaml; n=yaml.safe_load(open(''$WORK_DIR/spec/spec.yaml''))[''op''][''name''];
     print(''''.join(w.capitalize() for w in n.split(''_'')))") ; test -s $WORK_DIR/dev-package/vendors/$OP_PASCAL/op_api/lib/libcust_opapi.so.'
   - 'Template example passes: cd $WORK_DIR/op/examples && bash run.sh --eager > verify.log 2>&1 && ! grep -qF ''FAILED'' verify.log
@@ -280,6 +291,10 @@ nodes:
     for TestSpec conventions, plus $WORK_DIR/ops-test-kit/ttk/test_spec/examples/.
   - 'Write $WORK_DIR/golden.py in TestSpec format: __spec__ registration + class with golden and tolerance; implement the
     reference math from spec.yaml only — never import or reuse anything from $WORK_DIR/op/ (kernel artifacts).'
+  - 'Torch custom-op alias in __spec__: for public-ACLNN/Torch operators, also register `torch.ops.custom.<op_name>` in
+    $WORK_DIR/golden.py''s __spec__ dict mapped to the same TestSpec class so Torch e2e and standalone Torch harnesses
+    resolve the frozen golden directly; for GE-only operators where REQUIREMENTS.md/spec.yaml explicitly forbids public
+    ACLNN, do NOT register unshipped `aclnn*` or `torch.ops.custom.<op_name>` placeholder keys.'
   - 'Implementation path for golden.py — priority order (select the first option that is semantically equivalent to spec''s
     math_semantics.formula, including optional input pairing and attr behavior): T1: a single equivalent PyTorch API
     exists — call that API directly with the arithmetic specified by the operator (including integer promotion and overflow),
@@ -322,6 +337,10 @@ nodes:
   - 'Backend priority traceable: golden.py''s module docstring names the implementation path taken (T1 single PyTorch API /
     T2 PyTorch basic-op composition / T3 NumPy) and the exact API(s) or operators used; for every skipped earlier path it
     states why.'
+  - 'Golden __spec__ registration hygiene: python3 <ops-registry-invoke skill>/scripts/check_package_hygiene.py --golden
+    $WORK_DIR/golden.py --op-name <op_name> [--forbid-public-aclnn when REQUIREMENTS.md/spec.yaml explicitly forbids public
+    ACLNN] exits 0 (confirming `torch.ops.custom.<op_name>` maps to the same string TestSpec class name for public-ACLNN/Torch
+    operators, or that GE-only operators keep only GE key(s) without unshipped `aclnn*`/`torch.ops.custom.*` keys).'
   - 'Float64 accumulation: the golden''s accumulation path promotes values to float64 before summing and casts back to the
     output dtype after; no float16/float32 accumulation anywhere in the reduction unless math_semantics specifies that
     intermediate dtype.'
