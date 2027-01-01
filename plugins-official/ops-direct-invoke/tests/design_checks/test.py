@@ -169,6 +169,21 @@ class RefsTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1)
             self.assertIn("spec.yaml:58", result.stderr)
 
+    def test_malformed_spec_or_case_csv_fails_without_traceback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Workspace(Path(tmp))
+            (ws.root / "req-specs/spec.yaml").write_text("other: 1\n", encoding="utf-8")
+            result = ws.run(REFS)
+            self.assertEqual(result.returncode, 1)
+            self.assertNotIn("Traceback", result.stderr)
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Workspace(Path(tmp))
+            (ws.root / "test/testcase.csv").write_text("id,sheet\nC1,s1\n", encoding="utf-8")
+            result = ws.run(REFS)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("case_id", result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+
 
 if __name__ == "__main__":
     run_tests()

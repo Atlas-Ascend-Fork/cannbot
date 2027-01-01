@@ -56,12 +56,15 @@ def case_ids(work, op):
         return csv_path, {}
     with csv_path.open(encoding="utf-8-sig", newline="") as stream:
         reader = csv.DictReader(stream)
+        if "case_id" not in (reader.fieldnames or ()):
+            raise ValueError(f"testcase.csv missing required case_id column: {csv_path}")
         return csv_path, {row["case_id"]: number + 2 for number, row in enumerate(reader)}
 
 
 def op_name(work):
     spec = yaml.safe_load((work / "req-specs/spec.yaml").read_text(encoding="utf-8"))
-    name = spec["op"]["name"]
+    op = spec.get("op") if isinstance(spec, dict) else None
+    name = op.get("name") if isinstance(op, dict) else None
     if not isinstance(name, str) or not name:
         raise ValueError("spec.op.name must be one directory name")
     if "/" in name or "\\" in name:
@@ -120,7 +123,7 @@ def main():
             return 1
         LOGGER.info("resolve-refs: all anchors resolved")
         return 0
-    except (OSError, ValueError, TypeError, yaml.YAMLError) as error:
+    except (OSError, ValueError, TypeError, KeyError, yaml.YAMLError) as error:
         ERROR_LOGGER.error("resolve-refs: %s", error)
         return 1
 
