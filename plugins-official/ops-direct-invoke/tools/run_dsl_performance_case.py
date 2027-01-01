@@ -69,11 +69,15 @@ def execute(root, mapping_path, case_id, entry, device, error_matcher=None):
     os.environ.pop("CANNBOTDSL_ERROR_MATCHER", None)
     if error_matcher:
         matcher = importlib.import_module(error_matcher)
-        if not Path(matcher.__file__).resolve(strict=True).is_relative_to(root):
+        matcher_file = getattr(matcher, "__file__", None)
+        if not matcher_file or not Path(matcher_file).resolve(strict=True).is_relative_to(root):
             raise ValueError("error matcher import escaped candidate root")
         os.environ["CANNBOTDSL_ERROR_MATCHER"] = error_matcher
     module = importlib.import_module(mapping["module"])
-    loaded = Path(module.__file__).resolve(strict=True)
+    module_file = getattr(module, "__file__", None)
+    if not module_file:
+        raise ValueError("operator import has no source file under candidate root")
+    loaded = Path(module_file).resolve(strict=True)
     if not loaded.is_relative_to(root):
         raise ValueError("operator import escaped candidate root")
     if not callable(getattr(module, entry, None)):
@@ -88,7 +92,10 @@ def execute(root, mapping_path, case_id, entry, device, error_matcher=None):
     evidence.addHandler(logging.StreamHandler(sys.stdout))
     evidence.info("%s", json.dumps(identity))
     arguments = list(selected[0]["arguments"])
-    arguments[arguments.index("--device") + 1] = device
+    device_index = arguments.index("--device")
+    if device_index + 1 >= len(arguments):
+        raise ValueError("frozen case arguments missing value after --device")
+    arguments[device_index + 1] = device
     sys.argv = [str(runner), *arguments]
     runpy.run_path(str(runner), run_name="__main__")
 
