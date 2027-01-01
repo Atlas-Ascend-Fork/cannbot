@@ -156,7 +156,10 @@ def read_casebook(tests):
     ]
     normalized = []
     for row in active:
-        json.loads(row["inputs_json"])
+        raw_inputs = row.get("inputs_json")
+        if not isinstance(raw_inputs, str):
+            raise ValueError(f"{row['case_id']}: missing inputs_json")
+        json.loads(raw_inputs)
         if row.get("assertions_json"):
             json.loads(row["assertions_json"])
         kind = classify(row)
@@ -209,7 +212,8 @@ def classify(row):
 def prepare(work, code_dir=None):
     work = work.resolve()
     spec = yaml.safe_load((work / "design/doc/spec.yaml").read_text(encoding="utf-8"))
-    op = spec["op"]["name"]
+    op_section = spec.get("op") if isinstance(spec, dict) else None
+    op = op_section.get("name") if isinstance(op_section, dict) else None
     if not isinstance(op, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", op):
         raise ValueError("spec.op.name must be a Python identifier")
     source = code_dir.resolve() if code_dir is not None else work
@@ -245,7 +249,7 @@ def main():
     args = parser.parse_args()
     try:
         result = prepare(args.work_dir, args.code_dir)
-    except (ValueError, KeyError, OSError) as error:
+    except (ValueError, KeyError, TypeError, OSError, yaml.YAMLError) as error:
         parser.exit(1, f"{error}\n")
     output = logging.Logger("dsl_performance.inventory", level=logging.INFO)
     output.addHandler(logging.StreamHandler(sys.stdout))
