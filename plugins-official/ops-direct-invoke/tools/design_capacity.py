@@ -41,14 +41,31 @@ _CMPOPS = {
 _FUNCS = {"min": min, "max": max}
 
 
+def _is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _parse_expr(expr):
+    try:
+        return ast.parse(expr, mode="eval")
+    except SyntaxError as error:
+        raise ValueError(f"invalid expression {expr!r}: {error.msg}") from error
+
+
+def _eval_binop(op, left, right, expr):
+    if isinstance(op, (ast.Div, ast.FloorDiv, ast.Mod)) and right == 0:
+        raise ValueError(f"division by zero in {expr!r}")
+    return _BINOPS[type(op)](left, right)
+
+
 def safe_eval(expr, variables):
-    tree = ast.parse(expr, mode="eval")
+    tree = _parse_expr(expr)
 
     def variable_value(name):
         if name not in variables:
             raise ValueError(f"unknown variable {name!r} in {expr!r}")
         value = variables[name]
-        if not isinstance(value, (int, float)):
+        if not _is_number(value):
             raise ValueError(f"variable {name!r} is not numeric")
         return value
 
@@ -60,12 +77,12 @@ def safe_eval(expr, variables):
     def visit(node):
         if isinstance(node, ast.Expression):
             return visit(node.body)
-        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+        if isinstance(node, ast.Constant) and _is_number(node.value):
             return node.value
         if isinstance(node, ast.Name):
             return variable_value(node.id)
         if isinstance(node, ast.BinOp) and type(node.op) in _BINOPS:
-            return _BINOPS[type(node.op)](visit(node.left), visit(node.right))
+            return _eval_binop(node.op, visit(node.left), visit(node.right), expr)
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
             value = visit(node.operand)
             return value if isinstance(node.op, ast.UAdd) else -value
@@ -104,6 +121,8 @@ def text(value, label):
 
 
 def buffer_entries(doc):
+    if not isinstance(doc["buffers"], list):
+        raise ValueError("buffers must be a list")
     entries = []
     for index, item in enumerate(doc["buffers"]):
         if not isinstance(item, dict):
@@ -118,6 +137,8 @@ def buffer_entries(doc):
 
 
 def instances(doc):
+    if not isinstance(doc["cases"], list):
+        raise ValueError("cases must be a list")
     rows = []
     for case in doc["cases"]:
         if not isinstance(case, dict):
@@ -126,7 +147,7 @@ def instances(doc):
         if not case_id:
             raise ValueError("cases entries require case_id")
         dims = {key: value for key, value in case.items()
-                if key != "case_id" and isinstance(value, (int, float))}
+                if key != "case_id" and _is_number(value)}
         if not dims:
             raise ValueError(f"{case_id}: no numeric dims")
         rows.append(("case:" + str(case_id), dims))
@@ -134,7 +155,7 @@ def instances(doc):
         if not isinstance(extreme, dict) or not extreme.get("name"):
             raise ValueError("domain_extremes entries require name")
         dims = {key: value for key, value in extreme.items()
-                if key != "name" and isinstance(value, (int, float))}
+                if key != "name" and _is_number(value)}
         if not dims:
             raise ValueError(f"{extreme['name']}: no numeric dims")
         rows.append(("extreme:" + str(extreme["name"]), dims))
@@ -142,7 +163,7 @@ def instances(doc):
 
 
 def slot_count(slots, variables):
-    if isinstance(slots, (int, float)):
+    if _is_number(slots):
         return slots
     if isinstance(slots, str):
         return safe_eval(slots, variables)
@@ -165,8 +186,10 @@ def occupancy(buffers, limits, variables):
 
 
 def check(work, doc):
+    if not isinstance(doc["limits"], dict):
+        raise ValueError("limits must be a mapping")
     limits = {text(k, "limit name"): v for k, v in doc["limits"].items()}
-    if not all(isinstance(v, (int, float)) and v > 0 for v in limits.values()):
+    if not all(_is_number(v) and v > 0 for v in limits.values()):
         raise ValueError("limits must be positive numbers")
     selected = doc.get("selected") or {}
     if not isinstance(selected, dict):

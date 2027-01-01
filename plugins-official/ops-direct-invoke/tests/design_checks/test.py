@@ -108,6 +108,32 @@ class CapacityTests(unittest.TestCase):
             ws = Workspace(Path(tmp), input_text=no_api)
             self.assertEqual(ws.run(CAPACITY, "--check").returncode, 1)
 
+    def test_safe_eval_rejects_zero_division_syntax_and_booleans(self):
+        for expr, variables in [
+            ("10 / 0", {}),
+            ("10 // 0", {}),
+            ("10 % 0", {}),
+            ("1 +", {}),
+            ("B", {"B": True}),
+            ("True", {}),
+        ]:
+            with self.subTest(expr=expr), self.assertRaises(ValueError):
+                design_capacity.safe_eval(expr, variables)
+
+    def test_check_cli_rejects_invalid_limits_and_expressions(self):
+        bad_inputs = (
+            INPUT.replace("limits: {ub: 1024}", "limits: {ub: true}"),
+            INPUT.replace("limits: {ub: 1024}", "limits: [1024]"),
+            INPUT.replace('size: "B*T*2"', 'size: "B / 0"'),
+            INPUT.replace('size: "B*T*2"', 'size: "1 +"'),
+        )
+        for bad_input in bad_inputs:
+            with tempfile.TemporaryDirectory() as tmp:
+                ws = Workspace(Path(tmp), input_text=bad_input)
+                result = ws.run(CAPACITY, "--check")
+                self.assertEqual(result.returncode, 1)
+                self.assertNotIn("Traceback", result.stderr)
+
 
 
 class RefsTests(unittest.TestCase):
